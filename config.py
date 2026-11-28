@@ -213,6 +213,9 @@ VLESS_XHTTP_SUB_PATHS = os.getenv("VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway,
 # Отдельный UUID для записи /xhttp-of: иначе она совпадает с /xhttp по host:port+uuid
 # и клиенты (Happ/v2rayNG) схлопывают обе ссылки в один профиль.
 VLESS_XHTTP_OF_UUID = os.getenv("VLESS_XHTTP_OF_UUID", "").strip()
+# Порт локального SOCKS5 в OpenFluxAndroid (по умолчанию 10808) — для ссылки
+# socks://127.0.0.1:<порт> в Happ на строгих операторах (T2 и др.).
+OPENFLUX_SOCKS_PORT = _as_int("OPENFLUX_SOCKS_PORT", 10808)
 # Одна общая VLESS-подписка (раскрывается в серверы в Happ/v2rayNG).
 # Если задана — в профиле пользователя вместо отдельных vless-ссылок отдаём только её.
 # Пример: https://<id>.containers.yandexcloud.net/vless-sub

@@ -1128,7 +1128,10 @@ async def links_json(client, pwd: str, sub_id: str | None = None, include_vless:
             xhttp_url = _build_vless_xhttp_url(vless_uuid=vless_uuid)
             if xhttp_url:
                 out["vless_xhttp"] = xhttp_url
-    
+    # Happ на строгих операторах (T2 и др., где наш фронт режется БС): локальный SOCKS
+    # от OpenFluxAndroid (carrier Yandex — в белом списке у всех операторов).
+    out["happ_socks"] = f"socks://127.0.0.1:{config.OPENFLUX_SOCKS_PORT}#OpenFlux SOCKS → Happ (все операторы)"
+
     if config.SUB_DOMAIN and sub_id and redis_client:
         try:
             mapped = await redis_client.get(f"sub:{sub_id}")

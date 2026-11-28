@@ -267,7 +267,7 @@
 
     let linksHtml = '';
     if (me && me.links && Object.keys(me.links).length) {
-      const labels = { unified: '🔗 Единая ссылка подписки', ios: '🍏 iOS', android: '🤖 Android', windows: '🪟 Windows — PWDTT', universal: '🔗 Универсальная', vless: '🔐 VLESS (Reality)', vless_sub: '🔐 VLESS подписка (Happ / v2ray)', vless_xhttp: '🔐 VLESS XHTTP (белые списки)' };
+      const labels = { unified: '🔗 Единая ссылка подписки', ios: '🍏 iOS', android: '🤖 Android', windows: '🪟 Windows — PWDTT', universal: '🔗 Универсальная', vless: '🔐 VLESS (Reality)', vless_sub: '🔐 VLESS подписка (Happ / v2ray)', vless_xhttp: '🔐 VLESS XHTTP (белые списки)', happ_socks: '📱 Happ на T2 и др. — через OpenFlux SOCKS (включи «Локальный SOCKS5» в OpenFluxAndroid)' };
       linksHtml = `<h3 style="font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--hint);margin:16px 16px 0;font-weight:700">Ссылки подключения</h3>` +
         Object.entries(me.links).map(([k, v]) => linkBlock(labels[k] || k, v)).join('');
     }
