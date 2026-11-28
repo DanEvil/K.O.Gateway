@@ -280,7 +280,10 @@ async def vless_sub(request: web.Request) -> web.Response:
         if not pair:
             continue
         path, _, remark = pair.partition(":")
-        url = b._build_vless_xhttp_url(remark=remark.strip() or None, vless_uuid=u or None, path=path.strip() or None)
+        link_uuid = u
+        if path.strip() == "/xhttp-of" and config.VLESS_XHTTP_OF_UUID:
+            link_uuid = config.VLESS_XHTTP_OF_UUID
+        url = b._build_vless_xhttp_url(remark=remark.strip() or None, vless_uuid=link_uuid or None, path=path.strip() or None)
         if url:
             links.append(url)
     reality = b._build_vless_url(remark="Reality", vless_uuid=u or None)

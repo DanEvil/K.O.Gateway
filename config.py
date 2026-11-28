@@ -210,6 +210,9 @@ VLESS_XHTTP_INBOUND_PORT = _as_int("VLESS_XHTTP_INBOUND_PORT", 20500)
 VLESS_XHTTP_REMARK = os.getenv("VLESS_XHTTP_REMARK", "K.O. Gateway").strip()
 # Пары path:remark для VLESS-подписки (в Happ/v2ray раскрываются как отдельные серверы)
 VLESS_XHTTP_SUB_PATHS = os.getenv("VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (OpenFlux)").strip()
+# Отдельный UUID для записи /xhttp-of: иначе она совпадает с /xhttp по host:port+uuid
+# и клиенты (Happ/v2rayNG) схлопывают обе ссылки в один профиль.
+VLESS_XHTTP_OF_UUID = os.getenv("VLESS_XHTTP_OF_UUID", "").strip()
 # Одна общая VLESS-подписка (раскрывается в серверы в Happ/v2rayNG).
 # Если задана — в профиле пользователя вместо отдельных vless-ссылок отдаём только её.
 # Пример: https://<id>.containers.yandexcloud.net/vless-sub
