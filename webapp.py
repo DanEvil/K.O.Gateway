@@ -287,6 +287,9 @@ async def vless_sub(request: web.Request) -> web.Response:
         if url:
             links.append(url)
     reality = b._build_vless_url(remark="Reality", vless_uuid=u or None)
+    reality_xhttp = b._build_vless_reality_xhttp_url(remark="K.O. Gateway (Reality+XHTTP, все операторы)", vless_uuid=u or None)
+    if reality_xhttp:
+        links.append(reality_xhttp)
     if reality:
         links.append(reality)
     if not links:

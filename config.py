@@ -171,6 +171,10 @@ VLESS_SHORT_ID = os.getenv("VLESS_SHORT_ID", "").strip()
 # поэтому дефолт — ya.ru (см. docs/white-sni-ru.txt). Должен совпадать с
 # realitySettings.serverNames в /etc/xray-vless/config.json на сервере.
 VLESS_SNI = os.getenv("VLESS_SNI", "ya.ru").strip()
+# VLESS+XHTTP+REALITY инбаунд (SNI whitelisted-домена, напр. ya.ru — как carrier у OpenFlux):
+# работает на строгих операторах (T2 и др.), где БС режет по SNI/IP фронта.
+VLESS_REALITY_XHTTP_PORT = _as_int("VLESS_REALITY_XHTTP_PORT", 20443)
+VLESS_REALITY_XHTTP_PATH = os.getenv("VLESS_REALITY_XHTTP_PATH", "/xhttp").strip()
 VLESS_FLOW = os.getenv("VLESS_FLOW", "xtls-rprx-vision").strip()
 
 # Управление пользователями VLESS-сервера (per-user UUID через xray API по SSH).

@@ -1013,6 +1013,40 @@ def _build_vless_xhttp_url(remark: str | None = None, vless_uuid: str | None = N
     remark_encoded = urllib.parse.quote(name)
     return f"vless://{uuid_value}@{host}:{port}?{query}#{remark_encoded}"
 
+def _build_vless_reality_xhttp_url(remark: str | None = None, vless_uuid: str | None = None) -> str | None:
+    """VLESS + XHTTP + REALITY: SNI — whitelisted-домен (ya.ru), адрес — наш сервер.
+
+    На строгих операторах (T2 и др.) БС пропускает трафик с SNI из белого списка,
+    поэтому такая ссылка работает везде, где работает carrier OpenFlux (Yandex).
+    """
+    if not config.VLESS_ENABLED or not config.VLESS_SERVER:
+        return None
+    if not (vless_uuid or config.VLESS_UUID) or not config.VLESS_PUBLIC_KEY:
+        return None
+    uuid_value = (vless_uuid or config.VLESS_UUID).strip()
+    sni = config.VLESS_SNI or "ya.ru"
+    path = config.VLESS_REALITY_XHTTP_PATH or "/xhttp"
+    params = [
+        "encryption=none",
+        "type=xhttp",
+        "security=reality",
+        f"pbk={config.VLESS_PUBLIC_KEY}",
+        f"sid={config.VLESS_SHORT_ID}",
+        f"sni={sni}",
+        f"path={urllib.parse.quote(path)}",
+        f"host={sni}",
+        f"mode={config.VLESS_XHTTP_MODE}",
+        f"uplinkDataPlacement={config.VLESS_XHTTP_UPLINK_PLACEMENT}",
+        f"uplinkChunkSize={config.VLESS_XHTTP_CHUNK}",
+        f"scMaxEachPostBytes={config.VLESS_XHTTP_SC_MAX}",
+        f"scMinPostsIntervalMs={config.VLESS_XHTTP_SC_MIN_MS}",
+    ]
+    if config.VLESS_FINGERPRINT:
+        params.append(f"fp={config.VLESS_FINGERPRINT}")
+    query = "&".join(params)
+    return f"vless://{uuid_value}@{config.VLESS_SERVER}:{config.VLESS_REALITY_XHTTP_PORT}?{query}#{urllib.parse.quote(remark or 'K.O. Gateway (Reality+XHTTP, все операторы)')}"
+
+
 def get_vless_only_links() -> dict:
     """Возвращает только VLESS ссылки для новых пользователей (не в базе).
 
