@@ -12,20 +12,20 @@ http:
       middlewares:
         - redirect-to-https
     koapp_http:
-      rule: Host(`app.ko-gateway.ru`)
+      rule: Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)
       entryPoints: [web]
       service: koapp
       middlewares:
         - redirect-to-https
     koapp_xhttp_of:
-      rule: Host(`app.ko-gateway.ru`) && PathPrefix(`/xhttp-of`)
+      rule: (Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)) && PathPrefix(`/xhttp-of`)
       entryPoints: [websecure]
       priority: 200
       tls:
         certResolver: letsencrypt
       service: koapp_xhttp_of
     koapp_xhttp:
-      rule: Host(`app.ko-gateway.ru`) && PathPrefix(`/xhttp`)
+      rule: (Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)) && PathPrefix(`/xhttp`)
       entryPoints: [websecure]
       priority: 100
       tls:
@@ -38,7 +38,7 @@ http:
         certResolver: letsencrypt
       service: koauth
     koapp:
-      rule: Host(`app.ko-gateway.ru`)
+      rule: Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)
       entryPoints: [websecure]
       tls:
         certResolver: letsencrypt
