@@ -174,6 +174,9 @@ VLESS_SNI = os.getenv("VLESS_SNI", "ya.ru").strip()
 # VLESS+XHTTP+REALITY инбаунд (SNI whitelisted-домена, напр. ya.ru — как carrier у OpenFlux):
 # работает на строгих операторах (T2 и др.), где БС режет по SNI/IP фронта.
 VLESS_REALITY_XHTTP_PORT = _as_int("VLESS_REALITY_XHTTP_PORT", 20443)
+# Хост для Reality+XHTTP (по умолчанию VLESS_SERVER). На строгих операторах (T2) IP tun-сервера в IP-блоке,
+# а IP фронта проходит TCP — туда и надо бить с SNI ya.ru: VLESS_REALITY_XHTTP_HOST=2.56.120.156
+VLESS_REALITY_XHTTP_HOST = os.getenv("VLESS_REALITY_XHTTP_HOST", "").strip() or os.getenv("VLESS_SERVER", "").strip()
 VLESS_REALITY_XHTTP_PATH = os.getenv("VLESS_REALITY_XHTTP_PATH", "/xhttp").strip()
 VLESS_FLOW = os.getenv("VLESS_FLOW", "xtls-rprx-vision").strip()
 

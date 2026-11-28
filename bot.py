@@ -1044,7 +1044,7 @@ def _build_vless_reality_xhttp_url(remark: str | None = None, vless_uuid: str | 
     if config.VLESS_FINGERPRINT:
         params.append(f"fp={config.VLESS_FINGERPRINT}")
     query = "&".join(params)
-    return f"vless://{uuid_value}@{config.VLESS_SERVER}:{config.VLESS_REALITY_XHTTP_PORT}?{query}#{urllib.parse.quote(remark or 'K.O. Gateway (Reality+XHTTP, все операторы)')}"
+    return f"vless://{uuid_value}@{config.VLESS_REALITY_XHTTP_HOST}:{config.VLESS_REALITY_XHTTP_PORT}?{query}#{urllib.parse.quote(remark or 'K.O. Gateway (Reality+XHTTP, все операторы)')}"
 
 
 def get_vless_only_links() -> dict:
