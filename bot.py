@@ -744,6 +744,65 @@ async def _ensure_vk_hash(client: WdttClient, pwd: str, server_id: int | None = 
         log.warning("VK-хеши для %s не созданы (%s) — hash останется плейсхолдером", pwd[:2], e)
 
 
+_VK_RUNNING_CACHE: dict = {"ts": 0.0, "hashes": set()}
+
+
+async def _running_vk_hashes(client: WdttClient) -> set[str]:
+    """vk_hash живых (running) VK-звонков панели; кеш 120 с, чтобы /api/me не дёргал VK каждый раз."""
+    now = time.time()
+    if _VK_RUNNING_CACHE["hashes"] and now - _VK_RUNNING_CACHE["ts"] < 120:
+        return _VK_RUNNING_CACHE["hashes"]
+    hashes: set[str] = set()
+    try:
+        status = await client.vk_status() or {}
+        for s in (status.get("obj") or {}).get("sessions") or []:
+            if s.get("running") and not s.get("finishing"):
+                h = str(s.get("vk_hash") or "").strip()
+                if h:
+                    hashes.add(h)
+    except Exception as e:
+        log.warning("vk/status недоступен: %s", e)
+    _VK_RUNNING_CACHE["ts"] = now
+    _VK_RUNNING_CACHE["hashes"] = hashes
+    return hashes
+
+
+async def _ensure_fresh_vk_hash(client: WdttClient, pwd: str, server_id: int | None = None) -> None:
+    """Гарантирует, что хотя бы один vk_hash пользователя принадлежит живому VK-звонку.
+
+    VK-звонок живёт ограниченное время; после его завершения сервер отвечает
+    на DTLS-handshake «relay stale: dropped» и ссылка перестаёт работать.
+    Поэтому при выдаче ссылок проверяем live-статус хешей и, если все протухли,
+    создаём новый звонок — свежий хеш ставим первым в CSV (клиент перебирает
+    хеши по порядку). Сбой не роняет выдачу ссылок.
+    """
+    if config.WDTT_VK_HASH:
+        return  # общий хеш из конфига — ротация не нужна
+    try:
+        info = await client.get_user_info(pwd) or {}
+        pieces = WdttClient._clean_hash_pieces(str(info.get("vk_hash") or ""))
+        running = await _running_vk_hashes(client)
+        if pieces and any(p in running for p in pieces):
+            return  # хотя бы один хеш жив — ничего не делаем
+        h = await _create_vk_hash_rotated(client, server_id or 0, pwd)
+        if not h:
+            log.warning("не удалось обновить VK-хеш для %s — ссылка может быть stale", pwd[:2])
+            return
+        merged: list[str] = []
+        for p in WdttClient._clean_hash_pieces(h) + pieces:
+            if p and p not in merged:
+                merged.append(p)
+        merged = merged[: config.VK_HASHES_PER_USER]
+        await client.update_user(old_password=pwd, password="",
+                                 expires_at=int(info.get("expires_at") or 0),
+                                 total_gb=int(info.get("total_gb") or 0),
+                                 max_devices=int(info.get("max_devices") or 1),
+                                 vk_hash=",".join(merged))
+        log.info("VK-хеш обновлён для %s (был stale)", pwd[:2])
+    except Exception as e:
+        log.warning("ротация VK-хеша для %s не удалась: %s", pwd[:2], e)
+
+
 async def backfill_vk_hashes(max_users: int = 200) -> dict:
     """Добивает VK-хеши до 4 всем активным клиентам, у кого их меньше.
 
@@ -765,13 +824,12 @@ async def backfill_vk_hashes(max_users: int = 200) -> dict:
         try:
             client = await get_client(server_id)
             info = await client.get_user_info(pwd) or {}
-            existing = WdttClient._clean_hash_pieces(str(info.get("vk_hash") or ""))
-            if len(existing) >= config.VK_HASHES_PER_USER:
-                continue
+            before = str(info.get("vk_hash") or "")
+            # добить недостающие И обновить протухшие (stale) хеши свежим звонком
             await _ensure_vk_hash(client, pwd, server_id=server_id)
+            await _ensure_fresh_vk_hash(client, pwd, server_id=server_id)
             info2 = await client.get_user_info(pwd) or {}
-            now_count = len(WdttClient._clean_hash_pieces(str(info2.get("vk_hash") or "")))
-            if now_count > len(existing):
+            if str(info2.get("vk_hash") or "") != before:
                 stats["topped"] += 1
         except Exception as e:
             stats["failed"] += 1
@@ -1121,6 +1179,7 @@ async def _links_section(client, pwd: str, sub_id: str | None = None, include_vl
             log.warning("Redis недоступен при проверке sub_id, fallback на прямые ссылки: %s", e)
 
     try:
+        await _ensure_fresh_vk_hash(client, pwd)
         pl = await client.platform_links(pwd)
     except Exception:
         log.warning("платформенные ссылки недоступны, используем универсальную")
@@ -1176,6 +1235,7 @@ async def links_json(client, pwd: str, sub_id: str | None = None, include_vless:
             log.warning("Redis недоступен при проверке sub_id: %s", e)
     if "unified" not in out:
         try:
+            await _ensure_fresh_vk_hash(client, pwd)
             pl = await client.platform_links(pwd)
             if pl.get("ios"):
                 out["ios"] = pl["ios"]
@@ -1187,6 +1247,7 @@ async def links_json(client, pwd: str, sub_id: str | None = None, include_vless:
             pass
         if not out:
             try:
+                await _ensure_fresh_vk_hash(client, pwd)
                 u = await client.find_link(pwd)
                 if u:
                     out["universal"] = u
