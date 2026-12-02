@@ -306,7 +306,7 @@ async def status_payload(uid: int) -> dict:
             }
             result["max_devices"] = int(info.get("max_devices") or plan.get("max_devices") or 1)
             result["devices_online"] = int(info.get("devices_online") or 0)
-            result["links"] = await b.links_json(client, customer["wdtt_password"], customer.get("sub_id"), include_vless=True)
+            result["links"] = await b.links_json(client, customer["wdtt_password"], customer.get("sub_id"), )
         except Exception as e:
             log.warning("api v1 me: панель недоступна для tg %s: %s", uid, e)
             result["links"] = None
@@ -618,7 +618,7 @@ async def h_claim_trial(request: web.Request) -> web.Response:
         import bot as b  # lazy: избегаем циклического импорта
         client, pwd, expires = await b.grant_access(uid, None, TRIAL)
         await mark_trial_used(uid)
-        links = await b.links_json(client, pwd, (await __import__("db").get_customer(uid) or {}).get("sub_id"), include_vless=True)
+        links = await b.links_json(client, pwd, (await __import__("db").get_customer(uid) or {}).get("sub_id"), )
         return web.json_response({"ok": True, "expires_at": expires, "plan": TRIAL, "links": links})
     except Exception as e:
         await release_trial(uid)
@@ -640,27 +640,9 @@ async def h_connections(request: web.Request) -> web.Response:
         try:
             import bot as b  # lazy: избегаем циклического импорта
             client = await b.get_client(customer.get("server_id"))
-            links = await b.links_json(client, customer["wdtt_password"], customer.get("sub_id"), include_vless=True)
+            links = await b.links_json(client, customer["wdtt_password"], customer.get("sub_id"))
             if links:
                 out["wdtt"] = links.get("windows") or links.get("universal") or links.get("android")
-            # vless-эквивалент wdtt:// ссылки: тот же хост (xray ноды), персональный uuid клиента
-            wdtt_link = out.get("wdtt") or ""
-            uuid = ((customer or {}).get("vless_uuid") or config.VLESS_UUID or "").strip()
-            if wdtt_link and uuid:
-                import link_converter
-                out["vless_from_wdtt"] = link_converter.wdtt_to_vless(
-                    wdtt_link,
-                    vless_server=config.VLESS_SERVER,
-                    vless_port=config.VLESS_PORT,
-                    uuid=uuid,
-                    pbk=config.VLESS_PUBLIC_KEY,
-                    sid=config.VLESS_SHORT_ID,
-                    sni=config.VLESS_SNI,
-                    fp=config.VLESS_FINGERPRINT,
-                    flow=config.VLESS_FLOW,
-                    security=config.VLESS_SECURITY,
-                    remark=config.VLESS_REMARK,
-                )
         except Exception as e:
             log.warning("h_connections: панель недоступна для uid %s: %s", uid, e)
 

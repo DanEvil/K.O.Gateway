@@ -267,9 +267,10 @@
 
     let linksHtml = '';
     if (me && me.links && Object.keys(me.links).length) {
-      const labels = { unified: '🔗 Единая ссылка подписки', ios: '🍏 iOS', android: '🤖 Android', windows: '🪟 Windows — PWDTT', universal: '🔗 Универсальная', vless: '🔐 VLESS (Reality)', vless_sub: '🔐 VLESS подписка (Happ / v2ray)', vless_xhttp: '🔐 VLESS XHTTP (белые списки)', happ_socks: '📱 Happ на T2 и др. — через OpenFlux SOCKS (включи «Локальный SOCKS5» в OpenFluxAndroid)' };
+      const labels = { unified: '🔗 Единая ссылка подписки', ios: '🍏 iOS', android: '🤖 Android', windows: '🪟 Windows — PWDTT', universal: '🔗 Универсальная (wdtt://)' };
+      const known = ['unified', 'ios', 'android', 'windows', 'universal'];
       linksHtml = `<h3 style="font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--hint);margin:16px 16px 0;font-weight:700">Ссылки подключения</h3>` +
-        Object.entries(me.links).map(([k, v]) => linkBlock(labels[k] || k, v)).join('');
+        Object.entries(me.links).filter(([k]) => known.includes(k)).map(([k, v]) => linkBlock(labels[k] || k, v)).join('');
     }
     return headHtml(window.__brand || 'K.O. Gateway', 'Управление подпиской') +
       statusCard + linksHtml + siteLinkHtml();
@@ -578,8 +579,8 @@
     }
   };
 
-  // Автообновление подписки VLESS каждые 30 минут: подтягиваем свежие ссылки
-  // (/api/me -> links.vless_sub) и молча перерисовываем главный экран, если ссылка изменилась.
+  // Автообновление подписки каждые 30 минут: подтягиваем свежие ссылки
+  // (/api/me -> links) и молча перерисовываем главный экран, если ссылка изменилась.
   const SUB_REFRESH_MS = 30 * 60 * 1000;
   let subRefreshTimer = null;
   function startSubAutoRefresh() {
@@ -587,11 +588,11 @@
     subRefreshTimer = setInterval(async () => {
       try {
         const fresh = await api('/api/me');
-        const oldSub = me && me.links && me.links.vless_sub;
-        const newSub = fresh && fresh.links && fresh.links.vless_sub;
+        const oldLinks = JSON.stringify(me && me.links || {});
+        const newLinks = JSON.stringify(fresh && fresh.links || {});
         me = fresh;
-        if (newSub && newSub !== oldSub) {
-          toast('🔐 Подписка VLESS обновлена');
+        if (newLinks !== oldLinks) {
+          toast('🔗 Ссылка подключения обновлена');
           if (view === 'home') render();
         }
       } catch (_) { /* тихо игнорируем — следующая попытка через 30 мин */ }

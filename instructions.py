@@ -1,120 +1,89 @@
-"""Пошаговые инструкции по подключению через VLESS (единый источник для бота, сайта и мини-аппа).
+"""Пошаговые инструкции по подключению через WDTT (единый источник для бота, сайта и мини-аппа).
 
-Поддерживаемые приложения для VLESS (Reality):
-- Android: v2rayNG, Shadowrocket, Clash Meta, NekoBox, SagerNet
-- iOS: Shadowrocket, Karing, V2RC, sing-box MT, Quantumult X
-- Windows: v2rayN, NekoBox, Clash Verge, FlClash
-- macOS: Clash Verge, FoXray, Stash
-- Linux: v2rayA, NekoBox, Clash Verge
+WDTT — протокол поверх VK Calls (маскировка под звонки ВКонтакте):
+работает у всех операторов, ссылка имеет вид wdtt://...
 
-iOS-ссылки отобраны по фактической доступности в App Store России и стран СНГ
-(проверено через iTunes lookup API для storefront'ов ru/kz/by/uz/am/ge/md/tj).
-Streisand, FoXray и Stash удалены из App Store (404) — не предлагаем их клиентам.
+Приложения:
+- Android: WDTT (APK) — ссылка из config.APP_ANDROID_URL
+- iOS: WDTT через TestFlight — config.APP_IOS_TESTFLIGHT_URL / APP_IOS_JOIN_URL
+- Windows: PWDTT (qWDTT) — ссылка из админ-панели (config.APP_WINDOWS_URL)
 
-Фото лежат в static/instr/ и отдаются как /static/instr/<имя> —
+Фото шагов лежат в static/instr/ и отдаются как /static/instr/<имя> —
 один и тот же URL работает и на сайте, и в мини-аппе.
 Шаг может быть без фото (img=None) — тогда рисуется просто текст.
 """
-import os
-
-# URLs приложений (поддержка VLESS)
-V2RAYNG_URL = "https://github.com/2dust/v2rayNG/releases/latest/download/app-universal-release.apk"
-SHADOWROCKET_IOS = "https://apps.apple.com/app/id932747118"
-KARING_IOS = "https://apps.apple.com/app/id6472431552"
-V2RC_IOS = "https://apps.apple.com/app/id6748362312"
-SINGBOX_MT_IOS = "https://apps.apple.com/app/id6785326793"
-QUANTUMULT_X_IOS = "https://apps.apple.com/app/id1443988620"
-CLASH_META_URL = "https://github.com/MetaCubeX/ClashMetaForAndroid/releases/latest/download/app-release.apk"
-NEKOBOX_ANDROID = "https://github.com/MatsuriDayo/NekoBoxForAndroid/releases/latest/download/app-universal-release.apk"
-V2RAYN_URL = "https://github.com/2dust/v2rayN/releases/latest/download/v2rayN.zip"
-CLASH_VERGE_URL = "https://github.com/zzzgydi/clash-verge-rev/releases/latest/download/Clash.Verge_1.7.7_x64-setup.exe"
+import config
 
 PLATFORMS = {
     "android": {
         "title": "🤖 Android",
         "intro": (
-            "Для Android рекомендуем <b>v2rayNG</b> или <b>NekoBox</b> — "
-            "оба поддерживают VLESS (Reality) и работают без Root.\n\n"
-            "1. Скачайте приложение по кнопке ниже.\n"
-            "2. Скопируйте VLESS-ссылку из профиля.\n"
-            "3. В приложении: «+» → «Импорт из буфера обмена» → Подключиться."
+            "Для Android используем приложение <b>WDTT</b> — "
+            "подключение по ссылке <b>wdtt://</b>, работает у всех операторов.\n\n"
+            "1. Скачайте WDTT (APK) по кнопке ниже.\n"
+            "2. Скопируйте wdtt:// ссылку из профиля.\n"
+            "3. В WDTT: «+» → «Импорт из буфера обмена» → Подключиться."
         ),
-        "app_url": V2RAYNG_URL,
-        "app_label": "Скачать v2rayNG (APK)",
-        "alt_apps": [
-            ("NekoBox", NEKOBOX_ANDROID, "Современный клиент с Material You"),
-            ("Clash Meta", CLASH_META_URL, "Поддержка правил и TUN"),
-        ],
+        "app_url": config.APP_ANDROID_URL,
+        "app_label": "Скачать WDTT (APK)",
+        "alt_apps": [],
         "steps": [
-            (None, "Установите v2rayNG (APK) или NekoBox и откройте приложение."),
-            (None, "Скопируйте VLESS-ссылку из профиля (кнопка «👤 Моя подписка» в боте или на сайте)."),
-            (None, "В v2rayNG: нажмите «+» → «Импорт из буфера обмена». В NekoBox: «+» → «Импорт из буфера обмена».\nСсылка определится автоматически."),
-            (None, "Нажмите на созданную конфигурацию → переключите переключатель вверху → статус «Подключено»."),
+            (None, "Установите WDTT (APK) из ссылки выше и откройте приложение."),
+            (None, "Скопируйте wdtt:// ссылку из профиля (кнопка «👤 Моя подписка» в боте или на сайте)."),
+            (None, "В WDTT: нажмите «+» → «Импорт из буфера обмена» — ссылка определится автоматически."),
+            (None, "Нажмите на профиль → «Подключиться» → статус «Подключено»."),
         ],
     },
     "ios": {
         "title": "🍎 iOS / iPadOS",
         "intro": (
-            "Для iOS рекомендуем <b>Shadowrocket</b> (249 ₽) — самый удобный клиент для "
-            "VLESS Reality.\nБесплатные альтернативы: <b>Karing</b>, <b>V2RC</b>, <b>sing-box MT</b>.\n\n"
-            "Все приложения ниже доступны в App Store России и стран СНГ.\n"
-            "Если приложение не находится: Настройки → [ваше имя] → Медиаматериалы и покупки → "
-            "Учётная запись → Страна/регион → Россия.\n\n"
-            "1. Установите приложение из App Store.\n"
-            "2. Скопируйте VLESS-ссылку из профиля.\n"
-            "3. В приложении: «+» → «Импорт из буфера обмена» → «Готово» → Включите VPN."
+            "Для iOS приложение <b>WDTT</b> доступно через <b>TestFlight</b> (кнопки ниже).\n\n"
+            "1. Установите TestFlight из App Store и примите приглашение в WDTT.\n"
+            "2. Скопируйте wdtt:// ссылку из профиля.\n"
+            "3. В WDTT: «+» → «Импорт из буфера обмена» → Включите VPN."
         ),
         "links": [
-            (SHADOWROCKET_IOS, "Shadowrocket (рекомендуем, 249 ₽)"),
-            (KARING_IOS, "Karing (бесплатно, V2Ray/sing-box)"),
-            (V2RC_IOS, "V2RC (бесплатно, Xray + VLESS)"),
-            (SINGBOX_MT_IOS, "sing-box MT (бесплатно)"),
-            (QUANTUMULT_X_IOS, "Quantumult X (899 ₽, для продвинутых)"),
+            (config.APP_IOS_TESTFLIGHT_URL, "TestFlight (App Store)"),
+            (config.APP_IOS_JOIN_URL, "Приглашение в WDTT (TestFlight)"),
         ],
         "steps": [
-            (None, "Установите Shadowrocket или Karing из App Store — ссылки на все варианты выше (все доступны в РФ и СНГ)."),
-            (None, "Скопируйте VLESS-ссылку из профиля (кнопка «👤 Моя подписка» в боте или на сайте)."),
-            (None, "В приложении: нажмите «+» (плюс вверху справа) → «Импорт из буфера обмена» → конфигурация добавится автоматически."),
-            (None, "Включите переключатель VPN → разрешите добавление конфигурации VPN → статус «Подключено»."),
+            (None, "Установите TestFlight из App Store и примите приглашение в WDTT по кнопкам выше."),
+            (None, "Скопируйте wdtt:// ссылку из профиля (кнопка «👤 Моя подписка» в боте или на сайте)."),
+            (None, "В WDTT: нажмите «+» → «Импорт из буфера обмена» — конфигурация добавится автоматически."),
+            (None, "Включите переключатель VPN → разрешите добавление конфигурации → статус «Подключено»."),
         ],
     },
     "windows": {
         "title": "🪟 Windows",
         "intro": (
-            "Для Windows рекомендуем <b>v2rayN</b> или <b>NekoBox</b> — "
-            "оба полностью поддерживают VLESS (Reality).\n\n"
-            "1. Скачайте и распакуйте v2rayN (или установите NekoBox).\n"
-            "2. Скопируйте VLESS-ссылку из профиля.\n"
-            "3. В v2rayN: «Сервер» → «Добавить из буфера обмена» → «Активировать»."
+            "Для Windows используем <b>PWDTT</b> (десктопный клиент WDTT).\n\n"
+            "1. Скачайте PWDTT по кнопке ниже.\n"
+            "2. Скопируйте wdtt:// ссылку из профиля.\n"
+            "3. В PWDTT: вставьте ссылку → Подключиться."
         ),
-        "app_url": V2RAYN_URL,
-        "app_label": "Скачать v2rayN (ZIP)",
-        "alt_apps": [
-            ("NekoBox", "https://github.com/MatsuriDayo/NekoBoxForDesktop/releases/latest/download/NekoBox-Setup.exe", "Кроссплатформенный GUI клиент"),
-            ("Clash Verge", CLASH_VERGE_URL, "Красивый GUI на Tauri/React"),
-        ],
+        "app_url": config.APP_WINDOWS_URL,
+        "app_label": "Скачать PWDTT (Windows)",
+        "alt_apps": [],
         "steps": [
-            (None, "Скачайте v2rayN (ZIP), распакуйте в любую папку и запустите v2rayN.exe."),
-            (None, "Скопируйте VLESS-ссылку из профиля (кнопка «👤 Моя подписка» в боте или на сайте)."),
-            (None, "В v2rayN: меню «Сервер» → «Добавить из буфера обмена» (Ctrl+V) → конфигурация появится в списке."),
-            (None, "Дважды кликните по конфигурации → значок в трее станет зелёным → «System Proxy» → «Auto Config»."),
+            (None, "Скачайте PWDTT по кнопке выше и запустите."),
+            (None, "Скопируйте wdtt:// ссылку из профиля (кнопка «👤 Моя подписка» в боте или на сайте)."),
+            (None, "В PWDTT вставьте ссылку в поле ввода (Ctrl+V) → «Добавить» → конфигурация появится в списке."),
+            (None, "Нажмите «Подключиться» у профиля → трафик пойдёт через WDTT."),
         ],
     },
 }
 
 INTRO = (
-    "🔐 <b>Подключение через VLESS (Reality)</b>\n\n"
-    "VLESS — современный протокол с поддержкой Reality (маскировка под TLS).\n"
-    "Работает быстрее и стабильнее WDTT, не требует VK-хешей.\n\n"
+    "🔐 <b>Подключение через WDTT</b>\n\n"
+    "WDTT маскируется под звонки VK Calls и работает у всех операторов.\n\n"
     "Выберите вашу платформу:"
 )
 
 # Версия без HTML-тегов: подзаголовок страницы/шапки экранируется на сайте и
 # в мини-аппе, поэтому с тегами там появлялись литералы «<b>».
 INTRO_PLAIN = (
-    "🔐 Подключение через VLESS (Reality)\n\n"
-    "VLESS — современный протокол с поддержкой Reality (маскировка под TLS).\n"
-    "Работает быстрее и стабильнее WDTT, не требует VK-хешей.\n\n"
+    "🔐 Подключение через WDTT\n\n"
+    "WDTT маскируется под звонки VK Calls и работает у всех операторов.\n\n"
     "Выберите вашу платформу:"
 )
 

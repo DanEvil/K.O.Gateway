@@ -208,32 +208,24 @@ NAV_BUTTONS = {
 }
 
 INSTRUCTION_INTRO = (
-    "🔐 <b>Подключение через VLESS (Reality)</b>\n\n"
-    "VLESS — современный протокол с поддержкой Reality (маскировка под TLS).\n"
-    "Работает быстрее и стабильнее WDTT, не требует VK-хешей.\n\n"
+    "🔐 <b>Подключение через WDTT</b>\n\n"
+    "WDTT — наш протокол поверх VK Calls: работает у всех операторов, "
+    "маскируется под звонки ВКонтакте.\n\n"
     "Выберите вашу платформу:\n\n"
 )
 
 INSTRUCTION_ANDROID = (
-    "🤖 <b>Android</b> — рекомендуем <b>v2rayNG</b> или <b>NekoBox</b>:\n"
-    "оба поддерживают VLESS (Reality), работают без Root.\n\n"
-    "1. Скачайте v2rayNG или NekoBox по кнопке ниже.\n"
-    "2. Скопируйте VLESS-ссылку из профиля (кнопка 👤 Моя подписка).\n"
-    "3. В приложении: «+» → «Импорт из буфера обмена» → Подключиться.\n\n"
-    "<b>Поддерживаемые приложения:</b>\n"
-    "• v2rayNG — классика, стабильно\n"
-    "• NekoBox — Material You, TUN\n"
-    "• Clash Meta — правила, TUN\n"
-    "• SagerNet — от проекта v2ray\n"
-    "• Shadowrocket — есть на Android тоже"
+    "🤖 <b>Android</b> — установите приложение <b>WDTT</b> по кнопке ниже.\n\n"
+    "1. Скачайте WDTT (APK) и установите.\n"
+    "2. Скопируйте wdtt:// ссылку из профиля (кнопка 👤 Моя подписка).\n"
+    "3. В WDTT: «+» → «Импорт из буфера обмена» → Подключиться.\n\n"
+    "<b>Подключение:</b> ссылка wdtt:// импортируется автоматически."
 )
 
 INSTRUCTION_IOS = (
-    "🍎 <b>iOS / iPadOS</b> — рекомендуем <b>Shadowrocket</b> (249 ₽):\n"
-    "бесплатные альтернативы — <b>Karing</b>, <b>V2RC</b>, <b>sing-box MT</b>.\n"
-    "Все они есть в App Store России и стран СНГ (ссылки кнопками ниже).\n\n"
-    "1. Установите приложение из App Store.\n"
-    "2. Скопируйте VLESS-ссылку из профиля (кнопка 👤 Моя подписка).\n"
+    "🍎 <b>iOS / iPadOS</b> — приложение WDTT доступно через <b>TestFlight</b> (кнопки ниже).\n\n"
+    "1. Установите TestFlight из App Store и примите приглашение в WDTT.\n"
+    "2. Скопируйте wdtt:// ссылку из профиля (кнопка 👤 Моя подписка).\n"
     "3. В приложении: «+» → «Импорт из буфера обмена» → Включите VPN."
 )
 
@@ -246,13 +238,12 @@ HELP_TEXT = (
     "ℹ️ <b>Как пользоваться ботом</b>\n\n"
     "1. Нажмите «🛒 Купить» и выберите тариф.\n"
     "2. Оплатите через ЮKassa по ссылке.\n"
-    "3. После оплаты бот пришлёт <b>VLESS-ссылку</b> для подключения.\n\n"
+    "3. После оплаты бот пришлёт <b>wdtt:// ссылку</b> для подключения.\n\n"
     "🎁 В меню доступен бесплатный пробный период (один раз).\n"
     f"👥 Пригласите друга (кнопка 👥 Рефералы) — получите +{config.REFERRAL_REWARD_DAYS} дня "
     "после его первой оплаты.\n\n"
-    "🔐 VLESS (Reality) работает быстрее WDTT, не требует VK-хешей.\n"
-    "Поддерживаемые приложения: v2rayNG, NekoBox, Shadowrocket, Streisand, "
-    "Clash Meta, v2rayN, Clash Verge и др.\n\n"
+    "🔐 Подключение — через приложение WDTT по ссылке wdtt:// (работает у всех операторов).\n"
+    "Инструкция: кнопка 📖 Инструкция.\n\n"
     "Управление — кнопками меню под полем ввода."
 )
 
@@ -487,7 +478,6 @@ async def grant_access(telegram_id: int, username: str | None, plan: dict,
         await upsert_customer(telegram_id, pwd, expires, plan["id"], server_id, username=username, sub_id=sub_id)
 
     await _ensure_vk_hash(client, pwd, server_id=server_id)
-    await _ensure_vless_user(telegram_id)
     return client, pwd, expires
 
 
@@ -1143,29 +1133,10 @@ async def _customer_vless_uuid(pwd: str) -> str | None:
     return None
 
 
-async def _links_section(client, pwd: str, sub_id: str | None = None, include_vless: bool = True) -> str | None:
-    """Блок со ссылками подключения для iOS и Android.
-
-    Если настроен SUB_DOMAIN и есть sub_id — отдаём единую ссылку на подписку.
-    Иначе платформенные ссылки берём со страницы подписки панели; если их нет —
-    откатываемся на универсальную wdtt:// ссылку.
-
-    Если include_vless=True, добавляет VLESS ссылку (для существующих пользователей).
-    """
+async def _links_section(client, pwd: str, sub_id: str | None = None, include_vless: bool = False) -> str | None:
+    """Блок со ссылками подключения (только WDTT: единая подписка / платформенные / универсальная wdtt://)."""
     parts = []
 
-    # VLESS ссылка (добавляем первой, если включена)
-    if include_vless and config.VLESS_ENABLED:
-        vless_uuid = await _customer_vless_uuid(pwd)
-        if config.VLESS_SUB_URL:
-            # Одна общая VLESS-подписка (в Happ/v2ray раскрывается в серверы)
-            sub_url = config.VLESS_SUB_URL.replace("{uuid}", (vless_uuid or config.VLESS_UUID or "").strip())
-            parts.append(f"<b>🔐 VLESS подписка (Happ / v2ray)</b>\n<code>{html.escape(sub_url)}</code>")
-        else:
-            vless_url = _build_vless_url(vless_uuid=vless_uuid)
-            if vless_url:
-                parts.append(f"<b>🔐 VLESS (Reality)</b>\n<code>{html.escape(vless_url)}</code>")
-    
     # Если есть единый домен подписки и sub_id — отдаём унифицированную ссылку,
     # но только если Redis доступен (иначе nginx не найдёт маппинг)
     if config.SUB_DOMAIN and sub_id and redis_client:
@@ -1202,28 +1173,9 @@ async def _links_section(client, pwd: str, sub_id: str | None = None, include_vl
     return None
 
 
-async def links_json(client, pwd: str, sub_id: str | None = None, include_vless: bool = True) -> dict:
-    """Ссылки подключения в JSON для Mini App: {unified?, ios?, android?, windows?, universal?, vless?}."""
+async def links_json(client, pwd: str, sub_id: str | None = None, include_vless: bool = False) -> dict:
+    """Ссылки подключения в JSON для Mini App (только WDTT): {unified?, ios?, android?, windows?, universal?}."""
     out: dict = {}
-
-    # VLESS ссылка
-    if include_vless and config.VLESS_ENABLED:
-        vless_uuid = await _customer_vless_uuid(pwd)
-        if config.VLESS_SUB_URL:
-            # Одна общая подписка вместо отдельных ссылок (раскрывается в серверы в Happ/v2ray)
-            out["vless_sub"] = config.VLESS_SUB_URL.replace("{uuid}", (vless_uuid or config.VLESS_UUID or "").strip())
-        else:
-            vless_url = _build_vless_url(vless_uuid=vless_uuid)
-            if vless_url:
-                out["vless"] = vless_url
-            # VLESS+XHTTP ссылка (белые списки РФ): тот же персональный UUID,
-            # но транспорт — XHTTP через фронтенд-домен.
-            xhttp_url = _build_vless_xhttp_url(vless_uuid=vless_uuid)
-            if xhttp_url:
-                out["vless_xhttp"] = xhttp_url
-    # Happ на строгих операторах (T2 и др., где наш фронт режется БС): локальный SOCKS
-    # от OpenFluxAndroid (carrier Yandex — в белом списке у всех операторов).
-    out["happ_socks"] = f"socks://127.0.0.1:{config.OPENFLUX_SOCKS_PORT}#OpenFlux SOCKS → Happ (все операторы)"
 
     if config.SUB_DOMAIN and sub_id and redis_client:
         try:
@@ -1281,7 +1233,7 @@ async def profile_text(telegram_id: int) -> str:
             used_bytes = int(info.get("up_bytes") or 0) + int(info.get("down_bytes") or 0)
             devices_online = int(info.get("devices_online") or 0)
             panel_max_devices = int(info.get("max_devices") or 0)
-        section = await _links_section(client, customer["wdtt_password"], customer.get("sub_id"), include_vless=True)
+        section = await _links_section(client, customer["wdtt_password"], customer.get("sub_id"))
     except Exception:
         log.warning("не удалось получить ссылку для tg %s", telegram_id)
 
