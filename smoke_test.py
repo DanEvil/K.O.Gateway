@@ -8,7 +8,10 @@ import sys
 import tempfile
 import time
 
+from cryptography.fernet import Fernet
+
 os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "bot.db")
+os.environ.setdefault("DB_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from aiohttp import web

@@ -16,7 +16,7 @@ SERVICE="${SERVICE:-bot}"
 
 command -v git >/dev/null 2>&1 || { err "git не установлен (apt install git)"; exit 1; }
 
-cd "$(dirname "$(readlink -f "$0")")"
+cd "$(dirname "$(readlink -f "$0")")/.."
 
 # ---------- Git ----------
 if [ ! -d .git ]; then
@@ -60,9 +60,9 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
         exit 1
     fi
     log "Пересобираем и перезапускаем контейнер"
-    docker compose up -d --build
-    docker compose ps
-    log "Логи: docker compose logs -f wdtt-bot"
+    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml up -d --build
+    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml ps
+    log "Логи: docker compose --project-directory \"$PWD\" --file deploy/docker-compose.yml logs -f wdtt-bot"
     log "=== Обновление завершено ==="
     exit 0
 fi
@@ -104,7 +104,7 @@ if command -v systemctl >/dev/null 2>&1 && \
     log "Логи сервиса: journalctl -u $SERVICE -f"
 else
     warn "Systemd-служба '$SERVICE' не найдена. Запустите бота вручную:"
-    echo "  $PYTHON_BIN bot.py"
+    echo "  $PYTHON_BIN -m uvicorn app.main:app --host 0.0.0.0 --port 8080"
 fi
 
 log "=== Обновление завершено ==="

@@ -189,7 +189,7 @@ def test_metrics_requires_token_or_loopback():
 # ---------- D6: данные с сервера не попадают в inline-JS ----------
 
 def test_no_server_data_in_inline_js_handlers():
-    js = (pathlib.Path(__file__).resolve().parent.parent / "static" / "app.js").read_text(
+    js = (pathlib.Path(__file__).resolve().parent.parent / "app" / "web" / "static" / "app.js").read_text(
         encoding="utf-8"
     )
     assert "copyLink('${" not in js

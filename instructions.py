@@ -8,7 +8,7 @@ WDTT — протокол поверх VK Calls (маскировка под з�
 - iOS: WDTT через TestFlight — config.APP_IOS_TESTFLIGHT_URL / APP_IOS_JOIN_URL
 - Windows: PWDTT (qWDTT) — ссылка из админ-панели (config.APP_WINDOWS_URL)
 
-Фото шагов лежат в static/instr/ и отдаются как /static/instr/<имя> —
+Фото шагов лежат в app/web/static/instr/ и отдаются как /static/instr/<имя> —
 один и тот же URL работает и на сайте, и в мини-аппе.
 Шаг может быть без фото (img=None) — тогда рисуется просто текст.
 """
