@@ -21,11 +21,11 @@ jobs:
           pip install -r requirements.txt
           pip install pytest pytest-asyncio pytest-cov
       - name: Syntax check (all modules)
-        run: python -m py_compile api.py bot.py db.py config.py wdtt.py server_setup.py web_app.py webapp.py plans.py payments.py metrics.py webhook.py
+        run: python -m compileall -q app scripts
       - name: Run tests
         run: |
           pytest -q --cov=. --cov-report=term-missing
       - name: Smoke test (integration)
         run: python smoke_test.py
       - name: Build Docker image
-        run: docker build -t wdtt-bot:latest .
+        run: docker build -f deploy/Dockerfile -t wdtt-bot:latest .
