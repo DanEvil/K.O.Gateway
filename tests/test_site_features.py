@@ -74,7 +74,13 @@ def test_instruction_assets_exist():
     """Файлы скриншотов лежат в static/instr/ (иначе картинки не отдаются)."""
     import os
     import instructions as instr
-    base = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "instr")
+    base = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "app",
+        "web",
+        "static",
+        "instr",
+    )
     for p in instr.PLATFORMS.values():
         for img, _cap in p["steps"]:
             if not img:

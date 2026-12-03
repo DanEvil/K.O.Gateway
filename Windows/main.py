@@ -98,7 +98,7 @@ DEFAULT_CONFIG = {
     "default_profile": "wdtt",
     "auto_connect": False,
     "minimize_to_tray": True,
-    "api_url": "http://127.0.0.1:8082",
+    "api_url": "http://127.0.0.1:8080",
     "api_token": "",
     "auth_token": "",
     "auth_user": {},

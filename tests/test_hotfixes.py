@@ -5,7 +5,8 @@ import pytest
 
 import bot
 import web_app
-from config import _duplicate_port_errors
+from config import Settings
+from pydantic import ValidationError
 
 
 # ---------- C1: /pay/success не «сжигает» платёж без выдачи ----------
@@ -106,16 +107,12 @@ async def test_plan_handler_ignores_admin_nav_buttons():
     assert await text_filter.call(Msg("💳 Тест")) is True
 
 
-# ---------- C4: конфликт портов ----------
+# ---------- C4: unified app settings ----------
 
-def test_duplicate_ports_rejected():
-    errors = _duplicate_port_errors({"WEB_PORT": 8080, "WEBHOOK_PORT": 8080})
-    assert errors
-    assert "WEB_PORT" in errors[0] and "WEBHOOK_PORT" in errors[0]
-
-
-def test_distinct_ports_accepted():
-    assert _duplicate_port_errors({"WEB_PORT": 8080, "WEBAPP_PORT": 8082, "HEALTH_PORT": 8081}) == []
+def test_app_port_is_parsed_and_validated():
+    assert Settings(APP_PORT="8080").APP_PORT == 8080
+    with pytest.raises(ValidationError):
+        Settings(APP_PORT=65536)
 
 
 # ---------- C5: льготный период автопродления ----------

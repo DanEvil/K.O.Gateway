@@ -16,6 +16,7 @@ Telegram-бот, который продаёт подписки на VPN-пан�
 - **Подарочные подписки** (админ): любая длительность по Telegram ID, дни суммируются, клиент получает уведомление.
 - **Несколько серверов WDTT**: панель с наименьшей загрузкой выбирается автоматически; серверы добавляются из админки.
 - **Платформенные ссылки**: для iOS и Android берутся со страницы подписки панели; при недоступности — откат на универсальную `wdtt://`.
+- **Публичная подписка `/sub/{token}`**: учитывает платформу клиента; для VLESS TLS/TCP выдаёт JSON sing-box, а при другой конфигурации сохраняет выдачу ссылок панели.
 - **vk_hash автоматически**: если `WDTT_VK_HASH` не задан, бот создаёт VK-вызов через панель (`POST /panel/api/vk/call/create`); пустые значения и плейсхолдер `VK_HASH` отбрасываются.
 - **Инструкция в боте**: только Android (CSQTT / WDTT APK) и iOS (TestFlight) — с кликабельными ссылками и тремя пошаговыми скриншотами с подписями.
 - **Оплата ЮKassa** (REST API v3, `capture=true`): webhook (рекомендуется) или опрос платежей по интервалу.
@@ -46,36 +47,21 @@ Telegram-бот, который продаёт подписки на VPN-пан�
 | 🗑 Удалить тариф | админ | удаление тарифа по ID |
 | 🏠 Главное меню | админ | выход в клиентское меню |
 
-## Быстрая установка (Linux VPS, Docker)
+## Установка (Linux VPS, Docker)
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/DanEvil/WDTT-Telegram-bot/main/deploy.sh)
-```
-
-`deploy.sh` сам ставит зависимости (Docker, git, curl, whiptail), клонирует проект, проводит
-интерактивный мастер настроек (TUI whiptail, фолбэк на подсказки в консоли; пароли скрыты,
-в конце показывается сводка) и запускает проект:
-
-1. **Зависимости** — docker, git, curl, whiptail/dialog.
-2. **Клонирование** — по умолчанию этот репозиторий (можно форк).
-3. **Мастер настроек** — заполняет `.env`.
-4. **Ежедневная перезагрузка сервера** — опционально (`daily-reboot.service` + `timer`), можно переназначить время или удалить таймер.
-5. **Сборка и запуск** — `docker compose up -d --build`.
-6. **Автозапуск при перезагрузке** — `systemctl enable docker` и сервис `wdtt-bot.service` (поднимает контейнер при старте сервера).
-
-Повторный запуск и служебные режимы:
-
-```bash
-sudo ./deploy.sh --configure        # изменить только .env (пустой ввод = оставить текущее значение)
-sudo NONINTERACTIVE=1 ./deploy.sh   # без вопросов; требуется уже заполненный .env
+git clone https://github.com/DanEvil/WDTT-Telegram-bot.git
+cd WDTT-Telegram-bot
+cp .env.example .env
+nano .env
+chmod 600 .env
+./deploy/deploy.sh
 ```
 
 Проверка состояния:
 
 ```bash
-systemctl status wdtt-bot.service        # автозапуск
-systemctl list-timers daily-reboot.timer # таймер перезагрузки (если включён)
-docker compose logs -f wdtt-bot          # логи бота
+docker compose --file deploy/docker-compose.yml logs -f wdtt-bot
 ```
 
 ## Ручная установка (Docker)
@@ -85,21 +71,23 @@ git clone https://github.com/DanEvil/WDTT-Telegram-bot.git && cd WDTT-Telegram-b
 cp .env.example .env
 nano .env                 # токен бота, админ ID, ЮKassa, WDTT-панель
 chmod 600 .env
-docker compose up -d --build
+docker compose --project-directory . --file deploy/docker-compose.yml up -d --build
 ```
 
 | Действие | Команда |
 |---|---|
-| логи | `docker compose logs -f wdtt-bot` |
-| перезапуск | `docker compose restart` |
-| остановить | `docker compose down` |
-| обновить | `./update.sh` |
+| логи | `docker compose --file deploy/docker-compose.yml logs -f wdtt-bot` |
+| перезапуск | `docker compose --file deploy/docker-compose.yml restart` |
+| остановить | `docker compose --file deploy/docker-compose.yml down` |
+| обновить | `./deploy/update.sh` |
 
 Особенности обвязки:
 
 - SQLite-база живёт в docker-томе (`wdtt-bot_bot-data:/app/data/bot.db`);
 - сессии сайта хранятся в этой же SQLite-базе, переживают перезапуск и общие для экземпляров, использующих один файл БД;
-- `docker-compose.yml` использует `network_mode: host` — webhook ЮKassa работает без внешнего порта-маппинга и нет конфликтов docker-сетей с панелью WDTT на том же VPS;
+- сайт, Mini App, webhook, healthcheck и метрики обслуживает один FastAPI-процесс на порту 8080;
+- Docker использует bridge-сеть; на хост проброшен только `127.0.0.1:8080:8080`, остальные сервисы доступны лишь внутри сети;
+- текущая SQLite-схема обновляется аддитивно; данные `customers`, `expires_at` и `payments` не удаляются;
 - контейнер работает от непривилегированного пользователя;
 - `.env` не коммитится и содержит секреты — держите сервер под доступом.
 
@@ -116,38 +104,57 @@ docker compose up -d --build
 | `WDTT_USERNAME` / `WDTT_PASSWORD` | учётка админа панели |
 | `WDTT_VERIFY_SSL` | `false`, если самоподписанный сертификат |
 | `WDTT_VK_HASH` | опционально: фиксированный vk_hash; иначе бот запрашивает VK-вызов сам |
+| `VLESS_ENABLED` | включает VLESS-профили |
+| `VLESS_SERVER` / `VLESS_PORT` | адрес и порт принадлежащего оператору VLESS-узла |
+| `VLESS_UUID` | UUID клиента, если `VLESS_PER_USER=false` |
+| `VLESS_SECURITY` / `VLESS_PROTOCOL` / `VLESS_TLS` | sing-box-профиль `/sub/{token}` генерируется только для `tls` + `tcp` при `VLESS_TLS=true`; другие режимы оставляют выдачу ссылок панели |
+| `VLESS_PER_USER` | `true` — персональный UUID создаётся при первом запросе подписки, если VLESS API/SSH настроен |
 | `PLANS_JSON` | опционально: JSON со списком тарифов (иначе дефолт из `plans.py`) |
 | `TRIAL_DAYS` / `TRIAL_TRAFFIC_GB` / `TRIAL_MAX_DEVICES` | параметры пробного периода (3 / 5 / 1) |
 | `REFERRAL_REWARD_*` | дневная/трафик/устройства награды рефереру |
 | `WEBHOOK_ENABLED` | `true` — принимать webhook ЮKassa |
-| `WEBHOOK_HOST` / `WEBHOOK_PORT` / `WEBHOOK_PATH` | HTTP-сервер для webhook (`/yookassa`); порт по умолчанию `8090` и не должен совпадать с `WEB_PORT`/`WEBAPP_PORT`/`HEALTH_PORT` |
+| `WEBHOOK_PATH` | маршрут webhook ЮKassa (`/yookassa`) на общем сервере |
 | `WEBHOOK_SKIP_IP_CHECK` | `true` — отключить IP-whitelist ЮKassa (только локальная разработка!) |
-| `HEALTH_PORT` | порт healthcheck/метрик (по умолчанию `8081`) |
+| `APP_HOST` / `APP_PORT` | FastAPI bind address and port (defaults `0.0.0.0:8080`) |
 | `POLL_INTERVAL` | интервал опроса платежей в секундах (пока webhook выключен) |
 | `DB_PATH` | путь к SQLite (в Docker — `/app/data/bot.db`) |
+| `DATABASE_URL` | async URL PostgreSQL (`postgresql+asyncpg://...`) или SQLite; пустое значение использует `DB_PATH` |
+| `DB_ENCRYPTION_KEY` | обязательный ключ Fernet для паролей панелей/SSH; сгенерируйте через `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` и сохраните резервную копию |
 | `LOG_FILE` | путь к файлу логов (пусто = только stdout); ротация `LOG_MAX_BYTES`/`LOG_BACKUP_COUNT` |
-| `METRICS_ENABLED` | `true` — эндпоинт `/metrics` в формате Prometheus на `HEALTH_PORT` |
+| `METRICS_ENABLED` | `true` — включить эндпоинт `/metrics` в формате Prometheus на порту приложения |
 | `METRICS_TOKEN` | если задан — `/metrics` требует `Authorization: Bearer <токен>`; без токена метрики отдаются только с localhost |
 | `PANEL_CHECK_INTERVAL` | интервал проверки доступности панелей, сек (60) |
 | `PANEL_FAIL_ALERT_THRESHOLD` | сколько неудач подряд → алерт админам (3) |
 | `SUB_DOMAIN` / `SUB_PATH` | единый домен подписки (Subscription Proxy через nginx+Lua+Redis) |
-| `REDIS_URL` / `REDIS_SUB_TTL` | Redis для маппинга sub_id → панель |
+| `REDIS_URL` / `REDIS_SUB_TTL` | Redis для маппинга sub_id → панель; текст подписки кешируется 600 секунд |
 | `USE_REDIS_STORAGE` | `true` — FSM в Redis (multi-instance), иначе MemoryStorage |
 | `WEBAPP_ENABLED` | `true` — включить Telegram Mini App |
-| `WEBAPP_HOST` / `WEBAPP_PORT` | HTTP-сервер Mini App (по умолчанию `0.0.0.0:8082`) |
+| `WEBAPP_ENABLED` | `true` — включить Telegram Mini App |
 | `MINIAPP_URL` | публичный HTTPS-URL приложения (напр. `https://app.yourdomain.com`) — без него бот покажет обычное меню |
-| `WEB_PORT` / `SITE_URL` | порт сайта (8080) и его публичный HTTPS-адрес (например, `https://auth.yourdomain.com`) |
+| `SITE_URL` | публичный HTTPS-адрес сайта; проксируйте его на `127.0.0.1:8080` |
 | `WEB_COOKIE_SECURE` | `true` — cookie сайта доступны только через HTTPS (по умолчанию); для локальной разработки по HTTP задайте `false` |
 
 Тарифы по умолчанию (100 ₽ / 30 дн, 300 ₽ / 90 дн, 600 ₽ / 180 дн, 1200 ₽ / 365 дн; трафик безлимит, до 3 устройств) задаются в `plans.py` и редактируются из админки.
+
+Перед обновлением схемы или шифрованием сделайте резервную копию `bot.db`. Для существующей установки:
+
+```bash
+alembic upgrade head
+python -m scripts.encrypt_server_passwords
+```
+
+Для SQLite поле `DATABASE_URL` можно оставить пустым. `DB_ENCRYPTION_KEY` должен быть установлен до запуска и оставаться неизменным; потеря ключа лишит доступа к сохранённым паролям панелей.
+
+Если используется внешний nginx/Lua subscription proxy, обновите его Redis lookup для маппинга `sub_id` на `submap:{sub_id}`. Ключ `sub:{token}` теперь зарезервирован для кэша готового текста подписки; без обновления внешнего proxy его маршрутизация может перестать работать.
+
+Публичный `/sub/{token}` определяет Android/iOS по `User-Agent`; платформу также можно задать параметром `?platform=android` или `?platform=ios`. Для явно настроенного VLESS TLS/TCP-узла endpoint возвращает sing-box JSON, отдельно кэширует профили по платформе на 600 секунд и передаёт `Profile-Title`, `Profile-Update-Interval` и `Subscription-Userinfo`. При других настройках остаётся выдача существующей платформенной ссылки панели. Персональный VLESS UUID создаётся при первом запросе, если включён `VLESS_PER_USER`; sing-box-генератор намеренно ограничен обычным TLS/TCP и не формирует Reality, OpenFlux или альтернативные туннели.
 
 ## Настройка ЮKassa
 
 1. В личном кабинете возьмите `shopId` и **секретный ключ** рабочего магазина (для тестов — тестовые).
 2. Рекомендуемый режим — **webhook**: добавьте URL `https://<ваш-домен>/yookassa`
-   (событие `payment.succeeded`) и включите `WEBHOOK_ENABLED=true`.
-   Порт должен быть доступен извне (nginx/caddy с HTTPS; благодаря `network_mode: host`
-   контейнер слушает `WEBHOOK_PORT` напрямую).
+   (событие `payment.succeeded`) и включите `WEBHOOK_ENABLED=true`. Nginx/Caddy
+   проксирует запрос на `127.0.0.1:8080`.
 3. Без webhook бот сам опрашивает статусы каждые `POLL_INTERVAL` секунд — ничего дополнительно включать не нужно.
 
 ## Настройка панели WDTT
@@ -160,19 +167,19 @@ docker compose up -d --build
 ## Telegram Mini App (веб-приложение внутри Telegram)
 
 Вместо чата с кнопками пользователи открывают полноценное приложение (тёмная тема Telegram).
-Публичный сайт (`SITE_URL`) и Mini App (`MINIAPP_URL`) работают на разных портах:
-направьте домен сайта на `WEB_PORT` (8080), а домен Mini App — на `WEBAPP_PORT` (8082).
-Главная сайта показывает обычную страницу с тарифами и входом; Mini App открывается
-в Telegram и использует Telegram WebApp `initData`.
+Публичный сайт (`SITE_URL`) и Mini App (`MINIAPP_URL`) работают через один FastAPI-порт
+`8080`. Направьте оба домена на `127.0.0.1:8080`; приложение различает Mini App по
+домену из `MINIAPP_URL`. Для доступа по одному домену Mini App также доступен по пути
+`/miniapp/`. Сайт показывает страницу с тарифами и входом; Mini App использует Telegram
+WebApp `initData`.
 
 1. **BotFather** → `/mybots` → ваш бот → **Menu Button** → **Configure menu button** → выберите **Web App** и укажите `MINIAPP_URL` (или оставьте кнопку в `/start` — бот отправит «🚀 Открыть приложение»).
 2. В `.env`:
    ```env
    WEBAPP_ENABLED=true
-   WEBAPP_PORT=8082
    MINIAPP_URL=https://app.yourdomain.com
    ```
-3. **nginx/caddy** проксирует `https://app.yourdomain.com` → `127.0.0.1:8082` (HTTPS обязателен, Telegram не открывает http).
+3. **nginx/caddy** проксирует `https://app.yourdomain.com` → `127.0.0.1:8080` (HTTPS обязателен, Telegram не открывает http).
 4. Оплата — ЮKassa с переходом на страницу подтверждения платежа.
 5. Auth в приложении — валидация `initData` (HMAC-SHA256 по токену бота), сессия 7 дней.
 
@@ -185,49 +192,50 @@ API для фронтенда: `POST /api/auth`, `GET /api/me`, `GET /api/plans`
 
 ## Мобильные приложения (Android / iOS)
 
-По мотивам Mini App сделаны нативные оболочки экосистемы: `Android/` и `IOS/`.
+Исходники прежних нативных оболочек перемещены в `legacy_archive/Android/` и
+`legacy_archive/IOS/` и не входят в Docker-образ.
 Обе открывают сайт `https://auth.ko-gateway.ru` (вход через Telegram, профиль,
 ссылки подключения, оплата, рефералы, админ-панель) и перехватывают ссылки
 `wdtt://` / `qwdtt://` — открывают внешний клиент WDTT или копируют ссылку в буфер.
 
 | Папка | Стек | Универсальность | Сборка |
 |---|---|---|---|
-| `Android/` | Kotlin, AGP 8.7.3, WebView | `app-universal-release.apk` на все ABI + split-APK (arm64-v8a, armeabi-v7a, x86, x86_64), minSdk 24 | `gradle assembleRelease` (JDK 17 + Android SDK) |
-| `IOS/` | Swift / UIKit + WKWebView | один target `TARGETED_DEVICE_FAMILY = 1,2` (iPhone + iPad), iOS 15+ | Xcode 15+ на macOS → Product → Archive (.ipa) |
+| `legacy_archive/Android/` | Kotlin, AGP 8.7.3, WebView | archived source | `gradle assembleRelease` (JDK 17 + Android SDK) |
+| `legacy_archive/IOS/` | Swift / UIKit + WKWebView | archived source | Xcode 15+ на macOS → Product → Archive (.ipa) |
 
-Подробности — в `Android/README.md` и `IOS/README.md`.
+Подробности — в `legacy_archive/Android/README.md` и `legacy_archive/IOS/README.md`.
 
 ## Структура проекта
 
 ```
-bot.py                  # Telegram-логика: меню, FSM, инструкция, выдача доступа, фоновые воркеры
-config.py               # конфигурация из .env
-db.py                   # SQLite: customers, payments, trials, referrals, servers, plans
-wdtt.py                 # REST API панели WDTT; ссылки wdtt://, vk_hash
-payments.py             # создание/опрос платежей ЮKassa (v3), пул HTTP-клиентов
-webhook.py              # HTTP-приём webhook ЮKassa (IP-whitelist, rate-limit, дедупликация)
-webapp.py               # Telegram Mini App: REST API (/api/*) + раздача статики
-static/                 # фронтенд Mini App (index.html, app.js, style.css)
+app/main.py             # FastAPI-приложение, lifespan для Telegram и APScheduler
+app/core/               # Pydantic settings, безопасность, logging
+app/db/                 # SQLite schema/access, migrations and repository exports
+app/services/           # WDTT, YooKassa, subscription and link services
+app/bot/handlers/       # Telegram user/admin handlers
+app/web/routes/         # Mini App, website, webhooks and monitoring
+app/web/static/         # фронтенд сайта и Mini App
+app/workers/            # workers scheduled by APScheduler
+deploy/                 # Dockerfile, Compose, nginx and deployment scripts
+legacy_archive/         # archived clients and unrelated deployment utilities
 metrics.py              # метрики Prometheus (счётчики, gauge, гистограммы)
 plans.py                # тарифы (дефолт или PLANS_JSON)
 smoke_test.py           # smoke-тесты без доступа к реальным API
-deploy.sh               # установка на VPS: зависимости + мастер + docker + systemd
-update.sh / update.ps1  # обновление репозитория и перезапуск
-Dockerfile / docker-compose.yml / .dockerignore
 ```
 
-БД: `bot.db` (в Docker — `/app/data/bot.db` в томе `wdtt-bot_bot-data`). Таблицы: `customers`, `payments`, `trials`, `referrals`, `servers`, `plans`. Пароли подключения к панели хранятся в БД — берегите доступ к серверу.
+БД: `bot.db` (в Docker — `/app/data/bot.db` в томе `wdtt-bot_bot-data`). Инициализация
+сохраняет существующие записи и добавляет недостающие столбцы/индексы; таблица `payments`
+и сроки `customers.expires_at` не пересоздаются. Пароли подключения к панели хранятся в БД —
+берегите доступ к серверу.
 
 ## Обновление
 
 ```bash
 # Linux (VPS), в каталоге работающего бота:
-./update.sh          # git pull + docker compose up -d --build (+ реквизиты venv-режима)
-# Windows:
-.\update.ps1
+./deploy/update.sh   # обновление и перезапуск Docker Compose
 ```
 
-Если каталог был скопирован вручную, укажите `REPO_URL`. Режим без Docker (`update.sh` на Linux) обновит `.venv` и перезапустит systemd-сервис (имя — `SERVICE`, по умолчанию `bot`).
+Если каталог был скопирован вручную, укажите `REPO_URL`.
 
 ## Запуск без Docker
 
@@ -235,7 +243,7 @@ Dockerfile / docker-compose.yml / .dockerignore
 python -m venv .venv
 source .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python bot.py
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
 ## Тесты

@@ -3,14 +3,22 @@ services:
   # TELEGRAM BOT (main service)
   # ============================================================
   wdtt-bot:
-    build: .
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
     container_name: wdtt-bot
     restart: unless-stopped
-    network_mode: host
     env_file:
       - .env
     environment:
       DB_PATH: /app/data/bot.db
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8080"
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - backend
     volumes:
       - bot-data:/app/data
     logging:
@@ -19,28 +27,28 @@ services:
         max-size: "20m"
         max-file: "5"
     depends_on:
-      - vk-hash-service
+      redis:
+        condition: service_healthy
+      vk-hash-service:
+        condition: service_started
     command: >
-      sh -c "python migrate_vk_hash.py && python bot.py"
+      sh -c "python migrate_vk_hash.py && uvicorn app.main:app --host 0.0.0.0 --port 8080"
 
   # ============================================================
   # VK HASH LAZY INITIALIZATION SERVICE
   # ============================================================
   vk-hash-service:
-    build: .
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
     container_name: wdtt-vk-hash-service
     restart: unless-stopped
-    network_mode: host
     env_file:
       - .env
     environment:
       DB_PATH: /app/data/bot.db
       VK_HASH_SERVICE_PORT: "8083"
-      # Слушаем только localhost: сервис создаёт VK-вызовы по паролю клиента и
-      # не должен быть доступен извне. Если сервису нужен доступ с другого
-      # хоста (например, с VLESS-сервера) — поднимите обратный SSH-туннель
-      # или включите VK_HASH_SERVICE_TOKEN и смените host на 0.0.0.0.
-      VK_HASH_SERVICE_HOST: "127.0.0.1"
+      VK_HASH_SERVICE_HOST: "0.0.0.0"
       VK_HASH_SERVICE_TOKEN: "${VK_HASH_SERVICE_TOKEN:-}"
     volumes:
       - bot-data:/app/data
@@ -50,6 +58,8 @@ services:
         max-size: "10m"
         max-file: "3"
     command: python vk_hash_service.py
+    networks:
+      - backend
 
   # ============================================================
   # REDIS (for caching, sessions, subscription proxy)
@@ -58,7 +68,6 @@ services:
     image: redis:7-alpine
     container_name: wdtt-redis
     restart: unless-stopped
-    network_mode: host
     command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
     volumes:
       - redis-data:/data
@@ -67,8 +76,14 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
+    networks:
+      - backend
 
 volumes:
   bot-data:
   redis-data:
+
+networks:
+  backend:
+    driver: bridge
 
