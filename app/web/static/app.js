@@ -250,13 +250,16 @@
           <div class="row"><span class="k">Тариф</span><span class="v">${esc(me.plan.name || '—')}</span></div>
           ${me.plan.max_devices ? `<div class="row"><span class="k">Устройства</span><span class="v">${me.devices_online != null ? me.devices_online + ' подключено · ' : ''}до ${me.max_devices || me.plan.max_devices}</span></div>` : ''}
           ${trafficHtml}
+          ${me.site_url ? `<div class="row"><span class="k">Сайт</span><span class="v"><a href="${esc(me.renew_url || me.site_url)}" target="_blank" rel="noopener">продлить подписку ↗</a></span></div>` : ''}
+          ${me.miniapp_url || me.bot_url ? `<div class="row"><span class="k">Мини-приложение</span><span class="v"><a href="${esc(me.miniapp_url || me.bot_url)}" target="_blank" rel="noopener">открыть в Telegram ↗</a></span></div>` : ''}
         </div></div>`;
     } else if (me && me.has_subscription) {
       statusCard = `<div class="card">
         <div class="hero-title">Подписка истекла</div>
         <div class="hero-sub" style="color:var(--hint)">Продлите подписку, чтобы вернуть доступ</div>
         <span class="badge err">● Не активна</span>
-        <button class="btn" onclick="go('plans')">Продлить 🛒</button></div>`;
+        <button class="btn" onclick="go('plans')">Продлить 🛒</button>
+        ${me.site_url ? `<button class="btn secondary" data-open="${esc(me.renew_url || me.site_url)}">🌐 Продлить на сайте</button>` : ''}</div>`;
     } else {
       statusCard = `<div class="card">
         <div class="hero-title">Нет активной подписки</div>

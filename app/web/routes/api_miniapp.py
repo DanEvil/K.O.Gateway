@@ -127,6 +127,13 @@ async def api_me(request: web.Request) -> web.Response:
             result["sub_url"] = f"{base}/s/{token}"
             result["connect_url"] = f"{base}/connect/{token}"
         result["bot_username"] = (getattr(config, "TELEGRAM_BOT_USERNAME", "") or "").strip()
+        # Ссылки для блока «информация о подписке»: сайт (продление), мини-апп в TG
+        site_url = (getattr(config, "SITE_URL", "") or "").strip()
+        miniapp_url = (getattr(config, "MINIAPP_URL", "") or "").strip()
+        result["site_url"] = site_url
+        result["renew_url"] = f"{site_url}/plans" if site_url else ""
+        result["miniapp_url"] = miniapp_url
+        result["bot_url"] = f"https://t.me/{result['bot_username']}" if result["bot_username"] else ""
         of = (customer.get("openflux_profile") or "").strip()
         if of:
             result["openflux_uri"] = of
