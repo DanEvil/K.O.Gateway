@@ -12,25 +12,11 @@ http:
       middlewares:
         - redirect-to-https
     koapp_http:
-      rule: Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)
+      rule: Host(`app.ko-gateway.ru`)
       entryPoints: [web]
       service: koapp
       middlewares:
         - redirect-to-https
-    koapp_xhttp_of:
-      rule: (Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)) && PathPrefix(`/xhttp-of`)
-      entryPoints: [websecure]
-      priority: 200
-      tls:
-        certResolver: letsencrypt
-      service: koapp_xhttp_of
-    koapp_xhttp:
-      rule: (Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)) && PathPrefix(`/xhttp`)
-      entryPoints: [websecure]
-      priority: 100
-      tls:
-        certResolver: letsencrypt
-      service: koapp_xhttp
     koauth:
       rule: Host(`auth.ko-gateway.ru`)
       entryPoints: [websecure]
@@ -38,7 +24,7 @@ http:
         certResolver: letsencrypt
       service: koauth
     koapp:
-      rule: Host(`app.ko-gateway.ru`) || Host(`vpn.ko-gateway.ru`)
+      rule: Host(`app.ko-gateway.ru`)
       entryPoints: [websecure]
       tls:
         certResolver: letsencrypt
@@ -52,14 +38,6 @@ http:
       loadBalancer:
         servers:
           - url: http://host.docker.internal:8080
-    koapp_xhttp:
-      loadBalancer:
-        servers:
-          - url: http://78.17.16.23:20500
-    koapp_xhttp_of:
-      loadBalancer:
-        servers:
-          - url: http://78.17.16.23:20501
 tls:
   options:
     default:
