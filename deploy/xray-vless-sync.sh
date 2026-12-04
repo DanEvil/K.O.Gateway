@@ -2,9 +2,10 @@
 # Перезаливает список клиентов VLESS в xray после перезапуска.
 # Пользователи, добавленные через xray API, живут только в памяти процесса,
 # поэтому после рестарта список берётся из /etc/xray-vless/users.json.
-# Клиенты заливаются в три инбаунда: vless-in (REALITY, 443), vless-xhttp-in
-# (XHTTP, 20500, путь /xhttp -> wdtt-out) и vless-xhttp-of-in (XHTTP, 20501,
-# путь /xhttp-of -> openflux-out), без flow — XHTTP его не поддерживает.
+# Клиенты заливаются в три инбаунда: vless-in (REALITY, 444 — 443 занят nginx
+# фронтенд-домена sub.ko-gateway.ru, см. deploy/nginx-sub-domain.conf),
+# vless-xhttp-in (XHTTP, 20500, путь /xhttp -> wdtt-out) и vless-xhttp-of-in
+# (XHTTP, 20501, путь /xhttp-of -> openflux-out), без flow — XHTTP его не поддерживает.
 #
 # Установка: см. deploy.sh / xray-vless-sync.service
 set -u
@@ -12,7 +13,7 @@ X=/usr/local/xray-vless/bin/xray
 S=127.0.0.1:62790
 F=/etc/xray-vless/users.json
 TAG=vless-in
-PORT=443
+PORT=444
 TAG2=vless-xhttp-in
 PORT2=20500
 TAG3=vless-xhttp-of-in

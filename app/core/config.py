@@ -161,7 +161,7 @@ REFERRAL_REWARD_MAX_DEVICES = _as_int("REFERRAL_REWARD_MAX_DEVICES", 1)
 SUB_DOMAIN = os.getenv("SUB_DOMAIN", "").strip()  # например: https://sub.yourdomain.com
 SUB_PATH = os.getenv("SUB_PATH", "/sub/").strip()  # путь для подписки
 # URL для urltest-проверки в sing-box подписке. По умолчанию — whitelisted-домен
-# фронта (VLESS_XHTTP_HOST, напр. app.ko-gateway.ru), чтобы чек проходил даже
+# фронта (VLESS_XHTTP_HOST, напр. sub.ko-gateway.ru), чтобы чек проходил даже
 # при жёстких белых списках; иначе gstatic. Переопределение: SUB_URLTEST_URL.
 SUB_URLTEST_URL = os.getenv("SUB_URLTEST_URL", "").strip()
 
@@ -220,11 +220,12 @@ VLESS_CLIENTS_FILE = os.getenv("VLESS_CLIENTS_FILE", "/etc/xray-vless/users.json
 
 # --- VLESS XHTTP (режим «белых списков» РФ) ---
 # Второй инбаунд xray (vless-xhttp-in) прячется за фронтенд-доменом
-# (traefik/nginx на 2.56.120.156 → 78.17.16.23:20500), поэтому трафик выглядит
+# (nginx на VPN-ноде, sub.ko-gateway.ru -> 127.0.0.1:20500, см. deploy/nginx-sub-domain.conf),
+# поэтому трафик выглядит
 # как обычный HTTPS к whitelisted-домену. Клиентам отдаётся отдельная ссылка
 # vless://…?type=xhttp&security=tls&sni=<фронтенд-домен>&path=/xhttp…
 VLESS_XHTTP_ENABLED = _as_bool("VLESS_XHTTP_ENABLED", False)
-VLESS_XHTTP_HOST = os.getenv("VLESS_XHTTP_HOST", "").strip()  # фронтенд-домен, напр. app.ko-gateway.ru (SNI и Host)
+VLESS_XHTTP_HOST = os.getenv("VLESS_XHTTP_HOST", "").strip()  # фронтенд-домен, напр. sub.ko-gateway.ru (SNI и Host)
 VLESS_XHTTP_PORT = _as_int("VLESS_XHTTP_PORT", 443)          # порт фронтенда
 VLESS_XHTTP_PATH = os.getenv("VLESS_XHTTP_PATH", "/xhttp").strip()
 VLESS_XHTTP_MODE = os.getenv("VLESS_XHTTP_MODE", "auto").strip()
