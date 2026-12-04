@@ -10,3 +10,6 @@ venv/
 orig_web_app.py
 OpenFlux/
 .coverage
+Android/
+IOS/
+Windows/
