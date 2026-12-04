@@ -18,8 +18,12 @@ from app.web.legacy_adapter import dispatch_aiohttp
 from app.web.routes import api_miniapp, subscriptions, webhooks
 from app.web.routes.monitoring import router as monitoring_router
 from app.db.database import get_customer_by_subscription_token
-from app.services.sub_generator import build_singbox_profile, resolve_subscription_platform
-from app.services.subscription import get_cached_subscription_text
+from app.services.sub_generator import (
+    build_singbox_profile,
+    build_smart_subscription,
+    resolve_subscription_platform,
+)
+from app.services.subscription import ensure_customer_profiles, get_cached_subscription_text
 
 log = logging.getLogger(__name__)
 _scheduler: AsyncIOScheduler | None = None
@@ -103,11 +107,18 @@ async def subscription_text(
     if expires_at <= int(time.time()):
         raise HTTPException(status_code=410, detail="Subscription expired")
 
+    # Ленивый провижининг: первый запрос подписки заводит профили VLESS/OpenFlux
+    # старым клиентам (с тем же expires_at; срок и платежи не трогаем).
+    try:
+        customer = await ensure_customer_profiles(customer)
+    except Exception:
+        log.warning("lazy provisioning failed for subscription token", exc_info=True)
+
     singbox_ready = (
         config.VLESS_ENABLED
-        and config.VLESS_SECURITY.strip().lower() == "tls"
-        and config.VLESS_PROTOCOL.strip().lower() == "tcp"
-        and config.VLESS_TLS
+        and config.VLESS_SERVER
+        and config.VLESS_UUID
+        and config.VLESS_SECURITY.strip().lower() in ("tls", "reality")
     )
 
     async def load_subscription() -> str:
@@ -117,8 +128,11 @@ async def subscription_text(
                 panel_password = customer.get("wdtt_password")
                 if not panel_password:
                     raise HTTPException(status_code=503, detail="VLESS profile is unavailable")
-                client_uuid = await bot._customer_vless_uuid(panel_password)
+                client_uuid = await bot._customer_vless_uuid(panel_password) or client_uuid
             try:
+                if config.VLESS_SECURITY.strip().lower() == "reality" or config.VLESS_XHTTP_ENABLED:
+                    # Умная подписка: urltest + split-tunneling под платформу
+                    return build_smart_subscription(client_platform, config.BRAND_NAME)
                 return build_singbox_profile(
                     platform=client_platform,
                     server=config.VLESS_SERVER,
@@ -162,6 +176,13 @@ subscription_prefix = config.SUB_PATH.rstrip("/")
 subscription_path = f"{subscription_prefix}/{{token}}" if subscription_prefix else "/sub/{token}"
 app.add_api_route(
     subscription_path,
+    subscription_text,
+    methods=["GET"],
+    response_class=PlainTextResponse,
+)
+# Шаг 3: единый эндпоинт умной подписки /s/{token} (платформа по User-Agent / ?platform=)
+app.add_api_route(
+    "/s/{token}",
     subscription_text,
     methods=["GET"],
     response_class=PlainTextResponse,

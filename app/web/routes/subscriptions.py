@@ -1606,6 +1606,115 @@ async def handle_referral_link(request: web.Request) -> web.Response:
 
 # ---------- 404 ----------
 
+def _public_base() -> str:
+    """Публичный базовый URL подписок: SUB_DOMAIN (может быть с https://) или SITE_URL."""
+    base = (config.SUB_DOMAIN or SITE_URL or "").strip().rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    return base
+
+
+def _sub_url_for(token: str) -> str:
+    base = _public_base()
+    return f"{base}/s/{token}" if base else f"/s/{token}"
+
+
+def _connect_url_for(token: str) -> str:
+    base = _public_base()
+    return f"{base}/connect/{token}" if base else f"/connect/{token}"
+
+
+async def handle_connect(request: web.Request) -> web.Response:
+    """GET /connect/{token} — умная страница автоимпорта подписки.
+
+    Определяет устройство по User-Agent на клиенте и делает авторедирект:
+    Android -> rawline://install-config?url=..., iPhone/iPad -> sing-box://import-remote-profile?url=...#VPN.
+    Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
+    """
+    from urllib.parse import quote
+    token = (request.match_info.get("token") or "").strip()
+    if not token or not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
+        return web.Response(status=404, text="Подписка не найдена")
+    sub_url = _sub_url_for(quote(token, safe=""))
+    connect_url = _connect_url_for(quote(token, safe=""))
+    bot_username = (config.TELEGRAM_BOT_USERNAME or BOT_USERNAME or "").strip()
+    apk_deep_link = f"https://t.me/{quote(bot_username, safe='')}?start=get_apk" if bot_username else ""
+    brand = html.escape(BRAND or "K.O. Gateway")
+    sub_esc = html.escape(sub_url)
+    page = f"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Подключение — {brand}</title>
+<style>
+:root{{color-scheme:dark}}
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#0f1115;color:#e8eaf0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:20px;box-sizing:border-box}}
+.card{{max-width:420px;width:100%;background:#171a21;border:1px solid #262b36;border-radius:16px;padding:24px}}
+h1{{font-size:20px;margin:0 0 6px}}
+p.sub{{color:#9aa3b2;font-size:14px;margin:0 0 18px;word-break:break-all}}
+.btn{{display:block;width:100%;margin-top:10px;padding:13px;border-radius:12px;border:0;cursor:pointer;
+font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing:border-box}}
+.btn.primary{{background:#3b82f6;color:#fff}}
+.btn.secondary{{background:#232833;color:#e8eaf0;border:1px solid #323947}}
+.note{{font-size:12px;color:#6b7280;margin-top:16px;text-align:center}}
+</style></head><body>
+<div class="card">
+<h1>⚡ Подключение в 1 клик</h1>
+<p class="sub" id="suburl">{sub_esc}</p>
+<div id="btns"></div>
+<p class="note">Все оплаченные дни сохраняются. Если автоимпорт не сработал — выберите кнопку вручную.</p>
+</div>
+<script>
+(function() {{
+  var subUrl = {json.dumps(sub_url)};
+  var connectUrl = {json.dumps(connect_url)};
+  var apkLink = {json.dumps(apk_deep_link)};
+  var ua = navigator.userAgent || '';
+  var isIOS = /iPhone|iPad|Darwin|Happ|sing-box|Streisand/i.test(ua);
+  var isAndroid = /Android|Rawline/i.test(ua);
+  var deep = isIOS
+    ? 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl) + '#VPN'
+    : 'rawline://install-config?url=' + encodeURIComponent(subUrl) + '&name=VPN';
+  var altDeep = isIOS
+    ? 'happ://add/' + encodeURIComponent(subUrl)
+    : 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl) + '#VPN';
+  var btns = [];
+  if (isAndroid) {{
+    btns.push(['⚡ Открыть в Rawline', deep, 'primary']);
+    btns.push(['🔄 Альтернативный импорт (sing-box://)', altDeep, 'secondary']);
+    btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
+    if (apkLink) btns.push(['📲 Скачать Rawline (.apk) в боте', apkLink, 'secondary']);
+  }} else if (isIOS) {{
+    btns.push(['⚡ Добавить в sing-box / Happ', deep, 'primary']);
+    btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
+    btns.push(['🍎 sing-box / Happ в App Store', 'https://apps.apple.com/app/sing-box/id1625606461', 'secondary']);
+    btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/ANm6cmDv', 'secondary']);
+  }} else {{
+    btns.push(['⚡ Открыть подписку', deep, 'primary']);
+    btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
+  }}
+  var html = '';
+  btns.forEach(function(b) {{
+    if (b[1].indexOf('copy:') === 0) {{
+      html += '<button class="btn ' + b[2] + '" data-copy="' + b[1].slice(5).replace(/"/g,'&quot;') + '">' + b[0] + '</button>';
+    }} else {{
+      html += '<a class="btn ' + b[2] + '" href="' + b[1].replace(/"/g,'&quot;') + '">' + b[0] + '</a>';
+    }}
+  }});
+  document.getElementById('btns').innerHTML = html;
+  // Безопасно: html строится только из server-side значений — token валидирован
+  // регуляркой [A-Za-z0-9_-]+, subUrl/apkLink пропущены через quote()/json.dumps.
+  document.addEventListener('click', function(e) {{
+    var el = e.target.closest('[data-copy]');
+    if (el && navigator.clipboard) navigator.clipboard.writeText(el.getAttribute('data-copy'));
+  }});
+  setTimeout(function() {{ try {{ window.location.href = deep; }} catch (e) {{}} }}, 400);
+}})();
+</script>
+</body></html>"""
+    return web.Response(text=page, content_type="text/html")
+
+
 async def handle_404(request: web.Request) -> web.Response:
     body = """
     <div class="card" style="text-align:center">
@@ -1660,6 +1769,7 @@ def make_app() -> web.Application:
     app.router.add_post("/admin/invites/revoke", handle_admin_revoke_invite)
     app.router.add_post("/admin/settings/windows", handle_admin_settings_windows)
     app.router.add_get("/logout", handle_logout)
+    app.router.add_get("/connect/{token}", handle_connect)
     app.router.add_get("/{tail:.*}", handle_404)
 
     # API для мобильного приложения (покупка подписки из приложения)

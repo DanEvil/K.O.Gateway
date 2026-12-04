@@ -822,6 +822,26 @@ async def set_customer_vless_uuid(telegram_id: int, vless_uuid: str) -> None:
         )
 
 
+async def set_customer_profiles(
+    telegram_id: int,
+    *,
+    vless_profile: str | None = None,
+    openflux_profile: str | None = None,
+) -> None:
+    """Ленивый провижининг: сохраняет профили VLESS/OpenFlux клиента (expires_at не меняется)."""
+    async with conn() as db:
+        if vless_profile is not None:
+            await db.execute(
+                "UPDATE customers SET vless_profile = ? WHERE telegram_id = ?",
+                (vless_profile.strip(), telegram_id),
+            )
+        if openflux_profile is not None:
+            await db.execute(
+                "UPDATE customers SET openflux_profile = ? WHERE telegram_id = ?",
+                (openflux_profile.strip(), telegram_id),
+            )
+
+
 async def clear_customer_vless_uuid(telegram_id: int) -> None:
     """Сбрасывает персональный UUID клиента (доступ отозван)."""
     async with conn() as db:

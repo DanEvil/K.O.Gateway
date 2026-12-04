@@ -1,0 +1,19 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.kogateway.app-mergeReleaseResources-30:/values-w600dp-land-v13/values-w600dp-land-v13.xml",
+            "map": [
+                {
+                    "source": "C:\\Users\\nenas\\.gradle\\caches\\8.11.1\\transforms\\a7c2e2496e6bb822c8a85c65229e447f\\transformed\\material-1.12.0\\res\\values-w600dp-land-v13\\values-w600dp-land-v13.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endColumns": "54",
+                        "endOffsets": "105"
+                    }
+                }
+            ]
+        }
+    ]
+}

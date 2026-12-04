@@ -273,8 +273,60 @@
         Object.entries(me.links).filter(([k]) => known.includes(k)).map(([k, v]) => linkBlock(labels[k] || k, v)).join('');
     }
     return headHtml(window.__brand || 'K.O. Gateway', 'Управление подпиской') +
-      statusCard + linksHtml + siteLinkHtml();
+      statusCard + connectCardHtml() + linksHtml + siteLinkHtml();
   }
+
+  // ---------- Карточка «Обновление приложения» (шаг 4): кнопки под платформу ----------
+  function tgPlatform() {
+    try { return (tg && tg.platform) || ''; } catch (_) { return ''; }
+  }
+
+  function connectCardHtml() {
+    if (!me || !me.active || !me.connect_url) return '';
+    const p = tgPlatform();
+    const isIOS = p === 'ios';
+    const apkLink = me.bot_username ? `https://t.me/${esc(me.bot_username)}?start=get_apk` : '';
+    let btns = '';
+    if (isIOS) {
+      btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить (sing-box / Happ)</button>`;
+      btns += `<button class="btn secondary" data-openflux>2. 🛡 Жёсткие белые списки (OpenFlux TestFlight)</button>`;
+    } else {
+      if (apkLink) btns += `<button class="btn secondary" data-tglink="${apkLink}">1. 📲 Скачать Rawline (.apk)</button>`;
+      btns += `<button class="btn" data-open="${esc(me.connect_url)}">${apkLink ? '2' : '1'}. ⚡ Подключить в 1 клик</button>`;
+    }
+    btns += `<button class="btn secondary" data-copy="${esc(me.sub_url || '')}">📋 Скопировать ссылку подписки</button>`;
+    return `<div class="card" style="border-color:var(--accent,#3b82f6)">
+      <h3>🔄 Обновите приложение</h3>
+      <p class="note" style="text-align:left;margin:0 0 6px">Все оплаченные дни сохраняются. Подключитесь в новом приложении в 1 клик:</p>
+      ${btns}</div>`;
+  }
+
+  // Модалка OpenFlux (TestFlight + копирование персонального ключа)
+  window.openFluxModal = function () {
+    const uri = (me && me.openflux_uri) || '';
+    const overlay = document.createElement('div');
+    overlay.id = 'ofx-modal';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px';
+    overlay.innerHTML = `<div class="card" style="max-width:400px;width:100%">
+      <h3>🛡 OpenFlux (TestFlight)</h3>
+      <p class="note" style="text-align:left">Резервный канал при жёстких белых списках — без российского сервера.</p>
+      <a class="btn primary" href="https://apps.apple.com/app/testflight/id899247664" target="_blank" rel="noopener">🍎 Установить TestFlight</a>
+      <a class="btn secondary" href="https://testflight.apple.com/join/ANm6cmDv" target="_blank" rel="noopener">Принять приглашение OpenFlux</a>
+      ${uri ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(uri)}</span><span class="copy" data-copy="${esc(uri)}">копировать</span></div>` : '<p class="note" style="text-align:left">Ключ OpenFlux появится после первого запроса подписки.</p>'}
+      <button class="btn secondary" id="ofx-close" style="margin-top:12px">Закрыть</button>
+    </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector('#ofx-close').onclick = () => overlay.remove();
+    overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  };
+  document.addEventListener('click', (e) => {
+    const ofx = e.target.closest('[data-openflux]');
+    if (ofx) { window.openFluxModal(); return; }
+    const tgl = e.target.closest('[data-tglink]');
+    if (tgl && tg && tg.openTelegramLink) { tg.openTelegramLink(tgl.getAttribute('data-tglink')); return; }
+    const op = e.target.closest('[data-open]');
+    if (op && tg && tg.openLink) { tg.openLink(op.getAttribute('data-open'), { try_instant_view: false }); }
+  });
 
   function planMeta(p) {
     const parts = [];

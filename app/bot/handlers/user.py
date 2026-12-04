@@ -21,7 +21,7 @@ import redis.asyncio as redis
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.filters import CommandStart, StateFilter
+from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -194,25 +194,26 @@ NAV_BUTTONS = {
 }
 
 INSTRUCTION_INTRO = (
-    "🔐 <b>Подключение через WDTT</b>\n\n"
-    "WDTT — наш протокол поверх VK Calls: работает у всех операторов, "
-    "маскируется под звонки ВКонтакте.\n\n"
-    "Выберите вашу платформу:\n\n"
+    "🔐 <b>Подключение</b>\n\n"
+    "Выберите вашу платформу — приложение подхватит подписку в 1 клик "
+    "(все оплаченные дни сохраняются).\n\n"
 )
 
 INSTRUCTION_ANDROID = (
-    "🤖 <b>Android</b> — установите приложение <b>WDTT</b> по кнопке ниже.\n\n"
-    "1. Скачайте WDTT (APK) и установите.\n"
-    "2. Скопируйте wdtt:// ссылку из профиля (кнопка 👤 Моя подписка).\n"
-    "3. В WDTT: «+» → «Импорт из буфера обмена» → Подключиться.\n\n"
-    "<b>Подключение:</b> ссылка wdtt:// импортируется автоматически."
+    "🤖 <b>Android</b> — приложение <b>Rawline</b>.\n\n"
+    "1. Скачайте Rawline (.apk) — кнопка ниже или ссылка t.me/<бот>?start=get_apk.\n"
+    "2. Откройте «⚡ Подключить в 1 клик» — ссылка подписки импортируется автоматически.\n"
+    "3. В Rawline нажмите «Подключиться».\n\n"
+    "При жёстких белых списках резервный канал — OpenFlux (в приложении)."
 )
 
 INSTRUCTION_IOS = (
-    "🍎 <b>iOS / iPadOS</b> — приложение WDTT доступно через <b>TestFlight</b> (кнопки ниже).\n\n"
-    "1. Установите TestFlight из App Store и примите приглашение в WDTT.\n"
-    "2. Скопируйте wdtt:// ссылку из профиля (кнопка 👤 Моя подписка).\n"
-    "3. В приложении: «+» → «Импорт из буфера обмена» → Включите VPN."
+    "🍎 <b>iOS / iPadOS</b> — <b>sing-box</b> или <b>Happ</b> из App Store.\n\n"
+    "1. Установите sing-box / Happ.\n"
+    "2. Откройте «⚡ Подключить» — подписка добавится автоматически (urltest сам выберет лучшую сеть).\n"
+    "3. Включите VPN.\n\n"
+    "🛡 Резерв при жёстких белых списках: <b>OpenFlux через TestFlight</b> — "
+    "ваш персональный ключ появится в приложении (кнопка 🛡)."
 )
 
 # Убрали старые фото WDTT/VK Turn Proxy — не актуальны для VLESS
@@ -1264,6 +1265,78 @@ async def profile_text(telegram_id: int) -> str:
 
 # ---------- старт (единственный технический обработчик команды) ----------
 
+async def _connect_url_for_user(telegram_id: int) -> str:
+    """Ссылка /connect/{token} для кнопки «Подключить в 1 клик» (шаг 4)."""
+    customer = await get_customer(telegram_id)
+    token = ((customer or {}).get("sub_token") or (customer or {}).get("sub_id") or "").strip()
+    if not token:
+        return ""
+    base = (config.SUB_DOMAIN or config.SITE_URL or "").strip().rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    return f"{base}/connect/{token}" if base else f"/connect/{token}"
+
+
+async def _send_rawline_apk(message: Message) -> None:
+    """?start=get_apk: отправляем документ Rawline с кнопкой подключения."""
+    file_id = (getattr(config, "RAWLINE_APK_FILE_ID", "") or "").strip()
+    if not file_id:
+        await message.answer(
+            "📲 APK Rawline пока не загружен. Админ: отправьте боту .apk файлом — "
+            "бот пришлёт file_id для RAWLINE_APK_FILE_ID."
+        )
+        return
+    connect_url = await _connect_url_for_user(message.from_user.id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⚡ Подключить в 1 клик", url=connect_url)]
+    ]) if connect_url else None
+    await message.answer_document(
+        file_id,
+        caption="📲 <b>Rawline (Android)</b>\n\nУстановите APK и нажмите «⚡ Подключить в 1 клик» — "
+                "подписка добавится автоматически. Все оплаченные дни сохраняются.",
+        reply_markup=kb,
+    )
+
+
+@router.message(Command("broadcast"))
+async def cmd_broadcast(message: Message) -> None:
+    """Админ: /broadcast <текст> — рассылка всем активным клиентам (шаг 4: уведомление о переезде)."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    text = parts[1].strip() if len(parts) > 1 else (
+        "🔄 <b>Обновление приложения</b>\n\n"
+        "Переезжаем на новое приложение — все оплаченные дни сохраняются.\n"
+        "Android: скачайте Rawline по кнопке «📲 Скачать Rawline (.apk)» в приложении или по ссылке "
+        f"https://t.me/{(bot_username or 'bot')}?start=get_apk\n"
+        "iPhone: подключитесь через sing-box / Happ — кнопка «⚡ Подключить» в приложении.\n"
+        "Резерв при белых списках: OpenFlux (TestFlight)."
+    )
+    customers = await get_active_customers()
+    sent = failed = 0
+    for c in customers:
+        try:
+            await bot.send_message(int(c["telegram_id"]), text, parse_mode=ParseMode.HTML)
+            sent += 1
+        except Exception:
+            failed += 1
+    await message.answer(f"📣 Рассылка завершена: отправлено {sent}, ошибок {failed} (активных клиентов: {len(customers)}).")
+
+
+@router.message(F.document)
+async def on_admin_apk_document(message: Message) -> None:
+    """Админ отправляет .apk боту — получаем file_id для RAWLINE_APK_FILE_ID (автовыдача, шаг 4)."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    doc = message.document
+    if doc and (doc.file_name or "").lower().endswith(".apk"):
+        await message.answer(
+            "📦 Сохраните этот file_id в .env как <code>RAWLINE_APK_FILE_ID</code>:\n"
+            f"<code>{doc.file_id}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     # реферальная ссылка: https://t.me/bot?start=ref_<tg_id>
@@ -1289,6 +1362,10 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
                 await message.answer("⚠️ Эта ссылка-приглашение уже была использована.")
             else:
                 await message.answer("⚠️ Недействительная ссылка-приглашение.")
+            return
+        elif args[1] == "get_apk":
+            # ?start=get_apk — сразу отправляем Rawline APK с кнопкой подключения
+            await _send_rawline_apk(message)
             return
         elif args[1].startswith("web_login_"):
             code = args[1][10:]

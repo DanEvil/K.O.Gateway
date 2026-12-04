@@ -90,6 +90,209 @@ def build_singbox_profile(
     return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
 
 
+# ---------- Умный генератор подписки (urltest + split-tunneling) ----------
+
+URLTEST_URL = "https://gstatic.com/generate_204"
+URLTEST_INTERVAL = "3m"
+URLTEST_TOLERANCE = 150
+
+# Split-tunneling: RU-трафик идёт напрямую, не нагружая узкие каналы обхода.
+RU_DIRECT_RULES = [
+    {"geoip": ["ru"], "outbound": "direct"},
+    {"domain_suffix": [".ru", ".xn--p1ai"], "outbound": "direct"},
+]
+
+
+def _vless_outbound(
+    tag: str,
+    *,
+    server: str,
+    port: int,
+    uuid_value: str,
+    security: str = "reality",
+    protocol: str = "tcp",
+    sni: str = "",
+    fp: str = "chrome",
+    pbk: str = "",
+    sid: str = "",
+    flow: str = "xtls-rprx-vision",
+    path: str = "",
+    host: str = "",
+) -> dict:
+    """Один vless-аутбаунд sing-box (reality / tls, tcp / xhttp / ws)."""
+    try:
+        normalized_uuid = str(uuid.UUID(uuid_value))
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("a valid VLESS client UUID is required") from exc
+    if not server.strip():
+        raise ValueError("VLESS server is not configured")
+    tls: dict = {"enabled": True, "server_name": sni or server.strip()}
+    if fp:
+        tls["utls"] = {"enabled": True, "fingerprint": fp}
+    if security.lower() == "reality":
+        reality: dict = {"enabled": True}
+        if pbk:
+            reality["public_key"] = pbk
+        if sid:
+            reality["short_id"] = sid
+        tls["reality"] = reality
+    ob: dict = {
+        "type": "vless",
+        "tag": tag,
+        "server": server.strip(),
+        "server_port": int(port),
+        "uuid": normalized_uuid,
+        "tls": tls,
+    }
+    if security.lower() == "reality" and protocol.lower() == "tcp" and flow:
+        ob["flow"] = flow
+    if protocol.lower() in ("xhttp", "ws"):
+        transport: dict = {"type": protocol.lower()}
+        if path:
+            transport["path"] = path
+        if protocol.lower() == "ws" and host:
+            transport["headers"] = {"Host": host}
+        if protocol.lower() == "xhttp":
+            transport["headers"] = {"Host": host} if host else {}
+            transport["mode"] = "auto"
+        ob["transport"] = transport
+    return ob
+
+
+def build_platform_outbounds(platform: str, *, cfg: dict | None = None) -> list[dict]:
+    """Эшелоны outbound-ов под платформу (приоритет сверху вниз).
+
+    Android (Rawline): 1) VLESS Reality, 2) OpenFlux (как vless на exit-ноде),
+    3) VLESS XHTTP/WS через облачный фронт, 4) доп. аварийные (DNSTT/Hysteria2/S3) из EXTRA_SINGBOX_OUTBOUNDS.
+    iOS (sing-box/Happ): 1) VLESS Reality, 2) VLESS XHTTP/WS через фронт,
+    3) Hysteria2/AnyTLS/DNSTT из EXTRA_SINGBOX_OUTBOUNDS.
+    """
+    import config as _c  # lazy: корневой shim -> app.core.config
+    c = cfg or _c
+
+    def g(name, default=""):
+        return str(getattr(c, name, default) or default).strip()
+
+    uuid_value = g("VLESS_UUID")
+    per_user = getattr(c, "VLESS_PER_USER", False)
+    if per_user:
+        uuid_value = g("VLESS_XHTTP_OF_UUID") or uuid_value
+    server = g("VLESS_SERVER")
+    port = int(getattr(c, "VLESS_PORT", 443) or 443)
+    security = g("VLESS_SECURITY", "reality") or "reality"
+    sni = g("VLESS_SNI")
+    fp = g("VLESS_FINGERPRINT", "chrome")
+    pbk = g("VLESS_PUBLIC_KEY")
+    sid = g("VLESS_SHORT_ID")
+    flow = g("VLESS_FLOW", "xtls-rprx-vision")
+
+    outbounds: list[dict] = []
+    # Эшелон 1: VLESS Reality (Wi-Fi / свободный интернет)
+    if server and uuid_value and security.lower() == "reality":
+        outbounds.append(_vless_outbound(
+            "1-vless-reality", server=server, port=port, uuid_value=uuid_value,
+            security="reality", protocol="tcp", sni=sni, fp=fp, pbk=pbk, sid=sid, flow=flow,
+        ))
+    # Эшелон 2 (Android): OpenFlux -> vless на той же exit-ноде (без RU-сервера)
+    if platform == "android":
+        of_link = g("OPENFLUX_BASE_LINK")
+        if of_link and server:
+            try:
+                vless = openflux_to_vless(
+                    of_link, vless_server=server, vless_port=port, uuid=uuid_value or "",
+                    pbk=pbk, sid=sid, sni=sni, fp=fp, flow=flow, security="reality",
+                    remark="2-openflux",
+                )
+                outbounds.append(_vless_outbound(
+                    "2-openflux", server=server, port=port, uuid_value=uuid_value,
+                    security="reality", protocol="tcp", sni=sni, fp=fp, pbk=pbk, sid=sid, flow=flow,
+                ))
+            except LinkError:
+                pass
+    # VLESS XHTTP/WS через облачный/CDN фронт (белый SNI)
+    if getattr(c, "VLESS_XHTTP_ENABLED", False):
+        xh_host = g("VLESS_XHTTP_HOST") or server
+        xh_port = int(getattr(c, "VLESS_XHTTP_PORT", 443) or 443)
+        xh_path = g("VLESS_XHTTP_PATH", "/xhttp") or "/xhttp"
+        xh_uuid = g("VLESS_XHTTP_OF_UUID") or uuid_value
+        if xh_host and xh_uuid:
+            tag = "3-vless-xhttp-front" if platform == "android" else "2-vless-xhttp-front"
+            outbounds.append(_vless_outbound(
+                tag, server=xh_host, port=xh_port, uuid_value=xh_uuid,
+                security="tls", protocol="xhttp", sni=xh_host, fp=fp,
+                path=xh_path, host=xh_host,
+            ))
+    elif server and uuid_value and security.lower() == "tls":
+        outbounds.append(_vless_outbound(
+            "2-vless-tls", server=server, port=port, uuid_value=uuid_value,
+            security="tls", protocol="tcp", sni=sni or server, fp=fp,
+        ))
+    # Аварийный канал: Hysteria2/AnyTLS/DNSTT/S3 из EXTRA_SINGBOX_OUTBOUNDS (JSON-массив)
+    extra = g("EXTRA_SINGBOX_OUTBOUNDS")
+    if extra:
+        try:
+            for i, ob in enumerate(json.loads(extra)):
+                if isinstance(ob, dict) and ob.get("type"):
+                    ob = dict(ob)
+                    ob.setdefault("tag", f"9-extra-{i}")
+                    outbounds.append(ob)
+        except (ValueError, TypeError):
+            pass
+    if not outbounds:
+        raise ValueError("no outbounds configured for platform " + platform)
+    return outbounds
+
+
+def _default_urltest_url(c) -> str:
+    """URL urltest-чека: SUB_URLTEST_URL, иначе whitelisted-домен фронта, иначе gstatic."""
+    explicit = str(getattr(c, "SUB_URLTEST_URL", "") or "").strip()
+    if explicit:
+        return explicit
+    front = str(getattr(c, "VLESS_XHTTP_HOST", "") or "").strip()
+    if front:
+        return f"https://{front}/generate_204"
+    return URLTEST_URL
+
+
+def build_urltest_profile(platform: str, profile_name: str, outbounds: list[dict], *, urltest_url: str | None = None) -> str:
+    """sing-box JSON с urltest-группой автовыбора и direct-маршрутом для RU."""
+    if platform not in {"android", "ios"}:
+        raise ValueError("platform must be 'android' or 'ios'")
+    tags = [ob["tag"] for ob in outbounds]
+    profile = {
+        "log": {"level": "warn"},
+        "outbounds": [
+            {
+                "type": "urltest",
+                "tag": "auto-select",
+                "outbounds": tags,
+                "url": urltest_url or URLTEST_URL,
+                "interval": URLTEST_INTERVAL,
+                "tolerance": URLTEST_TOLERANCE,
+            },
+            *outbounds,
+            {"type": "direct", "tag": "direct"},
+        ],
+        "route": {
+            "rules": [*RU_DIRECT_RULES],
+            "final": "auto-select",
+            "auto_detect_interface": True,
+        },
+    }
+    return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
+
+
+def build_smart_subscription(platform: str, profile_name: str, *, cfg: dict | None = None) -> str:
+    """Полная подписка: urltest-профиль под платформу."""
+    import config as _c  # lazy: корневой shim -> app.core.config
+    c = cfg or _c
+    return build_urltest_profile(
+        platform, profile_name,
+        build_platform_outbounds(platform, cfg=cfg),
+        urltest_url=_default_urltest_url(c),
+    )
+
+
 class LinkError(ValueError):
     """Невалидная openflux:// ссылка."""
 

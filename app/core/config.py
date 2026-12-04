@@ -160,6 +160,10 @@ REFERRAL_REWARD_MAX_DEVICES = _as_int("REFERRAL_REWARD_MAX_DEVICES", 1)
 # Маршрут панели хранится отдельно от кэша готового текста подписки.
 SUB_DOMAIN = os.getenv("SUB_DOMAIN", "").strip()  # например: https://sub.yourdomain.com
 SUB_PATH = os.getenv("SUB_PATH", "/sub/").strip()  # путь для подписки
+# URL для urltest-проверки в sing-box подписке. По умолчанию — whitelisted-домен
+# фронта (VLESS_XHTTP_HOST, напр. app.ko-gateway.ru), чтобы чек проходил даже
+# при жёстких белых списках; иначе gstatic. Переопределение: SUB_URLTEST_URL.
+SUB_URLTEST_URL = os.getenv("SUB_URLTEST_URL", "").strip()
 
 # Redis для маппинга sub_id -> panel_base_url
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0").strip()
@@ -244,6 +248,12 @@ OPENFLUX_SOCKS_PORT = _as_int("OPENFLUX_SOCKS_PORT", 10808)
 # Пример: https://<id>.containers.yandexcloud.net/vless-sub
 # Плейсхолдер {uuid} подставляет персональный UUID клиента (иначе — общий VLESS_UUID).
 VLESS_SUB_URL = os.getenv("VLESS_SUB_URL", "").strip()
+
+
+# Аварийные доп. outbound-ы для sing-box подписки (JSON-массив), напр. Hysteria2/AnyTLS/DNSTT/S3.
+EXTRA_SINGBOX_OUTBOUNDS = os.getenv("EXTRA_SINGBOX_OUTBOUNDS", "").strip()
+# file_id APK Rawline в Telegram — бот отправляет его по ?start=get_apk.
+RAWLINE_APK_FILE_ID = os.getenv("RAWLINE_APK_FILE_ID", "").strip()
 
 
 def validate() -> list[str]:

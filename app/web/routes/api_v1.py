@@ -293,6 +293,18 @@ async def status_payload(uid: int) -> dict:
             "server_id": customer.get("server_id"),
             "sub_id": customer.get("sub_id"),
         })
+        # Шаг 4: данные для страницы /connect и автоимпорта в приложениях
+        token = (customer.get("sub_token") or customer.get("sub_id") or "").strip()
+        base = (config.SUB_DOMAIN or config.SITE_URL or "").strip().rstrip("/")
+        if base and not base.startswith(("http://", "https://")):
+            base = "https://" + base
+        if token and base:
+            result["sub_url"] = f"{base}/s/{token}"
+            result["connect_url"] = f"{base}/connect/{token}"
+        result["bot_username"] = (config.TELEGRAM_BOT_USERNAME or "").strip()
+        of = (customer.get("openflux_profile") or "").strip()
+        if of:
+            result["openflux_uri"] = of
         try:
             import bot as b  # lazy: избегаем циклического импорта
             client = await b.get_client(customer.get("server_id"))
