@@ -129,6 +129,11 @@ async def subscription_text(
                 if not panel_password:
                     raise HTTPException(status_code=503, detail="VLESS profile is unavailable")
                 client_uuid = await bot._customer_vless_uuid(panel_password) or client_uuid
+            if "happ" in request.headers.get("user-agent", "").lower():
+                # Happ — Xray-клиент: sing-box JSON не понимает, нужна base64-подписка из vless:// ссылок
+                links = _legacy_vless_links(client_uuid)
+                if links:
+                    return base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
             try:
                 if config.VLESS_SECURITY.strip().lower() == "reality" or config.VLESS_XHTTP_ENABLED:
                     # Умная подписка: urltest + split-tunneling под платформу
@@ -189,13 +194,8 @@ app.add_api_route(
 )
 
 
-async def vless_sub_legacy(request: Request) -> Response:
-    """GET /vless-sub?u=<uuid> — legacy base64-подписка vless:// (совместимость со старыми клиентами).
-
-    Без параметра u используется общий VLESS_UUID. Серверы: все path:remark из
-    VLESS_XHTTP_SUB_PATHS + Reality+XHTTP (если настроен) + VLESS Reality (если включен).
-    """
-    u = (request.query_params.get("u") or request.query_params.get("uuid") or config.VLESS_UUID or "").strip()
+def _legacy_vless_links(u: str) -> list[str]:
+    """Список vless:// ссылок для legacy-подписок (Happ, /vless-sub): XHTTP-пути + Reality+XHTTP + Reality."""
     links: list[str] = []
     for pair in config.VLESS_XHTTP_SUB_PATHS.split(","):
         pair = pair.strip()
@@ -214,6 +214,17 @@ async def vless_sub_legacy(request: Request) -> Response:
         links.append(reality_xhttp)
     if reality:
         links.append(reality)
+    return links
+
+
+async def vless_sub_legacy(request: Request) -> Response:
+    """GET /vless-sub?u=<uuid> — legacy base64-подписка vless:// (совместимость со старыми клиентами).
+
+    Без параметра u используется общий VLESS_UUID. Серверы: все path:remark из
+    VLESS_XHTTP_SUB_PATHS + Reality+XHTTP (если настроен) + VLESS Reality (если включен).
+    """
+    u = (request.query_params.get("u") or request.query_params.get("uuid") or config.VLESS_UUID or "").strip()
+    links = _legacy_vless_links(u)
     if not links:
         raise HTTPException(status_code=404, detail="vless не настроен")
     payload = base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
