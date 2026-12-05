@@ -189,6 +189,47 @@ app.add_api_route(
 )
 
 
+async def vless_sub_legacy(request: Request) -> Response:
+    """GET /vless-sub?u=<uuid> — legacy base64-подписка vless:// (совместимость со старыми клиентами).
+
+    Без параметра u используется общий VLESS_UUID. Серверы: все path:remark из
+    VLESS_XHTTP_SUB_PATHS + Reality+XHTTP (если настроен) + VLESS Reality (если включен).
+    """
+    u = (request.query_params.get("u") or request.query_params.get("uuid") or config.VLESS_UUID or "").strip()
+    links: list[str] = []
+    for pair in config.VLESS_XHTTP_SUB_PATHS.split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        path, _, remark = pair.partition(":")
+        link_uuid = u
+        if path.strip() == "/xhttp-of" and config.VLESS_XHTTP_OF_UUID:
+            link_uuid = config.VLESS_XHTTP_OF_UUID
+        url = bot._build_vless_xhttp_url(remark=remark.strip() or None, vless_uuid=link_uuid or None, path=path.strip() or None)
+        if url:
+            links.append(url)
+    reality_xhttp = bot._build_vless_reality_xhttp_url(remark="K.O. Gateway (Reality+XHTTP, все операторы)", vless_uuid=u or None)
+    reality = bot._build_vless_url(remark="Reality", vless_uuid=u or None)
+    if reality_xhttp:
+        links.append(reality_xhttp)
+    if reality:
+        links.append(reality)
+    if not links:
+        raise HTTPException(status_code=404, detail="vless не настроен")
+    payload = base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
+    return PlainTextResponse(
+        payload,
+        headers={
+            "Content-Disposition": "attachment; filename=sub.txt",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
+app.add_api_route("/vless-sub", vless_sub_legacy, methods=["GET"])
+
+
 @app.middleware("http")
 async def no_cache(request: Request, call_next):
     response = await call_next(request)

@@ -16,7 +16,9 @@ services:
       APP_PORT: "8080"
       REDIS_URL: redis://redis:6379/0
     ports:
-      - "127.0.0.1:8080:8080"
+      # 0.0.0.0, а не 127.0.0.1: nginx на VPN-ноде (sub.ko-gateway.ru) проксирует
+      # /vless-sub, /api/ и сайт на 2.56.120.156:8080 извне.
+      - "8080:8080"
     networks:
       - backend
     volumes:
