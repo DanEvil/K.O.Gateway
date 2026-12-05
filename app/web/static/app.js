@@ -314,7 +314,7 @@
       <h3>🛡 OpenFlux (TestFlight)</h3>
       <p class="note" style="text-align:left">Резервный канал при жёстких белых списках — без российского сервера.</p>
       <a class="btn primary" href="https://apps.apple.com/app/testflight/id899247664" target="_blank" rel="noopener">🍎 Установить TestFlight</a>
-      <a class="btn secondary" href="https://testflight.apple.com/join/ANm6cmDv" target="_blank" rel="noopener">Принять приглашение OpenFlux</a>
+      <a class="btn secondary" href="https://testflight.apple.com/join/BwnAcdus" target="_blank" rel="noopener">Принять приглашение OpenFlux</a>
       ${uri ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(uri)}</span><span class="copy" data-copy="${esc(uri)}">копировать</span></div>` : '<p class="note" style="text-align:left">Ключ OpenFlux появится после первого запроса подписки.</p>'}
       <button class="btn secondary" id="ofx-close" style="margin-top:12px">Закрыть</button>
     </div>`;

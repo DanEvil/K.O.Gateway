@@ -66,7 +66,7 @@ BRAND = os.getenv("BRAND_NAME", "K.O. Gateway").strip()
 BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "").strip()
 APP_ANDROID_URL = os.getenv("APP_ANDROID_URL", "https://github.com/amurcanov/proxy-turn-vk-android/releases/download/v1.2.4/WDTT-universal.apk").strip()
 APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
-APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/ANm6cmDv").strip()
+APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
 APP_WINDOWS_URL = os.getenv(
     "APP_WINDOWS_URL",
     "https://github.com/ildarmaga/wdtt/releases/download/v1.5.76/pwdtt-client-windows-amd64.exe",
@@ -1689,7 +1689,7 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🍎 sing-box в App Store', 'https://apps.apple.com/app/sing-box-mt/id6785326793', 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
-    btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/ANm6cmDv', 'secondary']);
+    btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
   }} else {{
     btns.push(['⚡ Открыть подписку', deep, 'primary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
