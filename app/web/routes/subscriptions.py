@@ -1673,7 +1673,7 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
   var isIOS = /iPhone|iPad|Darwin|Happ|sing-box|Streisand/i.test(ua);
   var isAndroid = /Android|Rawline/i.test(ua);
   var deep = isIOS
-    ? 'happ://add/' + encodeURIComponent(subUrl)
+    ? 'happ://add/' + subUrl
     : 'rawline://install-config?url=' + encodeURIComponent(subUrl) + '&name=VPN';
   var btns = [];
   if (isAndroid) {{
@@ -1681,7 +1681,7 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
     if (apkLink) btns.push(['📲 Скачать Rawline (.apk) в боте', apkLink, 'secondary']);
   }} else if (isIOS) {{
-    btns.push(['⚡ Добавить в Happ', 'happ://add/' + encodeURIComponent(subUrl), 'primary']);
+    btns.push(['⚡ Добавить в Happ', 'happ://add/' + subUrl, 'primary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
