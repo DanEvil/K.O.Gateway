@@ -1685,7 +1685,8 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
     if (apkLink) btns.push(['📲 Скачать Rawline (.apk) в боте', apkLink, 'secondary']);
   }} else if (isIOS) {{
-    btns.push(['⚡ Добавить в sing-box / Happ', deep, 'primary']);
+    btns.push(['⚡ Добавить в Happ', 'happ://add/' + encodeURIComponent(subUrl), 'primary']);
+    btns.push(['⚡ Добавить в sing-box', 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl) + '#VPN', 'secondary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🍎 sing-box в App Store', 'https://apps.apple.com/app/sing-box-mt/id6785326793', 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
