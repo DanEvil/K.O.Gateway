@@ -232,6 +232,7 @@ def ecosystem_payload(windows_url: str | None = None) -> dict:
         "miniapp": {"url": config.MINIAPP_URL},
         "apps": {
             "android": config.APP_ANDROID_URL,
+            "happ": "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
             "ios_testflight": config.APP_IOS_TESTFLIGHT_URL,
             "ios_join": config.APP_IOS_JOIN_URL,
             "windows": windows_url or config.APP_WINDOWS_URL,

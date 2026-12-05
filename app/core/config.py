@@ -91,7 +91,7 @@ TELEGRAM_BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "").strip()
 # Ссылки на клиентские приложения (как в боте)
 APP_ANDROID_URL = os.getenv(
     "APP_ANDROID_URL",
-    "https://github.com/amurcanov/proxy-turn-vk-android/releases/download/v1.2.4/WDTT-universal.apk",
+    "https://github.com/ttrroyy/RawlineMobile/releases/download/rawline-1.1.8/RawlineMobile-1.1.8-universal.apk",
 ).strip()
 APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
 APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()

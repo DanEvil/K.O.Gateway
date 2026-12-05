@@ -64,7 +64,7 @@ log = logging.getLogger("web")
 # ---------- брендинг ----------
 BRAND = os.getenv("BRAND_NAME", "K.O. Gateway").strip()
 BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "").strip()
-APP_ANDROID_URL = os.getenv("APP_ANDROID_URL", "https://github.com/amurcanov/proxy-turn-vk-android/releases/download/v1.2.4/WDTT-universal.apk").strip()
+APP_ANDROID_URL = os.getenv("APP_ANDROID_URL", "https://github.com/ttrroyy/RawlineMobile/releases/download/rawline-1.1.8/RawlineMobile-1.1.8-universal.apk").strip()
 APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
 APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
 APP_WINDOWS_URL = os.getenv(
@@ -1628,7 +1628,7 @@ async def handle_connect(request: web.Request) -> web.Response:
     """GET /connect/{token} — умная страница автоимпорта подписки.
 
     Определяет устройство по User-Agent на клиенте и делает авторедирект:
-    Android -> rawline://install-config?url=..., iPhone/iPad -> sing-box://import-remote-profile?url=...#VPN.
+    Android -> rawline://install-config?url=..., iPhone/iPad -> happ://add/{url}.
     Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
     """
     from urllib.parse import quote
@@ -1673,22 +1673,16 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
   var isIOS = /iPhone|iPad|Darwin|Happ|sing-box|Streisand/i.test(ua);
   var isAndroid = /Android|Rawline/i.test(ua);
   var deep = isIOS
-    ? 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl) + '#VPN'
-    : 'rawline://install-config?url=' + encodeURIComponent(subUrl) + '&name=VPN';
-  var altDeep = isIOS
     ? 'happ://add/' + encodeURIComponent(subUrl)
-    : 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl) + '#VPN';
+    : 'rawline://install-config?url=' + encodeURIComponent(subUrl) + '&name=VPN';
   var btns = [];
   if (isAndroid) {{
     btns.push(['⚡ Открыть в Rawline', deep, 'primary']);
-    btns.push(['🔄 Альтернативный импорт (sing-box://)', altDeep, 'secondary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
     if (apkLink) btns.push(['📲 Скачать Rawline (.apk) в боте', apkLink, 'secondary']);
   }} else if (isIOS) {{
     btns.push(['⚡ Добавить в Happ', 'happ://add/' + encodeURIComponent(subUrl), 'primary']);
-    btns.push(['⚡ Добавить в sing-box', 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl) + '#VPN', 'secondary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
-    btns.push(['🍎 sing-box в App Store', 'https://apps.apple.com/app/sing-box-mt/id6785326793', 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
   }} else {{

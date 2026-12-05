@@ -291,7 +291,7 @@
     const apkLink = me.bot_username ? `https://t.me/${esc(me.bot_username)}?start=get_apk` : '';
     let btns = '';
     if (isIOS) {
-      btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить (sing-box / Happ)</button>`;
+      btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить (Happ)</button>`;
       btns += `<button class="btn secondary" data-openflux>2. 🛡 Жёсткие белые списки (OpenFlux TestFlight)</button>`;
     } else {
       if (apkLink) btns += `<button class="btn secondary" data-tglink="${apkLink}">1. 📲 Скачать Rawline (.apk)</button>`;
@@ -429,8 +429,8 @@
   function fallbackPlatforms() {
     const a = window.__apps || {};
     return [
-      { key: 'android', title: '🤖 Android', app_url: a.android, app_label: 'Скачать WDTT (APK)' },
-      { key: 'ios', title: '🍎 iOS', app_url: a.ios_testflight, app_label: 'TestFlight' },
+      { key: 'android', title: '🤖 Android', app_url: a.android, app_label: 'Скачать Rawline (APK)' },
+      { key: 'ios', title: '🍎 iOS', app_url: a.happ, app_label: 'Happ (App Store)' },
       { key: 'windows', title: '🪟 Windows', app_url: a.windows, app_label: 'Скачать PWDTT (EXE)' },
     ];
   }

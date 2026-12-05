@@ -208,8 +208,8 @@ INSTRUCTION_ANDROID = (
 )
 
 INSTRUCTION_IOS = (
-    "🍎 <b>iOS / iPadOS</b> — <b>sing-box</b> или <b>Happ</b> из App Store.\n\n"
-    "1. Установите sing-box / Happ.\n"
+    "🍎 <b>iOS / iPadOS</b> — <b>Happ</b> из App Store.\n\n"
+    "1. Установите Happ.\n"
     "2. Откройте «⚡ Подключить» — подписка добавится автоматически (urltest сам выберет лучшую сеть).\n"
     "3. Включите VPN.\n\n"
     "🛡 Резерв при жёстких белых списках: <b>OpenFlux через TestFlight</b> — "
@@ -1309,7 +1309,7 @@ async def cmd_broadcast(message: Message) -> None:
         "Переезжаем на новое приложение — все оплаченные дни сохраняются.\n"
         "Android: скачайте Rawline по кнопке «📲 Скачать Rawline (.apk)» в приложении или по ссылке "
         f"https://t.me/{(bot_username or 'bot')}?start=get_apk\n"
-        "iPhone: подключитесь через sing-box / Happ — кнопка «⚡ Подключить» в приложении.\n"
+        "iPhone: подключитесь через Happ — кнопка «⚡ Подключить» в приложении.\n"
         "Резерв при белых списках: OpenFlux (TestFlight)."
     )
     customers = await get_active_customers()
