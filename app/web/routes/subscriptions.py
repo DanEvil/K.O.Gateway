@@ -1687,7 +1687,8 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
   }} else if (isIOS) {{
     btns.push(['⚡ Добавить в sing-box / Happ', deep, 'primary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
-    btns.push(['🍎 sing-box / Happ в App Store', 'https://apps.apple.com/app/sing-box/id1625606461', 'secondary']);
+    btns.push(['🍎 sing-box в App Store', 'https://apps.apple.com/app/sing-box-mt/id6785326793', 'secondary']);
+    btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/ANm6cmDv', 'secondary']);
   }} else {{
     btns.push(['⚡ Открыть подписку', deep, 'primary']);
