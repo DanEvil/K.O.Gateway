@@ -1,266 +1,264 @@
-"""Unified FastAPI application and process lifecycle."""
+"""Единая точка входа: FastAPI (порт 8080) + фоновые воркеры APScheduler.
 
-import asyncio
+Текстовый чат-бот удалён: остались только Mini App/PWA-API, админ-API и
+фоновые задачи (правила, health-check, бэкапы, Win-back).
+"""
+
+from __future__ import annotations
+
 import base64
+import json
 import logging
-import time
 from contextlib import asynccontextmanager
-from urllib.parse import urlparse
+from datetime import datetime, timezone
+from pathlib import Path
 
+import redis.asyncio as redis
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-import config
-from app.bot.handlers import user as bot
-from app.web.legacy_adapter import dispatch_aiohttp
-from app.web.routes import api_miniapp, subscriptions, webhooks
-from app.web.routes.monitoring import router as monitoring_router
+import bot
+from app.core import config
 from app.db.database import get_customer_by_subscription_token
-from app.services.sub_generator import (
-    build_singbox_profile,
-    build_smart_subscription,
-    resolve_subscription_platform,
-)
-from app.services.subscription import ensure_customer_profiles, get_cached_subscription_text
+from app.services import yookassa_service
+from app.services.device_limiter import DeviceLimiter
+from app.services.sub_generator import detect_platform
+from app.services.subscription import ensure_customer_profiles
+from app.services.tg_notifier import TelegramNotifier
+from app.web.legacy_adapter import dispatch_aiohttp
+from app.web.middlewares.anti_abuse import AntiAbuseMiddleware
+from app.web.routes import api_admin, monitoring, pages
+from app.web.routes import api_client
+from app.web.routes import subscriptions as site_routes
+from app.workers.backup_worker import BackupWorker
+from app.workers.expiry_notifier import notify_expiring
+from app.workers.gc_worker import gc_expired_keys
+from app.workers.health_checker import HealthChecker
+from app.workers.ruleset_updater import update_rulesets
+from app.workers.winback_notifier import run_winback
+from app.workers.autorenew_worker import run_autorenew
 
 log = logging.getLogger(__name__)
-_scheduler: AsyncIOScheduler | None = None
-_polling_task: asyncio.Task | None = None
-_site_routes = subscriptions.make_app()
-_miniapp_routes = api_miniapp.make_webapp()
-_webhook_routes = webhooks.make_webhook_app(
-    config.WEBHOOK_PATH,
-    bot.on_webhook_payment,
-    check_ip=not config.WEBHOOK_SKIP_IP_CHECK,
-)
 
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "web" / "static"
 
-def _host(url: str) -> str:
-    return (urlparse(url).hostname or "").lower()
-
-
-def _legacy_app_for(request: Request):
-    path = request.url.path
-    if config.WEBHOOK_ENABLED and path == config.WEBHOOK_PATH:
-        return _webhook_routes, path
-
-    host = request.headers.get("host", "").split(":", 1)[0].lower()
-    if path == "/miniapp" or path.startswith("/miniapp/"):
-        rewritten = path[len("/miniapp"):] or "/"
-        return _miniapp_routes, rewritten
-    if host and host == _host(config.MINIAPP_URL):
-        return _miniapp_routes, path
-    return _site_routes, path
+redis_client = redis.from_url(config.REDIS_URL, decode_responses=True)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _scheduler, _polling_task
-    _scheduler = AsyncIOScheduler()
-    dispatcher = await bot.initialize_bot(_scheduler)
-    bot.schedule_background_jobs(_scheduler)
-    _scheduler.start()
-    _polling_task = asyncio.create_task(dispatcher.start_polling(bot.bot), name="telegram-polling")
-    log.info("FastAPI backend started on %s:%s", config.APP_HOST, config.APP_PORT)
+    """Запуск/остановка фоновых воркеров (без aiogram polling)."""
+    notifier = TelegramNotifier()
+    device_limiter = DeviceLimiter(redis_client, notifier)
+    health_checker = HealthChecker(redis_client, notifier)
+    backup_worker = BackupWorker(redis_client, notifier)
+
+    app.state.redis = redis_client
+    app.state.tg_notifier = notifier
+    app.state.device_limiter = device_limiter
+    app.state.health_checker = health_checker
+    app.state.backup_worker = backup_worker
+    yookassa_service.configure_circuit_breaker(redis_client)
+
+    await health_checker.start()
+
+    async def _expiry_job() -> int:
+        return await notify_expiring(notifier, redis_client)
+
+    async def _winback_job() -> int:
+        return await run_winback(notifier, redis_client)
+
+    async def _autorenew_job() -> int:
+        return await run_autorenew(notifier, redis_client)
+
+    scheduler = AsyncIOScheduler(timezone="UTC")
+    scheduler.add_job(
+        update_rulesets,
+        "interval",
+        hours=24,
+        id="ruleset_updater",
+        replace_existing=True,
+        next_run_time=datetime.now(timezone.utc),
+    )
+    scheduler.add_job(
+        health_checker.check_all_protocols,
+        "interval",
+        seconds=60,
+        id="protocol_health",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        health_checker.check_sub_domains,
+        "interval",
+        minutes=5,
+        id="sub_domain_rotation",
+        replace_existing=True,
+        next_run_time=datetime.now(timezone.utc),
+    )
+    scheduler.add_job(
+        backup_worker.create_backup,
+        "interval",
+        hours=12,
+        id="encrypted_backup",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _autorenew_job,
+        "interval",
+        hours=1,
+        id="autorenew",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _expiry_job,
+        "interval",
+        minutes=30,
+        id="expiry_notifier",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _winback_job,
+        CronTrigger(hour=12, minute=0),
+        id="winback",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        gc_expired_keys,
+        CronTrigger(hour=3, minute=30),
+        id="gc_expired_keys",
+        replace_existing=True,
+    )
+    scheduler.start()
+    app.state.scheduler = scheduler
+    log.info("background workers started")
+
     try:
         yield
     finally:
-        if _scheduler and _scheduler.running:
-            _scheduler.shutdown(wait=False)
-        if _polling_task:
-            _polling_task.cancel()
-            await asyncio.gather(_polling_task, return_exceptions=True)
-        await bot.shutdown_bot()
-        _scheduler = None
-        _polling_task = None
+        scheduler.shutdown(wait=False)
+        await health_checker.stop()
+        await notifier.close()
+        await redis_client.aclose()
+        log.info("background workers stopped")
 
 
-app = FastAPI(title="WDTT Telegram Bot", lifespan=lifespan)
-app.include_router(monitoring_router)
-app.mount("/static", StaticFiles(directory=api_miniapp.STATIC_DIR), name="static")
-app.mount(
-    "/miniapp/static",
-    StaticFiles(directory=api_miniapp.STATIC_DIR),
-    name="miniapp-static",
-)
+app = FastAPI(title="WDTT Mini-App", lifespan=lifespan)
+app.add_middleware(AntiAbuseMiddleware, redis_client=redis_client)
+
+app.include_router(api_admin.router)
+app.include_router(api_client.router)
+app.include_router(pages.router)
+app.include_router(monitoring.router)
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-async def subscription_text(
-    token: str,
-    request: Request,
-    platform: str | None = None,
-) -> PlainTextResponse:
-    try:
-        client_platform = resolve_subscription_platform(
-            request.headers.get("user-agent", ""),
-            platform,
+async def _index_response() -> HTMLResponse | FileResponse | PlainTextResponse:
+    index = STATIC_DIR / "index.html"
+    if not index.is_file():
+        return PlainTextResponse("WDTT Mini-App")
+    html = index.read_text(encoding="utf-8")
+    if "window.__brand" not in html:
+        brand_script = (
+            "<script>window.__brand="
+            + json.dumps(config.BRAND_NAME, ensure_ascii=False)
+            + ";</script>\n"
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        html = html.replace("</head>", brand_script + "</head>", 1)
+    return HTMLResponse(html)
 
+
+@app.get("/", include_in_schema=False)
+async def root():
+    return await _index_response()
+
+
+@app.get("/download", include_in_schema=False)
+async def download_page():
+    brand = config.BRAND_NAME or "K.O. Gateway"
+    page = f"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{brand} — скачать</title>
+<style>
+:root{{color-scheme:dark}}
+body{{margin:0;background:#090D16;color:#e8eaf0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;box-sizing:border-box}}
+.card{{max-width:520px;margin:0 auto 16px;background:rgba(23,26,33,.72);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:20px}}
+h1{{font-size:22px;margin:0 0 8px}} h3{{margin:0 0 8px}} p{{color:#9aa3b2;font-size:14px;line-height:1.5}}
+a.btn{{display:block;text-align:center;padding:13px;border-radius:12px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;margin-top:10px}}
+a.secondary{{background:#232833;border:1px solid #323947}}
+</style></head><body>
+<div class="card"><h1>{brand}</h1><p>Прямое скачивание приложения и инструкции — без Telegram.</p>
+<a class="btn" href="/static/downloads/Rawline.apk" download>📱 Скачать Rawline (.apk)</a>
+<a class="btn secondary" href="/instruction">Инструкции для Android / iPhone</a></div>
+<div class="card"><h3>Android</h3><p>Скачайте APK, установите, откройте ссылку подписки из письма или личного кабинета.</p></div>
+<div class="card"><h3>iPhone</h3><p>Установите TestFlight и примите приглашение OpenFlux; ссылку подписки добавьте в Happ или sing-box.</p>
+<a class="btn secondary" href="https://testflight.apple.com/join/BwnAcdus" target="_blank" rel="noopener">Приглашение OpenFlux (TestFlight)</a></div>
+</body></html>"""
+    return HTMLResponse(page)
+
+
+@app.get("/miniapp", include_in_schema=False)
+@app.get("/miniapp/", include_in_schema=False)
+async def miniapp():
+    return await _index_response()
+
+
+# --- Умная подписка /s/{token} (sing-box, кэш 10 мин) ---
+bot.redis_client = redis_client
+
+
+def _subscription_headers(brand: str, expires_at: int) -> dict[str, str]:
+    title = base64.b64encode((brand or "K.O. Gateway").encode("utf-8")).decode("ascii")
+    return {
+        "Profile-Title": title,
+        "Profile-Update-Interval": "6",
+        "Subscription-Userinfo": f"upload=0; download=0; total=0; expire={int(expires_at or 0)}",
+        "Cache-Control": "no-store",
+    }
+
+
+@app.get("/s/{token}", include_in_schema=False)
+async def smart_subscription(token: str, request: Request):
+    requested = (request.query_params.get("platform") or "").lower()
+    platform = requested if requested in ("android", "ios") else detect_platform(
+        request.headers.get("user-agent")
+    )
+    cache = getattr(bot, "redis_client", None)
     customer = await get_customer_by_subscription_token(token)
     if not customer:
         raise HTTPException(status_code=404, detail="Subscription not found")
-    expires_at = int(customer.get("expires_at") or 0)
-    if expires_at <= int(time.time()):
-        raise HTTPException(status_code=410, detail="Subscription expired")
+    customer = await ensure_customer_profiles(customer)
+    from app.services.sub_generator import SubGenerator
+    from app.services.geo_balancer import client_ip_from_request
 
-    # Ленивый провижининг: первый запрос подписки заводит профили VLESS/OpenFlux
-    # старым клиентам (с тем же expires_at; срок и платежи не трогаем).
-    try:
-        customer = await ensure_customer_profiles(customer)
-    except Exception:
-        log.warning("lazy provisioning failed for subscription token", exc_info=True)
-
-    singbox_ready = (
-        config.VLESS_ENABLED
-        and config.VLESS_SERVER
-        and config.VLESS_UUID
-        and config.VLESS_SECURITY.strip().lower() in ("tls", "reality")
-    )
-
-    async def load_subscription() -> str:
-        if singbox_ready:
-            client_uuid = config.VLESS_UUID
-            if config.VLESS_PER_USER:
-                panel_password = customer.get("wdtt_password")
-                if not panel_password:
-                    raise HTTPException(status_code=503, detail="VLESS profile is unavailable")
-                client_uuid = await bot._customer_vless_uuid(panel_password) or client_uuid
-            if "happ" in request.headers.get("user-agent", "").lower():
-                # Happ — Xray-клиент: sing-box JSON не понимает, нужна base64-подписка из vless:// ссылок
-                links = _legacy_vless_links(client_uuid)
-                if links:
-                    return base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
-            try:
-                if config.VLESS_SECURITY.strip().lower() == "reality" or config.VLESS_XHTTP_ENABLED:
-                    # Умная подписка: urltest + split-tunneling под платформу
-                    return build_smart_subscription(client_platform, config.BRAND_NAME)
-                return build_singbox_profile(
-                    platform=client_platform,
-                    server=config.VLESS_SERVER,
-                    port=config.VLESS_PORT,
-                    client_uuid=client_uuid or "",
-                    profile_name=config.BRAND_NAME,
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=503, detail="VLESS profile is not configured") from exc
-
-        panel_password = customer.get("wdtt_password")
-        if not panel_password:
-            raise HTTPException(status_code=503, detail="Subscription is temporarily unavailable")
-        client = await bot.get_client(customer.get("server_id"))
-        links = await client.platform_links(panel_password)
-        link = links.get(client_platform)
-        if not link:
-            link = await client.find_link(panel_password)
-        if not link:
-            raise HTTPException(status_code=503, detail="Subscription is temporarily unavailable")
-        return link
-
-    text = await get_cached_subscription_text(
-        bot.redis_client,
+    body = await SubGenerator(cache).generate(
         token,
-        load_subscription,
-        platform=client_platform,
+        request.headers.get("user-agent"),
+        customer,
+        client_ip=client_ip_from_request(request),
+        platform_override=platform,
     )
-    title = base64.b64encode(config.BRAND_NAME.encode("utf-8")).decode("ascii")
-    headers = {
-        "Cache-Control": "no-store",
-        "Profile-Title": title,
-        "Profile-Update-Interval": "6",
-        "Subscription-Userinfo": f"upload=0; download=0; total=0; expire={expires_at}",
-    }
-    media_type = "application/json" if singbox_ready else "text/plain"
-    return PlainTextResponse(text, media_type=media_type, headers=headers)
-
-
-subscription_prefix = config.SUB_PATH.rstrip("/")
-subscription_path = f"{subscription_prefix}/{{token}}" if subscription_prefix else "/sub/{token}"
-app.add_api_route(
-    subscription_path,
-    subscription_text,
-    methods=["GET"],
-    response_class=PlainTextResponse,
-)
-# Шаг 3: единый эндпоинт умной подписки /s/{token} (платформа по User-Agent / ?platform=)
-app.add_api_route(
-    "/s/{token}",
-    subscription_text,
-    methods=["GET"],
-    response_class=PlainTextResponse,
-)
-
-
-def _legacy_vless_links(u: str) -> list[str]:
-    """Список vless:// ссылок для legacy-подписок (Happ, /vless-sub): XHTTP-пути + Reality+XHTTP + Reality."""
-    links: list[str] = []
-    for pair in config.VLESS_XHTTP_SUB_PATHS.split(","):
-        pair = pair.strip()
-        if not pair:
-            continue
-        path, _, remark = pair.partition(":")
-        link_uuid = u
-        if path.strip() == "/xhttp-of" and config.VLESS_XHTTP_OF_UUID:
-            link_uuid = config.VLESS_XHTTP_OF_UUID
-        url = bot._build_vless_xhttp_url(remark=remark.strip() or None, vless_uuid=link_uuid or None, path=path.strip() or None)
-        if url:
-            links.append(url)
-    reality_xhttp = bot._build_vless_reality_xhttp_url(remark="K.O. Gateway (Reality+XHTTP, все операторы)", vless_uuid=u or None)
-    reality = bot._build_vless_url(remark="Reality", vless_uuid=u or None)
-    if reality_xhttp:
-        links.append(reality_xhttp)
-    if reality:
-        links.append(reality)
-    return links
-
-
-async def vless_sub_legacy(request: Request) -> Response:
-    """GET /vless-sub?u=<uuid> — legacy base64-подписка vless:// (совместимость со старыми клиентами).
-
-    Без параметра u используется общий VLESS_UUID. Серверы: все path:remark из
-    VLESS_XHTTP_SUB_PATHS + Reality+XHTTP (если настроен) + VLESS Reality (если включен).
-    """
-    u = (request.query_params.get("u") or request.query_params.get("uuid") or config.VLESS_UUID or "").strip()
-    links = _legacy_vless_links(u)
-    if not links:
-        raise HTTPException(status_code=404, detail="vless не настроен")
-    payload = base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
-    return PlainTextResponse(
-        payload,
-        headers={
-            "Content-Disposition": "attachment; filename=sub.txt",
-            "Cache-Control": "no-store",
-            "Access-Control-Allow-Origin": "*",
-        },
+    return Response(
+        body,
+        media_type="application/json",
+        headers=_subscription_headers(config.BRAND_NAME, customer.get("expires_at", 0)),
     )
 
 
-app.add_api_route("/vless-sub", vless_sub_legacy, methods=["GET"])
-
-
-@app.middleware("http")
-async def no_cache(request: Request, call_next):
-    response = await call_next(request)
-    response.headers.setdefault("Cache-Control", "no-cache, must-revalidate")
-    return response
+# --- Legacy aiohttp-сайт/подписки внутри единого FastAPI (порт 8080) ---
+LEGACY_APP = site_routes.make_app()
 
 
 @app.api_route(
     "/{path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    include_in_schema=False,
 )
-async def legacy_routes(request: Request, path: str) -> Response:
-    legacy_app, route_path = _legacy_app_for(request)
-    return await dispatch_aiohttp(legacy_app, request, path=route_path)
-
-
-@app.exception_handler(Exception)
-async def unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
-    log.exception("Unhandled HTTP error for %s %s", request.method, request.url.path)
-    return JSONResponse(
-        {"error": "Internal server error"},
-        status_code=500,
-    )
+async def legacy_dispatch(request: Request):
+    return await dispatch_aiohttp(LEGACY_APP, request)

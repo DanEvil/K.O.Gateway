@@ -1,557 +1,739 @@
-"""Конвертер ссылок openflux:// -> vless://.
+"""Генератор умной подписки sing-box для /s/{token}.
 
-OpenFlux раздаёт клиентам ссылки вида openflux://v1/<base64url(raw DEFLATE(JSON))>.
-Внутри JSON: {name, negotiate, codec, secret, context, transports:[{type,url,dial,...}]}.
-Для direct-транспорта в поле dial лежит host:port выходной ноды.
+Две группы:
+* auto-select (urltest) — быстрый автовыбор из главных эшелонов;
+* reserve-manual (selector) — ручной резерв дополнительных транспортов.
 
-Задача плагина: по openflux:// ссылке выходной ноды сформировать эквивалентную
-vless:// ссылку на xray (VLESS+Reality), который крутится на той же ноде
-(порт 443), чтобы клиенты Happ/v2rayNG могли подключаться обычным vless://.
-
-Формат vless:// (см. bot._build_vless_url):
-  vless://<uuid>@<server>:<port>?encryption=none&security=reality&type=tcp
-          &flow=xtls-rprx-vision&sni=<sni>&fp=chrome&pbk=<pbk>&sid=<sid>#<remark>
-
-Использование как модуль:
-    from link_converter import openflux_to_vless, decode_openflux
-    vless = openflux_to_vless(of_link, vless_params={...})
-
-CLI:
-    python link_converter.py "openflux://v1/..." [--server H] [--port P] --uuid U --pbk K --sid S --sni N
+Конфиг валидируется `sing-box check` перед записью в кэш Redis (если бинарник
+доступен в окружении).
 """
+
 from __future__ import annotations
 
-import argparse
-import base64
+import asyncio
+import ipaddress
 import json
-import sys
-import uuid
-import zlib
-from urllib.parse import quote
+import logging
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
-PREFIX = "openflux://v1/"
+import redis.asyncio as redis
 
+from app.core import config
 
-def resolve_subscription_platform(user_agent: str, platform: str | None = None) -> str:
-    """Resolve the requested client platform for subscription cache isolation."""
-    if platform is not None:
-        normalized = platform.strip().lower()
-        if normalized in {"android", "ios"}:
-            return normalized
-        raise ValueError("platform must be 'android' or 'ios'")
+log = logging.getLogger(__name__)
 
-    agent = user_agent.lower()
-    if any(marker in agent for marker in ("iphone", "ipad", "darwin", "happ", "sing-box", "streisand")):
-        return "ios"
-    if any(marker in agent for marker in ("android", "rawline")):
-        return "android"
-    return "android"
+SUB_CACHE_TTL = 600
+MAX_CUSTOM_DOMAINS = 20
 
+ANDROID_PATTERNS = [r"Rawline", r"Android", r"OkHttp"]
+IOS_PATTERNS = [r"Happ", r"sing-box", r"iOS", r"iPhone", r"iPad", r"Darwin"]
 
-def build_singbox_profile(
-    *,
-    platform: str,
-    server: str,
-    port: int,
-    client_uuid: str,
-    profile_name: str,
-) -> str:
-    """Build a minimal sing-box profile for an explicitly configured TLS VLESS node."""
-    if platform not in {"android", "ios"}:
-        raise ValueError("platform must be 'android' or 'ios'")
-    if not server.strip():
-        raise ValueError("VLESS server is not configured")
-    if not 1 <= int(port) <= 65535:
-        raise ValueError("VLESS port must be between 1 and 65535")
-    try:
-        normalized_uuid = str(uuid.UUID(client_uuid))
-    except (ValueError, AttributeError) as exc:
-        raise ValueError("a valid VLESS client UUID is required") from exc
+RU_DOMAIN_SUFFIXES = [
+    ".ru",
+    ".рф",
+    ".su",
+    ".xn--p1ai",
+    "ozon.ru",
+    "wildberries.ru",
+    "gosuslugi.ru",
+    "sberbank.ru",
+]
 
-    proxy_tag = f"{profile_name.strip() or 'proxy'} ({platform})"
-    profile = {
-        "log": {"level": "warn"},
-        "outbounds": [
-            {
-                "type": "vless",
-                "tag": proxy_tag,
-                "server": server.strip(),
-                "server_port": int(port),
-                "uuid": normalized_uuid,
-                "tls": {
-                    "enabled": True,
-                    "server_name": server.strip(),
-                },
-            },
-            {"type": "direct", "tag": "direct"},
-        ],
-        "route": {"final": proxy_tag},
-    }
-    return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
-
-
-# ---------- Умный генератор подписки (urltest + split-tunneling) ----------
-
-URLTEST_URL = "https://gstatic.com/generate_204"
-URLTEST_INTERVAL = "3m"
-URLTEST_TOLERANCE = 150
-
-# Split-tunneling: RU-трафик идёт напрямую, не нагружая узкие каналы обхода.
-RU_DIRECT_RULES = [
-    {"geoip": ["ru"], "outbound": "direct"},
-    {"domain_suffix": [".ru", ".xn--p1ai"], "outbound": "direct"},
+ANDROID_RU_PACKAGES = [
+    "ru.sberbankmobile",
+    "com.idamob.tinkoff.android",
+    "ru.rostel",
+    "ru.ozon.app.android",
+    "com.wildberries.ru",
+    "ru.yandex.taxi",
+    "ru.alfabank.mobile.android",
+    "ru.vtb24.mobilebanking.android",
 ]
 
 
-def _vless_outbound(
-    tag: str,
-    *,
-    server: str,
-    port: int,
-    uuid_value: str,
-    security: str = "reality",
-    protocol: str = "tcp",
-    sni: str = "",
-    fp: str = "chrome",
-    pbk: str = "",
-    sid: str = "",
-    flow: str = "xtls-rprx-vision",
-    path: str = "",
-    host: str = "",
-) -> dict:
-    """Один vless-аутбаунд sing-box (reality / tls, tcp / xhttp / ws)."""
+def detect_platform(user_agent: str | None) -> str:
+    ua = (user_agent or "").lower()
+    for pattern in ANDROID_PATTERNS:
+        if re.search(pattern, ua, re.IGNORECASE):
+            return "android"
+    for pattern in IOS_PATTERNS:
+        if re.search(pattern, ua, re.IGNORECASE):
+            return "ios"
+    return "ios"
+
+
+def _cfg_get(cfg: Any, name: str, default: Any = "") -> Any:
+    value = getattr(cfg, name, default)
+    return default if value in (None, "") else value
+
+
+def _test_url(cfg: Any) -> str:
+    custom = _cfg_get(cfg, "SUB_URLTEST_URL", "")
+    if custom:
+        return str(custom)
+    return "https://gstatic.com"
+
+
+# Базовые домены Telegram и известные IP DC — выживают при подмене DNS.
+TELEGRAM_STATIC_HOSTS: dict[str, list[str]] = {
+    "api.telegram.org": ["149.154.167.220"],
+    "telegram.org": ["149.154.167.220"],
+    "core.telegram.org": ["149.154.167.220"],
+    "web.telegram.org": ["149.154.167.220"],
+    "t.me": ["149.154.167.220"],
+    "td.telegram.org": ["149.154.167.220"],
+    # DC1-DC5
+    "pluto.web.telegram.org": ["149.154.175.50"],
+    "venus.web.telegram.org": ["149.154.167.51"],
+    "aurora.web.telegram.org": ["149.154.175.100"],
+    "vesta.web.telegram.org": ["149.154.167.91"],
+    "flora.web.telegram.org": ["91.108.56.130"],
+}
+
+
+def _valid_ip(value: str) -> bool:
     try:
-        normalized_uuid = str(uuid.UUID(uuid_value))
-    except (ValueError, AttributeError) as exc:
-        raise ValueError("a valid VLESS client UUID is required") from exc
-    if not server.strip():
-        raise ValueError("VLESS server is not configured")
-    tls: dict = {"enabled": True, "server_name": sni or server.strip()}
-    if fp:
-        tls["utls"] = {"enabled": True, "fingerprint": fp}
-    if security.lower() == "reality":
-        reality: dict = {"enabled": True}
-        if pbk:
-            reality["public_key"] = pbk
-        if sid:
-            reality["short_id"] = sid
-        tls["reality"] = reality
-    ob: dict = {
+        ipaddress.ip_address(str(value).strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _static_hosts(cfg: Any) -> dict[str, list[str]]:
+    """Статические IP для доменов подписки, cloud-шлюза и Telegram."""
+    hosts: dict[str, list[str]] = {name: list(ips) for name, ips in TELEGRAM_STATIC_HOSTS.items()}
+    raw = _cfg_get(cfg, "DNS_STATIC_HOSTS", "")
+    if raw:
+        try:
+            extra = json.loads(raw)
+            if isinstance(extra, dict):
+                for domain, ips in extra.items():
+                    values = ips if isinstance(ips, list) else [ips]
+                    clean = [str(ip).strip() for ip in values if _valid_ip(str(ip))]
+                    if domain and clean:
+                        hosts[str(domain).strip()] = clean
+        except (TypeError, ValueError):
+            log.warning("DNS_STATIC_HOSTS: bad JSON, пропускаю")
+    sub_ip = str(_cfg_get(cfg, "SUBSCRIPTION_HOST_IP", "") or "").strip()
+    sub_domain = str(_cfg_get(cfg, "SUB_DOMAIN", "") or "").strip()
+    if not sub_domain:
+        sub_domain = str(_cfg_get(cfg, "ACTIVE_SUB_DOMAIN", "") or "").strip()
+    if sub_domain and _valid_ip(sub_ip):
+        hosts[sub_domain.replace("https://", "").replace("http://", "").rstrip("/")] = [sub_ip]
+    cloud_ip = str(_cfg_get(cfg, "CLOUD_GATEWAY_IP", "") or "").strip()
+    cloud_domain = str(_cfg_get(cfg, "CLOUD_GATEWAY_HOST", "") or "").strip()
+    if cloud_domain and _valid_ip(cloud_ip):
+        hosts[cloud_domain] = [cloud_ip]
+    return hosts
+
+
+
+def _vless_reality(tag: str, cfg: Any) -> dict:
+    return {
         "type": "vless",
         "tag": tag,
-        "server": server.strip(),
-        "server_port": int(port),
-        "uuid": normalized_uuid,
-        "tls": tls,
+        "server": _cfg_get(cfg, "VLESS_SERVER"),
+        "server_port": int(_cfg_get(cfg, "VLESS_PORT", 443)),
+        "uuid": _cfg_get(cfg, "VLESS_UUID"),
+        "flow": _cfg_get(cfg, "VLESS_FLOW", "xtls-rprx-vision"),
+        "packet_encoding": "xudp",
+        "tcp_keep_alive": "15s",
+        "tcp_keep_alive_interval": "5s",
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": _cfg_get(cfg, "VLESS_SNI", "ya.ru"),
+            "utls": {"enabled": True, "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized")},
+            "reality": {
+                "enabled": _cfg_get(cfg, "VLESS_SECURITY", "reality") == "reality",
+                "public_key": _cfg_get(cfg, "VLESS_PUBLIC_KEY"),
+                "short_id": _cfg_get(cfg, "VLESS_SHORT_ID"),
+            },
+            "fragment": True,
+            "fragment_fallback_delay": "10ms",
+        },
+        "multiplex": {
+            "enabled": True,
+            "protocol": "h2mux",
+            "max_connections": 4,
+            "min_streams": 2,
+            "padding": True,
+        },
     }
-    if security.lower() == "reality" and protocol.lower() == "tcp" and flow:
-        ob["flow"] = flow
-    if protocol.lower() in ("xhttp", "ws"):
-        transport: dict = {"type": protocol.lower()}
-        if path:
-            transport["path"] = path
-        if protocol.lower() == "ws" and host:
-            transport["headers"] = {"Host": host}
-        if protocol.lower() == "xhttp":
-            transport["headers"] = {"Host": host} if host else {}
-            transport["mode"] = "auto"
-        ob["transport"] = transport
-    return ob
 
 
-def build_platform_outbounds(platform: str, *, cfg: dict | None = None) -> list[dict]:
-    """Эшелоны outbound-ов под платформу (приоритет сверху вниз).
+def _vless_xhttp(tag: str, cfg: Any, uuid: str | None = None) -> dict:
+    return {
+        "type": "vless",
+        "tag": tag,
+        "server": _cfg_get(cfg, "VLESS_XHTTP_HOST") or _cfg_get(cfg, "VLESS_SERVER"),
+        "server_port": int(_cfg_get(cfg, "VLESS_XHTTP_PORT", 443)),
+        "uuid": uuid or _cfg_get(cfg, "VLESS_UUID"),
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": _cfg_get(cfg, "VLESS_XHTTP_HOST"),
+            "utls": {"enabled": True, "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized")},
+        },
+        "transport": {
+            "type": _cfg_get(cfg, "VLESS_XHTTP_TRANSPORT", "http"),
+            "path": _cfg_get(cfg, "VLESS_XHTTP_PATH", "/xhttp"),
+            "host": [_cfg_get(cfg, "VLESS_XHTTP_HOST")] if _cfg_get(cfg, "VLESS_XHTTP_HOST") else [],
+        },
+    }
 
-    Android (Rawline): 1) VLESS Reality, 2) OpenFlux (как vless на exit-ноде),
-    3) VLESS XHTTP/WS через облачный фронт, 4) доп. аварийные (DNSTT/Hysteria2/S3) из EXTRA_SINGBOX_OUTBOUNDS.
-    iOS (sing-box/Happ): 1) VLESS Reality, 2) VLESS XHTTP/WS через фронт,
-    3) Hysteria2/AnyTLS/DNSTT из EXTRA_SINGBOX_OUTBOUNDS.
-    """
-    import config as _c  # lazy: корневой shim -> app.core.config
-    c = cfg or _c
 
-    def g(name, default=""):
-        return str(getattr(c, name, default) or default).strip()
+def _vless_ws(tag: str, cfg: Any) -> dict | None:
+    host = _cfg_get(cfg, "CDN_HOST", "") or _cfg_get(cfg, "VLESS_HOST", "")
+    if not host:
+        return None
+    return {
+        "type": "vless",
+        "tag": tag,
+        "server": host,
+        "server_port": int(_cfg_get(cfg, "VLESS_XHTTP_PORT", 443)),
+        "uuid": _cfg_get(cfg, "VLESS_UUID"),
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": host,
+            "utls": {"enabled": True, "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized")},
+        },
+        "transport": {
+            "type": "ws",
+            "path": _cfg_get(cfg, "WS_PATH", "/ws"),
+            "headers": {"Host": host},
+            "max_early_data": 2048,
+            "early_data_header_name": "Sec-WebSocket-Protocol",
+        },
+        "multiplex": {
+            "enabled": True,
+            "protocol": "h2mux",
+            "max_connections": 4,
+            "min_streams": 2,
+            "padding": True,
+        },
+    }
 
-    uuid_value = g("VLESS_UUID")
-    per_user = getattr(c, "VLESS_PER_USER", False)
-    if per_user:
-        uuid_value = g("VLESS_XHTTP_OF_UUID") or uuid_value
-    server = g("VLESS_SERVER")
-    port = int(getattr(c, "VLESS_PORT", 443) or 443)
-    security = g("VLESS_SECURITY", "reality") or "reality"
-    sni = g("VLESS_SNI")
-    fp = g("VLESS_FINGERPRINT", "chrome")
-    pbk = g("VLESS_PUBLIC_KEY")
-    sid = g("VLESS_SHORT_ID")
-    flow = g("VLESS_FLOW", "xtls-rprx-vision")
 
-    outbounds: list[dict] = []
-    # Эшелон 1: VLESS Reality (Wi-Fi / свободный интернет)
-    if server and uuid_value and security.lower() == "reality":
-        outbounds.append(_vless_outbound(
-            "1-vless-reality", server=server, port=port, uuid_value=uuid_value,
-            security="reality", protocol="tcp", sni=sni, fp=fp, pbk=pbk, sid=sid, flow=flow,
-        ))
-    # Эшелон 2 (Android): OpenFlux -> vless на той же exit-ноде (без RU-сервера)
-    if platform == "android":
-        of_link = g("OPENFLUX_BASE_LINK")
-        if of_link and server:
-            try:
-                vless = openflux_to_vless(
-                    of_link, vless_server=server, vless_port=port, uuid=uuid_value or "",
-                    pbk=pbk, sid=sid, sni=sni, fp=fp, flow=flow, security="reality",
-                    remark="2-openflux",
-                )
-                outbounds.append(_vless_outbound(
-                    "2-openflux", server=server, port=port, uuid_value=uuid_value,
-                    security="reality", protocol="tcp", sni=sni, fp=fp, pbk=pbk, sid=sid, flow=flow,
-                ))
-            except LinkError:
-                pass
-    # VLESS XHTTP/WS через облачный/CDN фронт (белый SNI)
-    if getattr(c, "VLESS_XHTTP_ENABLED", False):
-        xh_host = g("VLESS_XHTTP_HOST") or server
-        xh_port = int(getattr(c, "VLESS_XHTTP_PORT", 443) or 443)
-        xh_path = g("VLESS_XHTTP_PATH", "/xhttp") or "/xhttp"
-        xh_uuid = g("VLESS_XHTTP_OF_UUID") or uuid_value
-        if xh_host and xh_uuid:
-            tag = "3-vless-xhttp-front" if platform == "android" else "2-vless-xhttp-front"
-            outbounds.append(_vless_outbound(
-                tag, server=xh_host, port=xh_port, uuid_value=xh_uuid,
-                security="tls", protocol="xhttp", sni=xh_host, fp=fp,
-                path=xh_path, host=xh_host,
-            ))
-    elif server and uuid_value and security.lower() == "tls":
-        outbounds.append(_vless_outbound(
-            "2-vless-tls", server=server, port=port, uuid_value=uuid_value,
-            security="tls", protocol="tcp", sni=sni or server, fp=fp,
-        ))
-    # Аварийный канал: Hysteria2/AnyTLS/DNSTT/S3 из EXTRA_SINGBOX_OUTBOUNDS (JSON-массив)
-    extra = g("EXTRA_SINGBOX_OUTBOUNDS")
-    if extra:
+def _openflux_outbound(cfg: Any) -> dict | None:
+    link = _cfg_get(cfg, "OPENFLUX_BASE_LINK", "")
+    if not link:
+        return None
+    port = int(_cfg_get(cfg, "OPENFLUX_SOCKS_PORT", 10808))
+    return {
+        "type": "socks",
+        "tag": "2-openflux",
+        "server": "127.0.0.1",
+        "server_port": port,
+        "version": "5",
+        "connect_timeout": "2s",
+    }
+
+
+def _hysteria2_outbound(cfg: Any) -> dict | None:
+    if not _cfg_get(cfg, "HYSTERIA2_ENABLED", False):
+        return None
+    server = _cfg_get(cfg, "HYSTERIA2_SERVER", "")
+    password = _cfg_get(cfg, "HYSTERIA2_PASSWORD", "")
+    if not server or not password:
+        return None
+    port = int(_cfg_get(cfg, "HYSTERIA2_PORT", 443) or 443)
+    sni = _cfg_get(cfg, "HYSTERIA2_SNI", "") or server
+    outbound = {
+        "type": "hysteria2",
+        "tag": "2-hysteria2",
+        "server": server,
+        "server_port": port,
+        "password": password,
+        "connect_timeout": "2s",
+        # В sing-box 1.14 нет поля heartbeat: QUIC keep-alive (10s) встроен в ядро.
+        "up_mbps": int(_cfg_get(cfg, "HYSTERIA2_UP_MBPS", 100) or 100),
+        "down_mbps": int(_cfg_get(cfg, "HYSTERIA2_DOWN_MBPS", 100) or 100),
+        "tls": {
+            "enabled": True,
+            "server_name": sni,
+            "insecure": bool(_cfg_get(cfg, "HYSTERIA2_INSECURE", False)),
+        },
+    }
+    obfs = _cfg_get(cfg, "HYSTERIA2_OBFS", "")
+    if obfs:
+        outbound["obfs"] = {"type": obfs, "password": _cfg_get(cfg, "HYSTERIA2_OBFS_PASSWORD", "")}
+    return outbound
+
+
+def _cloud_gateway_outbound(cfg: Any, host: str) -> dict | None:
+    """VLESS+XHTTP через облачный шлюз из белых списков (Yandex/VK Cloud)."""
+    host = (host or "").strip()
+    uuid = _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or _cfg_get(cfg, "VLESS_UUID", "")
+    if not host or not uuid:
+        return None
+    return {
+        "type": "vless",
+        "tag": "0-cloud-gateway",
+        "server": host,
+        "server_port": int(_cfg_get(cfg, "VLESS_XHTTP_PORT", 443) or 443),
+        "uuid": uuid,
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": host,
+            "utls": {"enabled": True, "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized")},
+            "fragment": True,
+            "fragment_fallback_delay": "10ms",
+        },
+        "transport": {
+            "type": "http",
+            "path": _cfg_get(cfg, "VLESS_XHTTP_PATH", "/xhttp"),
+            "host": [host],
+        },
+        "multiplex": {
+            "enabled": True,
+            "protocol": "h2mux",
+            "max_connections": 4,
+            "min_streams": 2,
+            "padding": True,
+        },
+    }
+
+
+def _geo_node_outbound(server: dict, cfg: Any) -> dict | None:
+    """Reality-нода, ближайшая к клиенту по GeoIP (для первого места auto-select)."""
+    raw = str(server.get("base_url") or "").strip()
+    if not raw:
+        return None
+    host = urlsplit(raw if "://" in raw else f"//{raw}").hostname or ""
+    if not host or host == _cfg_get(cfg, "VLESS_SERVER", ""):
+        return None
+    uuid = _cfg_get(cfg, "VLESS_UUID", "")
+    pbk = str(server.get("reality_pbk") or _cfg_get(cfg, "VLESS_PUBLIC_KEY", "")).strip()
+    if not uuid or not pbk:
+        return None
+    sni = str(server.get("reality_sni") or _cfg_get(cfg, "VLESS_SNI", "ya.ru")).strip()
+    sid = str(server.get("reality_sid") or _cfg_get(cfg, "VLESS_SHORT_ID", "")).strip()
+    return {
+        "type": "vless",
+        "tag": f"0-geo-{int(server.get('id') or 0)}",
+        "server": host,
+        "server_port": int(_cfg_get(cfg, "VLESS_PORT", 443) or 443),
+        "uuid": uuid,
+        "flow": _cfg_get(cfg, "VLESS_FLOW", "xtls-rprx-vision"),
+        "packet_encoding": "xudp",
+        "tcp_keep_alive": "15s",
+        "tcp_keep_alive_interval": "5s",
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": sni,
+            "utls": {"enabled": True, "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized")},
+            "reality": {"enabled": True, "public_key": pbk, "short_id": sid},
+            "fragment": True,
+            "fragment_fallback_delay": "10ms",
+        },
+        "multiplex": {
+            "enabled": True,
+            "protocol": "h2mux",
+            "max_connections": 4,
+            "min_streams": 2,
+            "padding": True,
+        },
+    }
+
+
+def _extra_outbounds(cfg: Any) -> list[dict]:
+    raw = _cfg_get(cfg, "EXTRA_SINGBOX_OUTBOUNDS", "")
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        log.warning("EXTRA_SINGBOX_OUTBOUNDS: bad JSON, пропускаю")
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    return [item for item in data if isinstance(item, dict) and item.get("tag")]
+
+
+def _custom_domains(user: dict | None) -> list[str]:
+    if not user:
+        return []
+    value = user.get("custom_direct_domains") or []
+    if isinstance(value, str):
         try:
-            for i, ob in enumerate(json.loads(extra)):
-                if isinstance(ob, dict) and ob.get("type"):
-                    ob = dict(ob)
-                    ob.setdefault("tag", f"9-extra-{i}")
-                    outbounds.append(ob)
-        except (ValueError, TypeError):
-            pass
-    if not outbounds:
-        raise ValueError("no outbounds configured for platform " + platform)
-    return outbounds
+            value = json.loads(value)
+        except ValueError:
+            value = []
+    if not isinstance(value, list):
+        return []
+    result = []
+    for item in value[:MAX_CUSTOM_DOMAINS]:
+        item = str(item).strip()
+        if item:
+            result.append(item)
+    return result
 
 
-def _default_urltest_url(c) -> str:
-    """URL urltest-чека: SUB_URLTEST_URL, иначе whitelisted-домен фронта, иначе gstatic."""
-    explicit = str(getattr(c, "SUB_URLTEST_URL", "") or "").strip()
-    if explicit:
-        return explicit
-    front = str(getattr(c, "VLESS_XHTTP_HOST", "") or "").strip()
-    if front:
-        return f"https://{front}/generate_204"
-    return URLTEST_URL
+def build_smart_subscription(
+    platform: str,
+    brand: str,
+    cfg: Any = None,
+    user: dict | None = None,
+    excluded: set[str] | None = None,
+    cloud_host: str = "",
+    ranked_servers: list[dict] | None = None,
+) -> str:
+    """Собрать JSON sing-box с auto-select и reserve-manual.
 
+    excluded — протоколы, помеченные health-checker'ом как down
+    (3 сбоя подряд), они не попадают в выдачу.
+    """
+    cfg = cfg or config
+    excluded = excluded or set()
+    android = platform == "android"
+    outbounds: list[dict] = []
 
-def build_urltest_profile(platform: str, profile_name: str, outbounds: list[dict], *, urltest_url: str | None = None) -> str:
-    """sing-box JSON с urltest-группой автовыбора и direct-маршрутом для RU."""
-    if platform not in {"android", "ios"}:
-        raise ValueError("platform must be 'android' or 'ios'")
-    tags = [ob["tag"] for ob in outbounds]
+    primary_tags: list[str] = []
+    if ranked_servers and "vless_reality" not in excluded:
+        geo_outbound = _geo_node_outbound(ranked_servers[0], cfg)
+        if geo_outbound:
+            outbounds.append(geo_outbound)
+            primary_tags.append(str(geo_outbound["tag"]))
+
+    cloud_host = (cloud_host or _cfg_get(cfg, "CLOUD_GATEWAY_HOST", "")).strip()
+    gateway = _cloud_gateway_outbound(cfg, cloud_host)
+    if gateway:
+        outbounds.append(gateway)
+        primary_tags.append("0-cloud-gateway")
+
+    if "vless_reality" not in excluded:
+        reality = _vless_reality("1-vless-reality", cfg)
+        outbounds.append(reality)
+        primary_tags.append("1-vless-reality")
+
+    hysteria2 = _hysteria2_outbound(cfg)
+    if hysteria2 and "hysteria2" not in excluded:
+        outbounds.append(hysteria2)
+        primary_tags.append("2-hysteria2")
+
+    openflux = _openflux_outbound(cfg)
+    if openflux and android and "openflux" not in excluded:
+        outbounds.append(openflux)
+        primary_tags.append("2-openflux")
+
+    if (
+        _cfg_get(cfg, "VLESS_XHTTP_ENABLED", False)
+        and _cfg_get(cfg, "VLESS_XHTTP_HOST", "")
+        and "vless_xhttp" not in excluded
+    ):
+        xhttp_tag = "3-vless-xhttp-front" if android else "2-vless-xhttp-front"
+        outbounds.append(_vless_xhttp(xhttp_tag, cfg, _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or None))
+        primary_tags.append(xhttp_tag)
+
+    # reserve-manual: только реально поддержанные/сконфигурированные транспорты
+    reserve_tags: list[str] = []
+    ws = None if "vless_ws" in excluded else _vless_ws("r-vless-ws", cfg)
+    if ws:
+        outbounds.append(ws)
+        reserve_tags.append(ws["tag"])
+        if not android:
+            primary_tags.append(ws["tag"])
+    for extra in _extra_outbounds(cfg):
+        outbounds.append(extra)
+        reserve_tags.append(str(extra["tag"]))
+
+    # reserve-manual: все дополнительные методы; direct — чтобы группа была всегда.
+    outbounds.append(
+        {
+            "type": "selector",
+            "tag": "reserve-manual",
+            "outbounds": reserve_tags or ["direct"],
+            "interrupt_exist_connections": False,
+        }
+    )
+
+    if not primary_tags:
+        log.warning("sub: все основные протоколы помечены down — отдаю аварийный Reality")
+        outbounds.append(_vless_reality("0-vless-reality-fallback", cfg))
+        primary_tags.append("0-vless-reality-fallback")
+
+    outbounds.insert(
+        0,
+        {
+            "type": "urltest",
+            "tag": "auto-select",
+            "outbounds": primary_tags,
+            "url": _test_url(cfg),
+            "interval": "45s",
+            "tolerance": 50,
+            "interrupt_exist_connections": True,
+        },
+    )
+
+    outbounds.append({"type": "direct", "tag": "direct"})
+
+    custom = _custom_domains(user)
+    route_rules: list[dict] = [
+        {"ip_version": 6, "action": "reject"},
+        {"protocol": "bittorrent", "action": "reject"},
+    ]
+
+    # Зеркало .srs: свой домен, а до его выбора — jsDelivr (не GitHub raw).
+    rule_sets: list[dict] = []
+    active_domain = config.get_active_sub_domain() if hasattr(config, "get_active_sub_domain") else ""
+    active_domain = (active_domain or "").rstrip("/")
+    if active_domain.startswith("http"):
+        base = active_domain
+    elif active_domain:
+        base = f"https://{active_domain}"
+    else:
+        base = ""
+    sources = (
+        ("geoip-ru", "geoip-ru.srs", "SagerNet/sing-geoip"),
+        ("geosite-ru", "geosite-category-ru.srs", "SagerNet/sing-geosite"),
+        ("geosite-ads", "geosite-category-ads-all.srs", "SagerNet/sing-geosite"),
+        ("geosite-openai", "geosite-openai.srs", "SagerNet/sing-geosite"),
+    )
+    for tag, filename, repo in sources:
+        if base:
+            url = f"{base}/static/rulesets/{filename}"
+        else:
+            url = f"https://cdn.jsdelivr.net/gh/{repo}@rule-set/{filename}"
+        rule_sets.append({"tag": tag, "type": "remote", "format": "binary", "url": url})
+
+    route_rules.extend([
+        {"rule_set": "geosite-ads", "action": "reject"},
+        {"rule_set": "geosite-ru", "outbound": "direct"},
+        {"rule_set": "geoip-ru", "outbound": "direct"},
+        {
+            "domain_suffix": RU_DOMAIN_SUFFIXES + custom,
+            "outbound": "direct",
+        },
+    ])
+    if android:
+        route_rules.append({"package_name": ANDROID_RU_PACKAGES, "outbound": "direct"})
+
+    # Нейросети через warp-clean, если нода его предоставила.
+    warp_tag = next(
+        (str(item["tag"]) for item in outbounds if "warp" in str(item.get("tag", "")).lower()),
+        "",
+    )
+    if warp_tag:
+        if rule_sets:
+            route_rules.insert(0, {"rule_set": "geosite-openai", "outbound": warp_tag})
+        else:
+            route_rules.insert(0, {"geosite": "geosite-openai", "outbound": warp_tag})
+        route_rules.insert(1, {
+            "domain_suffix": ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai"],
+            "outbound": warp_tag,
+        })
+
+    # Экономный режим: не тратим трафик на обновления ОС.
+    if user and bool(user.get("low_data_mode")):
+        route_rules.insert(0, {
+            "domain_suffix": [
+                "windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com",
+                "swscan.apple.com", "swdist.apple.com", "mesu.apple.com", "gdmf.apple.com",
+                "android.clients.google.com",
+            ],
+            "action": "reject",
+        })
+
+    # Телеметрия — в мусор, не тратим батарею и канал.
+    route_rules.insert(0, {
+        "domain_suffix": ["app-measurement.com", "googleapis.com", "icloud.com"],
+        "action": "reject",
+    })
+
+    static_hosts = _static_hosts(cfg)
+    dns_servers = [
+        # Статические IP: Telegram/подписка/cloud gateway отвечают даже при подмене DNS.
+        {"type": "hosts", "tag": "dns-hosts", "predefined": static_hosts},
+        # local = системный DNS оператора: работает даже в жёстких белых списках.
+        {"type": "local", "tag": "dns-direct"},
+        {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "auto-select"},
+    ]
+    dns_rules = [
+        # 0-RTT блокировка рекламы: NXDOMAIN на устройстве, без запроса в туннель.
+        {"rule_set": ["geosite-ads"], "action": "predefined", "rcode": "NXDOMAIN"},
+        {"domain": list(static_hosts), "server": "dns-hosts"},
+        # HTTPS/SVCB-запросы только тормозят старт; A/AAAA резолвим напрямую.
+        {"query_type": ["HTTPS"], "action": "reject"},
+    ]
+    if rule_sets:
+        dns_rules.append({"rule_set": "geosite-ru", "server": "dns-direct"})
+    else:
+        dns_rules.append({"geosite": "geosite-category-ru", "server": "dns-direct"})
+    dns_rules.append({"domain_suffix": [".ru", ".рф", ".su"], "server": "dns-direct"})
+    if custom:
+        dns_rules.append({"domain_suffix": custom, "server": "dns-direct"})
+    dns_rules.append({"server": "dns-remote"})
+
     profile = {
         "log": {"level": "warn"},
-        "outbounds": [
+        "dns": {
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "strategy": "ipv4_only",
+            "independent_cache": True,
+            "final": "dns-remote",
+        },
+        "inbounds": [
             {
-                "type": "urltest",
-                "tag": "auto-select",
-                "outbounds": tags,
-                "url": urltest_url or URLTEST_URL,
-                "interval": URLTEST_INTERVAL,
-                "tolerance": URLTEST_TOLERANCE,
-            },
-            *outbounds,
-            {"type": "direct", "tag": "direct"},
+                "type": "tun",
+                "tag": "tun-in",
+                "address": ["172.19.0.1/30"],
+                "mtu": 1320,
+                "auto_route": True,
+                "strict_route": True,
+                "stack": "mixed",
+            }
         ],
+        "outbounds": outbounds,
         "route": {
-            "rules": [*RU_DIRECT_RULES],
+            "rules": route_rules,
+            "rule_set": rule_sets,
             "final": "auto-select",
             "auto_detect_interface": True,
+            "default_domain_resolver": "dns-direct",
+        },
+        "experimental": {
+            "cache_file": {"enabled": True, "path": "cache.db", "store_fakeip": True}
         },
     }
     return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
 
 
-def build_smart_subscription(platform: str, profile_name: str, *, cfg: dict | None = None) -> str:
-    """Полная подписка: urltest-профиль под платформу."""
-    import config as _c  # lazy: корневой shim -> app.core.config
-    c = cfg or _c
-    return build_urltest_profile(
-        platform, profile_name,
-        build_platform_outbounds(platform, cfg=cfg),
-        urltest_url=_default_urltest_url(c),
-    )
-
-
-class LinkError(ValueError):
-    """Невалидная openflux:// ссылка."""
-
-
-def _normalize_body(body: str) -> str:
-    # как в share.Decode: терпим пробелы/переносы, padding и стандартный алфавит base64
-    body = "".join(body.split())
-    body = body.replace("+", "-").replace("/", "_").rstrip("=")
-    return body
-
-
-def decode_openflux(link: str) -> dict:
-    """Парсит openflux://v1/... в dict конфигурации. Бросает LinkError."""
-    link = (link or "").strip()
-    if not link.startswith(PREFIX):
-        raise LinkError("not an openflux://v1/ link")
-    body = _normalize_body(link[len(PREFIX):])
+def validate_config(text: str) -> bool:
+    """Проверить JSON через `sing-box check` (если бинарник доступен)."""
+    binary = shutil.which("sing-box")
+    if not binary:
+        log.debug("sing-box не найден — пропускаю валидацию конфига")
+        return True
+    path = None
     try:
-        packed = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
-    except Exception as e:
-        raise LinkError(f"bad base64: {e}") from e
-    try:
-        raw = zlib.decompress(packed, -15)  # raw DEFLATE, как в share.Encode
-    except Exception as e:
-        raise LinkError(f"bad deflate payload: {e}") from e
-    try:
-        cfg = json.loads(raw.decode("utf-8"))
-    except Exception as e:
-        raise LinkError(f"bad json payload: {e}") from e
-    if not isinstance(cfg, dict) or not cfg.get("transports"):
-        raise LinkError("payload has no transports")
-    return cfg
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as handle:
+            handle.write(text)
+            path = handle.name
+        result = subprocess.run(
+            [binary, "check", "-c", path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("sing-box check failed to run: %s", exc)
+        return True
+    finally:
+        if path:
+            Path(path).unlink(missing_ok=True)
+    if result.returncode != 0:
+        log.error("sing-box check: %s", (result.stderr or result.stdout).strip()[:500])
+        return False
+    return True
 
 
-def encode_openflux(cfg: dict) -> str:
-    """Сериализует dict обратно в openflux://v1/... (зеркало share.Encode)."""
-    raw = json.dumps(cfg, separators=(",", ":")).encode()
-    comp = zlib.compressobj(9, zlib.DEFLATED, -15)
-    packed = comp.compress(raw) + comp.flush()
-    return PREFIX + base64.urlsafe_b64encode(packed).decode().rstrip("=")
+_generator_instance = None
 
 
-def personalize_link(base_link: str, *, name: str | None = None, doc_url: str | None = None) -> str:
-    """Клонирует базовую openflux:// ссылку exit-ноды под пользователя.
-
-    name    — метка профиля (например, tg<id>); отличается у каждого клиента.
-    doc_url — если у пользователя свой документ-транспорт (Yandex), он
-              подставляется в yandex-транспорт и в context ссылки. Secret
-              трогать нельзя: он общий с exit-нодой (иначе exit не
-              расшифрует трафик).
-    """
-    cfg = decode_openflux(base_link)
-    if name:
-        cfg["name"] = name
-    if doc_url:
-        for t in cfg.get("transports", []):
-            if t.get("type") == "yandex":
-                t["url"] = doc_url
-        cfg["context"] = doc_url
-    return encode_openflux(cfg)
+def get_sub_generator(redis_client: redis.Redis) -> "SubGenerator":
+    return SubGenerator(redis_client)
 
 
-def openflux_exit_host(cfg: dict) -> str | None:
-    """host выходной ноды из direct-транспорта (поле dial), иначе None."""
-    for t in cfg.get("transports", []):
-        dial = (t or {}).get("dial") or ""
-        if dial:
-            return dial.rsplit(":", 1)[0]
-    return None
+class SubGenerator:
+    def __init__(self, redis_client: redis.Redis):
+        self.redis = redis_client
 
+    async def disabled_protocols(self) -> set[str]:
+        """Протоколы: отключённые health-checker'ом или вручную админом."""
+        if self.redis is None:
+            return set()
+        names: set[str] = set()
+        for key in ("protocols:disabled", "protocols:manual_off"):
+            try:
+                raw = await self.redis.smembers(key)
+            except Exception:
+                continue
+            names |= {item.decode() if isinstance(item, bytes) else str(item) for item in raw}
+        return names
 
-def build_vless_url(
-    uuid: str,
-    server: str,
-    port: int = 443,
-    *,
-    security: str = "reality",
-    protocol: str = "tcp",
-    sni: str = "",
-    fp: str = "chrome",
-    pbk: str = "",
-    sid: str = "",
-    flow: str = "xtls-rprx-vision",
-    remark: str = "OpenFlux->VLESS",
-) -> str:
-    """Собирает vless:// ссылку (формат совместим с bot._build_vless_url)."""
-    params = [
-        "encryption=none",
-        f"security={security}",
-        f"type={protocol}",
-    ]
-    if flow:
-        params.append(f"flow={flow}")
-    if sni:
-        params.append(f"sni={quote(sni, safe='')}")
-    if fp:
-        params.append(f"fp={fp}")
-    if security == "reality":
-        if pbk:
-            params.append(f"pbk={pbk}")
-        if sid:
-            params.append(f"sid={sid}")
-    return f"vless://{uuid}@{server}:{port}?{'&'.join(params)}#{quote(remark, safe='')}"
-
-
-def openflux_to_vless(
-    of_link: str,
-    *,
-    vless_server: str,
-    vless_port: int = 443,
-    uuid: str,
-    pbk: str = "",
-    sid: str = "",
-    sni: str = "",
-    fp: str = "chrome",
-    flow: str = "xtls-rprx-vision",
-    security: str = "reality",
-    remark: str = "OpenFlux->VLESS",
-    strict_host: bool = False,
-) -> str:
-    """Конвертирует openflux:// ссылку в vless://.
-
-    vless_server — адрес xray-ноды (обычно та же машина, что и openflux exit).
-    Если strict_host=True и в ссылке есть direct dial с другим host — LinkError.
-    """
-    cfg = decode_openflux(of_link)
-    host = openflux_exit_host(cfg)
-    if strict_host and host and host != vless_server:
-        raise LinkError(f"openflux exit host {host!r} != vless server {vless_server!r}")
-    return build_vless_url(
-        uuid, vless_server, vless_port,
-        security=security, sni=sni, fp=fp, pbk=pbk, sid=sid,
-        flow=flow, remark=remark,
-    )
-
-
-def wdtt_to_vless(
-    link: str,
-    *,
-    vless_server: str = "",
-    vless_port: int = 443,
-    uuid: str,
-    pbk: str = "",
-    sid: str = "",
-    sni: str = "",
-    fp: str = "chrome",
-    flow: str = "xtls-rprx-vision",
-    security: str = "reality",
-    remark: str = "",
-) -> str:
-    """Конвертирует wdtt:// ссылку в vless:// на xray той же ноды.
-
-    Поддерживает оба формата панели:
-      универсальный  wdtt://base64({"add": host, "dtls": …, "wg": …, "pass": …, "hash": …})
-      colon         wdtt://host:dtls:wg:local:pass:hash[,hash…][#имя]
-    Хост для vless берётся из vless_server, иначе из поля add/host ссылки.
-    uuid — персональный vless_uuid клиента из панели (обязателен).
-    Пароль/hash из wdtt-ссылки в vless не переносятся — они не нужны xray.
-    """
-    d = decode_wdtt(link)
-    host = (vless_server or "").strip() or d["host"]
-    if not host:
-        raise LinkError("wdtt link has no host and vless_server is empty")
-    if not (uuid or "").strip():
-        raise LinkError("uuid (vless_uuid клиента) is required")
-    return build_vless_url(
-        uuid=uuid.strip(),
-        server=host,
-        port=int(vless_port or 443),
-        security=security,
-        sni=sni,
-        fp=fp,
-        pbk=pbk,
-        sid=sid,
-        flow=flow,
-        remark=remark or d.get("name") or "WDTT->VLESS",
-    )
-
-
-def decode_wdtt(link: str) -> dict:
-    """Парсит wdtt:// ссылку (оба формата панели) в dict.
-
-    Возвращает {'host','dtls','wg','raw','pass','hash','name'}.
-    raw = DTLS+3 (прямой порт, как в wdtt-socks RawDirectPort=auto).
-    """
-    link = (link or "").strip()
-    if not link.startswith("wdtt://"):
-        raise LinkError("not a wdtt:// link")
-    core, _, name = link[len("wdtt://"):].partition("#")
-    # универсальный формат — base64 JSON (в base64 нет ':')
-    if core and ":" not in core:
+    async def invalidate(self, token: str) -> None:
+        if not token or self.redis is None:
+            return
+        keys: list = []
         try:
-            obj = json.loads(base64.b64decode(core + "=" * (-len(core) % 4)).decode("utf-8"))
-        except Exception as e:
-            raise LinkError(f"bad wdtt base64/json payload: {e}") from e
-        if not isinstance(obj, dict):
-            raise LinkError("wdtt payload is not an object")
-        host = str(obj.get("add") or obj.get("ip") or obj.get("host") or obj.get("server") or "")
-        if not host:
-            raise LinkError("wdtt payload has no host field (add/ip)")
-        dtls = int(obj.get("dtls") or 0)
-        return {
-            "host": host,
-            "dtls": dtls,
-            "wg": int(obj.get("wg") or 0),
-            "raw": int(obj.get("raw") or (dtls + 3)),
-            "pass": str(obj.get("pass") or ""),
-            "hash": str(obj.get("hash") or ""),
-            "name": name or str(obj.get("name") or ""),
-        }
-    # colon-формат: host:dtls:wg[:raw]:local:pass:hash[,hash…]  (raw опционален, иначе dtls+3)
-    f = core.split(":")
-    if len(f) < 3 or not f[0]:
-        raise LinkError("bad wdtt colon link (need host:dtls:wg:…)")
-    try:
-        dtls = int(f[1])
-        wg = int(f[2])
-    except ValueError as e:
-        raise LinkError(f"bad ports in wdtt link: {e}") from e
-    raw = int(f[3]) if len(f) > 3 and f[3].isdigit() else dtls + 3
-    return {
-        "host": f[0],
-        "dtls": dtls,
-        "wg": wg,
-        "raw": raw,
-        "pass": f[-2] if len(f) >= 6 else "",
-        "hash": f[-1] if len(f) >= 6 else "",
-        "name": name,
-    }
+            scan = getattr(self.redis, "scan_iter", None)
+            if scan is not None:
+                async for key in scan(match=f"sub:{token}:*"):
+                    keys.append(key)
+            if not keys:
+                keys = list(await self.redis.keys(f"sub:{token}:*"))
+        except Exception:
+            keys = []
+        if not keys:
+            keys = [f"sub:{token}:android", f"sub:{token}:ios"]
+        if keys:
+            try:
+                await self.redis.delete(*keys)
+            except Exception:
+                pass
 
+    async def resolve_cloud_host(self, user: dict | None) -> str:
+        host = str(getattr(config, "CLOUD_GATEWAY_HOST", "") or "").strip()
+        server_id = (user or {}).get("server_id")
+        if server_id:
+            try:
+                from app.db.database import get_server
 
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="openflux:// -> vless:// converter")
-    p.add_argument("link", help="openflux://v1/... link")
-    p.add_argument("--server", required=True, help="vless server (xray node)")
-    p.add_argument("--port", type=int, default=443)
-    p.add_argument("--uuid", required=True)
-    p.add_argument("--pbk", default="", help="reality public key")
-    p.add_argument("--sid", default="", help="reality short id")
-    p.add_argument("--sni", default="")
-    p.add_argument("--fp", default="chrome")
-    p.add_argument("--flow", default="xtls-rprx-vision")
-    p.add_argument("--security", default="reality")
-    p.add_argument("--remark", default="OpenFlux->VLESS")
-    p.add_argument("--strict-host", action="store_true")
-    a = p.parse_args(argv)
-    try:
-        cfg = decode_openflux(a.link)
-        print(json.dumps(cfg, ensure_ascii=False, indent=2), file=sys.stderr)
-        print(openflux_to_vless(
-            a.link, vless_server=a.server, vless_port=a.port, uuid=a.uuid,
-            pbk=a.pbk, sid=a.sid, sni=a.sni, fp=a.fp, flow=a.flow,
-            security=a.security, remark=a.remark, strict_host=a.strict_host,
-        ))
-        return 0
-    except LinkError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
+                server = await get_server(int(server_id))
+                if server and server.get("cloud_gateway_host"):
+                    host = str(server["cloud_gateway_host"]).strip()
+            except Exception:
+                pass
+        return host
 
+    async def generate(
+        self,
+        token: str,
+        user_agent: str | None,
+        user: dict | None,
+        client_ip: str = "",
+        platform_override: str | None = None,
+    ) -> str:
+        platform = platform_override or detect_platform(user_agent)
+        balancer = None
+        country = ""
+        if client_ip:
+            try:
+                from app.services.geo_balancer import GeoBalancer
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+                balancer = GeoBalancer()
+                found = balancer.lookup(client_ip) or {}
+                country = str(found.get("country_code") or "")
+            except Exception:
+                balancer = None
+        cache_key = f"sub:{token}:{platform}" + (f":{country}" if country else "")
+        if self.redis is not None:
+            cached = await self.redis.get(cache_key)
+            if cached:
+                return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
+        excluded = await self.disabled_protocols()
+        cloud_host = await self.resolve_cloud_host(user)
+        ranked_servers = None
+        if balancer is not None and client_ip:
+            try:
+                ranked_servers = await balancer.rank_servers(client_ip=client_ip)
+            except Exception:
+                ranked_servers = None
+        body = build_smart_subscription(
+            platform, config.BRAND_NAME, user=user, excluded=excluded,
+            cloud_host=cloud_host, ranked_servers=ranked_servers,
+        )
+        if await asyncio.to_thread(validate_config, body) and self.redis is not None:
+            await self.redis.set(cache_key, body, ex=SUB_CACHE_TTL)
+        return body

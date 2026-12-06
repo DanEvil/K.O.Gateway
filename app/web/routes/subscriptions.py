@@ -1,3 +1,4 @@
+import urllib.parse
 """Веб-сайт продажи подписок WDTT (доступ без VPN).
 
 Работает параллельно с Telegram-ботом, использует ту же SQLite БД,
@@ -618,7 +619,7 @@ async def _telegram_login_by_code(code: str, max_age: int) -> web.Response:
             "INSERT INTO customers (telegram_id, username, expires_at, plan_id, server_id, created_at, sub_token) "
             "VALUES (?, ?, 0, NULL, NULL, ?, ?) "
             "ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(excluded.username, customers.username)",
-            (telegram_id, username or "", int(time.time()), secrets.token_urlsafe(32)),
+            (telegram_id, username or "", int(time.time()), secrets.token_urlsafe(24)),
         )
 
     await mark_login_request_used(code)
@@ -659,7 +660,7 @@ async def _telegram_user_site_login(telegram_id: int, username: str | None, firs
             "INSERT INTO customers (telegram_id, username, expires_at, plan_id, server_id, created_at, sub_token) "
             "VALUES (?, ?, 0, NULL, NULL, ?, ?) "
             "ON CONFLICT(telegram_id) DO UPDATE SET username=COALESCE(excluded.username, customers.username)",
-            (telegram_id, username or first_name or "", int(time.time()), secrets.token_urlsafe(32)),
+            (telegram_id, username or first_name or "", int(time.time()), secrets.token_urlsafe(24)),
         )
         cur = await db.execute("SELECT * FROM site_users WHERE telegram_id = ?", (telegram_id,))
         site_user = await cur.fetchone()
@@ -1637,7 +1638,7 @@ async def handle_connect(request: web.Request) -> web.Response:
         return web.Response(status=404, text="Подписка не найдена")
     sub_url = _sub_url_for(quote(token, safe=""))
     connect_url = _connect_url_for(quote(token, safe=""))
-    bot_username = (config.TELEGRAM_BOT_USERNAME or BOT_USERNAME or "").strip()
+    bot_username = (getattr(config, "TELEGRAM_BOT_USERNAME", "") or BOT_USERNAME or "").strip()
     apk_deep_link = f"https://t.me/{quote(bot_username, safe='')}?start=get_apk" if bot_username else ""
     brand = html.escape(BRAND or "K.O. Gateway")
     sub_esc = html.escape(sub_url)
@@ -1685,6 +1686,7 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
+    btns.push(['🧩 Резерв: sing-box (ручной импорт)', 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl), 'secondary']);
   }} else {{
     btns.push(['⚡ Открыть подписку', deep, 'primary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
@@ -1732,6 +1734,13 @@ async def no_cache_mw(request: web.Request, handler):
     return resp
 
 
+async def api_referrals_stub(request: web.Request) -> web.Response:
+    """Заглушка до Этапа 4: реферальный API живёт в /api/v1."""
+    return web.json_response(
+        {"ok": False, "error": "referrals_available_in_v1"}, status=501
+    )
+
+
 def make_app() -> web.Application:
     app = web.Application(middlewares=[no_cache_mw])
     # статика сайта (CSS/JS)
@@ -1766,7 +1775,6 @@ def make_app() -> web.Application:
     app.router.add_post("/admin/settings/windows", handle_admin_settings_windows)
     app.router.add_get("/logout", handle_logout)
     app.router.add_get("/connect/{token}", handle_connect)
-    app.router.add_get("/{tail:.*}", handle_404)
 
     # API для мобильного приложения (покупка подписки из приложения)
     app.router.add_get("/api/plans", api_plans)
@@ -1775,20 +1783,24 @@ def make_app() -> web.Application:
 
     # Тот же /api/* контракт, что у Mini App (static/app.js) — чтобы сайт-SPA
     # работал в браузере так же, как приложение в Telegram
-    from webapp import (
-        api_auth as webapp_api_auth, api_me, api_trial,
-        api_pay_yookassa, api_referrals, api_check_payment as webapp_check_payment,
-    )
+    from webapp import api_auth as webapp_api_auth, api_me
+    from app.web.routes.api_v1 import h_claim_trial, h_create_payment, h_check_payment
+
     app.router.add_post("/api/auth", webapp_api_auth)
     app.router.add_get("/api/me", api_me)
-    app.router.add_post("/api/trial", api_trial)
-    app.router.add_post("/api/pay/yookassa", api_pay_yookassa)
-    app.router.add_get("/api/referrals", api_referrals)
-    app.router.add_post("/api/check_payment", webapp_check_payment)
+    app.router.add_post("/api/trial", h_claim_trial)
+    app.router.add_post("/api/pay/yookassa", h_create_payment)
+    app.router.add_post("/api/check_payment", h_check_payment)
     app.router.add_get("/api/auth/site", api_auth_site)
     app.router.add_post("/api/auth/site", api_auth_site)
+    app.router.add_get("/api/referrals", api_referrals_stub)
+    app.router.add_post("/api/referrals", api_referrals_stub)
 
     # Единый API экосистемы (тот же, что у мини-аппа и будущих приложений)
     from api import register_v1_routes
     register_v1_routes(app)
+    # 404-заглушка сайта строго после всех маршрутов
+    app.router.add_get("/{tail:.*}", handle_404)
     return app
+
+

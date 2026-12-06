@@ -2,6 +2,6 @@
 
 import sys
 
-from app.services import sub_generator as _sub_generator
+from app.services import link_converter as _link_converter
 
-sys.modules[__name__] = _sub_generator
+sys.modules[__name__] = _link_converter

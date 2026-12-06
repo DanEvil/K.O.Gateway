@@ -38,6 +38,18 @@ log = logging.getLogger("api")
 SESSION_TTL = 86400 * 7  # 7 дней
 
 
+def _json_list(value) -> list:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, list) else []
+        except ValueError:
+            return []
+    return []
+
+
 # ---------- сессии и initData (общие для мини-аппа и приложений) ----------
 
 def _sign(payload: dict, bot_token: str) -> str:
@@ -293,6 +305,12 @@ async def status_payload(uid: int) -> dict:
             "is_trial": customer.get("plan_id") == "trial",
             "server_id": customer.get("server_id"),
             "sub_id": customer.get("sub_id"),
+            "is_vip": bool(customer.get("is_vip")),
+            "is_paused": bool(customer.get("is_paused")),
+            "paused_at": int(customer.get("paused_at") or 0),
+            "low_data_mode": bool(customer.get("low_data_mode")),
+            "custom_direct_domains": _json_list(customer.get("custom_direct_domains")),
+            "max_devices": int(plan.get("max_devices") or 1),
         })
         # Шаг 4: данные для страницы /connect и автоимпорта в приложениях
         token = (customer.get("sub_token") or customer.get("sub_id") or "").strip()

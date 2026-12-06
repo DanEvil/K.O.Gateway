@@ -287,7 +287,32 @@ async def init_db() -> None:
                 sort_order  INTEGER NOT NULL DEFAULT 0,
                 created_at  INTEGER NOT NULL
             );
+
+            -- Отдельные ссылки для членов семьи в рамках max_devices владельца.
+            CREATE TABLE IF NOT EXISTS sub_tokens (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER NOT NULL,
+                token      TEXT NOT NULL UNIQUE,
+                label      TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sub_tokens_user ON sub_tokens(user_id);
             """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS push_subscriptions (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER NOT NULL,
+                endpoint   TEXT NOT NULL UNIQUE,
+                p256dh     TEXT NOT NULL,
+                auth       TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id)"
         )
 
         # Миграция: добавляем server_id в существующую таблицу customers
@@ -309,7 +334,7 @@ async def init_db() -> None:
         for customer in missing_tokens:
             await db.execute(
                 "UPDATE customers SET sub_token = ? WHERE telegram_id = ? AND (sub_token IS NULL OR sub_token = '')",
-                (secrets.token_urlsafe(32), customer["telegram_id"]),
+                (secrets.token_urlsafe(24), customer["telegram_id"]),
             )
         # Миграция: битовая маска отправленных напоминаний (за 3/2/1 день)
         if "reminder_sent" not in cols:
@@ -348,6 +373,22 @@ async def init_db() -> None:
         if "vless_uuid" not in cols:
             await db.execute("ALTER TABLE customers ADD COLUMN vless_uuid TEXT")
 
+        # Миграция: VIP / пауза / обещанный платёж / UTM / промо (Этап 2)
+        customer_columns = {
+            "is_vip": "INTEGER NOT NULL DEFAULT 0",
+            "is_paused": "INTEGER NOT NULL DEFAULT 0",
+            "paused_at": "INTEGER NOT NULL DEFAULT 0",
+            "last_promise_at": "INTEGER NOT NULL DEFAULT 0",
+            "custom_direct_domains": "TEXT NOT NULL DEFAULT '[]'",
+            "low_data_mode": "INTEGER NOT NULL DEFAULT 0",
+            "utm_source": "TEXT",
+            "ref_percent": "INTEGER NOT NULL DEFAULT 0",
+            "yookassa_payment_method_id": "TEXT",
+        }
+        for column, ddl in customer_columns.items():
+            if column not in cols:
+                await db.execute(f"ALTER TABLE customers ADD COLUMN {column} {ddl}")
+
         # Миграции таблицы servers: SSH-доступ для автоустановки панели
         scols = [r["name"] for r in (await (await db.execute("PRAGMA table_info(servers)")).fetchall())]
         if "ssh_host" not in scols:
@@ -359,8 +400,54 @@ async def init_db() -> None:
         if "ssh_password" not in scols:
             await db.execute("ALTER TABLE servers ADD COLUMN ssh_password TEXT")
 
+        # Миграция: релей, нагрузка и параметры всех транспортов (Этап 2)
+        server_columns = {
+            "relay_host": "TEXT NOT NULL DEFAULT '168.80.1.143'",
+            "relay_port": "INTEGER NOT NULL DEFAULT 8000",
+            "bandwidth_percent": "INTEGER NOT NULL DEFAULT 0",
+            "is_vip_only": "INTEGER NOT NULL DEFAULT 0",
+            "reality_sni": "TEXT",
+            "reality_pbk": "TEXT",
+            "reality_sid": "TEXT",
+            "xhttp_path": "TEXT",
+            "ws_path": "TEXT",
+            "cdn_host": "TEXT",
+            "hysteria2_port": "INTEGER",
+            "hysteria2_obfs": "TEXT",
+            "warp_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "openflux_config": "TEXT",
+            "trusttunnel_port": "INTEGER",
+            "s3_bypass_config": "TEXT",
+            "amneziawg_config": "TEXT",
+            "anytls_port": "INTEGER",
+            "dnstt_domain": "TEXT",
+            "dnstt_pubkey": "TEXT",
+            "cloud_gateway_host": "TEXT",
+            "country_code": "TEXT",
+            "latitude": "REAL",
+            "longitude": "REAL",
+        }
+        for column, ddl in server_columns.items():
+            if column not in scols:
+                await db.execute(f"ALTER TABLE servers ADD COLUMN {column} {ddl}")
+
+        # Промокоды (Этап 2)
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS promocodes (
+                code             TEXT PRIMARY KEY,
+                discount_percent INTEGER NOT NULL DEFAULT 0,
+                bonus_days       INTEGER NOT NULL DEFAULT 0,
+                max_uses         INTEGER NOT NULL DEFAULT 0,
+                used_count       INTEGER NOT NULL DEFAULT 0,
+                expires_at       INTEGER NOT NULL DEFAULT 0,
+                created_at       INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+
         # VK-аккаунты (cookies профилей VK для создания хешей) и учёт выданных хешей
-            await db.executescript(
+        await db.executescript(
         """
         CREATE TABLE IF NOT EXISTS vk_accounts (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -380,22 +467,22 @@ async def init_db() -> None:
         );
         """
         )
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_vk_issued_server ON vk_issued(server_id, vk_account_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_vk_issued_user ON vk_issued(user_password)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_identities_user ON identities(user_id)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_vk_issued_server ON vk_issued(server_id, vk_account_id)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_vk_issued_user ON vk_issued(user_password)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_identities_user ON identities(user_id)")
 
         # Индексы для быстрого поиска (sync_panel_worker, sub_id lookups)
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_customers_wdtt_password ON customers(wdtt_password)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_customers_sub_id ON customers(sub_id)")
-            await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_sub_token ON customers(sub_token)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_customers_wdtt_password ON customers(wdtt_password)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_customers_sub_id ON customers(sub_id)")
+        await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_sub_token ON customers(sub_token)")
         # Воркеры напоминаний/истечения и автопродления фильтруют по expires_at
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_customers_expires ON customers(expires_at)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_customers_expires ON customers(expires_at)")
         # Личные кабинеты и webhook часто выбирают платежи по пользователю/статусу
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_payments_telegram ON payments(telegram_id, created_at)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status, created_at)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_payments_telegram ON payments(telegram_id, created_at)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status, created_at)")
 
         # Таблицы сайта (личный кабинет): аккаунты и коды привязки Telegram
-            await db.executescript(
+        await db.executescript(
         """
         CREATE TABLE IF NOT EXISTS site_users (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -427,7 +514,7 @@ async def init_db() -> None:
         """
         )
         # Запросы на вход на сайт через Telegram (deep-link t.me/<bot>?start=web_login_<code>)
-            await db.execute(
+        await db.execute(
         """
         CREATE TABLE IF NOT EXISTS login_requests (
         code       TEXT PRIMARY KEY,
@@ -438,7 +525,7 @@ async def init_db() -> None:
         );
         """
         )
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_site_users_telegram ON site_users(telegram_id)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_site_users_telegram ON site_users(telegram_id)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_bind_codes_site ON bind_codes(site_user_id)")
 
         # Таблица рефералов сайта (отдельная от тг-рефералов в таблице referrals)
@@ -745,7 +832,7 @@ async def set_customer_email(telegram_id: int, email: str) -> bool:
             await db.execute(
                 "INSERT OR IGNORE INTO customers (telegram_id, email, expires_at, created_at, sub_token) "
                 "VALUES (?, ?, 0, ?, ?)",
-                (telegram_id, email, int(time.time()), secrets.token_urlsafe(32)),
+                (telegram_id, email, int(time.time()), secrets.token_urlsafe(24)),
             )
             return True
         cur_email = (row["email"] or "").strip().lower()
@@ -794,7 +881,7 @@ async def upsert_customer(telegram_id: int, wdtt_password: str, expires_at: int,
                 plan_id,
                 server_id,
                 sub_id,
-                secrets.token_urlsafe(32),
+                secrets.token_urlsafe(24),
                 int(time.time()),
             ),
         )
@@ -1889,3 +1976,221 @@ async def get_uninitialized_vk_customers() -> list[dict]:
         )
         rows = await cur.fetchall()
         return [dict(r) for r in rows]
+
+
+# ---------- режимы подписки и промокоды (Этап 2) ----------
+
+_CUSTOMER_UPDATABLE = {
+    "expires_at",
+    "plan_id",
+    "sub_token",
+    "email",
+    "wdtt_password",
+    "vless_profile",
+    "openflux_profile",
+    "is_vip",
+    "is_paused",
+    "paused_at",
+    "last_promise_at",
+    "custom_direct_domains",
+    "low_data_mode",
+    "utm_source",
+    "ref_percent",
+    "yookassa_payment_method_id",
+    "payment_method_id",
+}
+
+
+async def update_customer_fields(telegram_id: int, **fields) -> None:
+    """Обновить разрешённые поля customers (bool -> 0/1, list/dict -> JSON)."""
+    import json as _json
+
+    updates: list[str] = []
+    params: list = []
+    for key, value in fields.items():
+        if key not in _CUSTOMER_UPDATABLE:
+            continue
+        if isinstance(value, bool):
+            value = 1 if value else 0
+        elif isinstance(value, (list, dict)):
+            value = _json.dumps(value, ensure_ascii=False)
+        updates.append(f"{key} = ?")
+        params.append(value)
+    if not updates:
+        return
+    params.append(telegram_id)
+    async with conn() as db:
+        await db.execute(
+            f"UPDATE customers SET {', '.join(updates)} WHERE telegram_id = ?", tuple(params)
+        )
+
+
+async def count_paid_payments(telegram_id: int) -> int:
+    async with conn() as db:
+        row = await (await db.execute(
+            "SELECT COUNT(*) AS c FROM payments WHERE telegram_id = ? AND status = 'paid'",
+            (telegram_id,),
+        )).fetchone()
+        return int(row["c"] or 0)
+
+
+async def create_promocode(
+    code: str,
+    *,
+    discount_percent: int = 0,
+    bonus_days: int = 0,
+    max_uses: int = 0,
+    expires_at: int = 0,
+) -> dict:
+    import time as _time
+
+    code = (code or "").strip().upper()
+    if not code:
+        raise ValueError("promocode is empty")
+    async with conn() as db:
+        await db.execute(
+            "INSERT INTO promocodes (code, discount_percent, bonus_days, max_uses, used_count, expires_at, created_at) "
+            "VALUES (?, ?, ?, ?, 0, ?, ?) "
+            "ON CONFLICT(code) DO UPDATE SET discount_percent = excluded.discount_percent, "
+            "bonus_days = excluded.bonus_days, max_uses = excluded.max_uses, expires_at = excluded.expires_at",
+            (code, int(discount_percent), int(bonus_days), int(max_uses), int(expires_at), int(_time.time())),
+        )
+    return await get_promocode(code)
+
+
+async def get_promocode(code: str) -> dict | None:
+    code = (code or "").strip().upper()
+    if not code:
+        return None
+    async with conn() as db:
+        row = await (await db.execute(
+            "SELECT * FROM promocodes WHERE code = ?", (code,)
+        )).fetchone()
+        return dict(row) if row else None
+
+
+async def redeem_promocode(code: str, now: int | None = None) -> dict:
+    """Проверить и учесть промокод. Возвращает {code, discount_percent, bonus_days}."""
+    import time as _time
+
+    now = int(now if now is not None else _time.time())
+    promo = await get_promocode(code)
+    if not promo:
+        raise ValueError("Промокод не найден")
+    if int(promo.get("expires_at") or 0) and int(promo["expires_at"]) < now:
+        raise ValueError("Промокод истёк")
+    max_uses = int(promo.get("max_uses") or 0)
+    used = int(promo.get("used_count") or 0)
+    if max_uses and used >= max_uses:
+        raise ValueError("Промокод исчерпан")
+    async with conn() as db:
+        await db.execute(
+            "UPDATE promocodes SET used_count = used_count + 1 WHERE code = ?", (promo["code"],)
+        )
+    return {
+        "code": promo["code"],
+        "discount_percent": int(promo.get("discount_percent") or 0),
+        "bonus_days": int(promo.get("bonus_days") or 0),
+    }
+
+
+async def list_promocodes(limit: int = 100) -> list[dict]:
+    async with conn() as db:
+        rows = await (await db.execute(
+            "SELECT * FROM promocodes ORDER BY created_at DESC LIMIT ?", (int(limit),)
+        )).fetchall()
+        return [dict(row) for row in rows]
+
+
+# ---------- семейные ссылки (sub_tokens) и удаление аккаунта ----------
+
+async def list_sub_tokens(user_id: int) -> list[dict]:
+    async with conn() as db:
+        rows = await (await db.execute(
+            "SELECT id, user_id, token, label, created_at FROM sub_tokens "
+            "WHERE user_id = ? ORDER BY created_at",
+            (int(user_id),),
+        )).fetchall()
+        return [dict(row) for row in rows]
+
+
+async def create_sub_token(user_id: int, label: str = "", max_links: int = 10) -> dict:
+    existing = await list_sub_tokens(user_id)
+    if len(existing) >= int(max_links):
+        raise ValueError(f"Максимум семейных ссылок: {max_links}")
+    token = secrets.token_urlsafe(24)
+    now = int(time.time())
+    async with conn() as db:
+        await db.execute(
+            "INSERT INTO sub_tokens (user_id, token, label, created_at) VALUES (?, ?, ?, ?)",
+            (int(user_id), token, (label or "").strip()[:64], now),
+        )
+        row = await (await db.execute(
+            "SELECT id, user_id, token, label, created_at FROM sub_tokens WHERE token = ?",
+            (token,),
+        )).fetchone()
+    return dict(row)
+
+
+async def delete_sub_token(user_id: int, token_id: int) -> bool:
+    async with conn() as db:
+        cursor = await db.execute(
+            "DELETE FROM sub_tokens WHERE id = ? AND user_id = ?",
+            (int(token_id), int(user_id)),
+        )
+        return bool(getattr(cursor, "rowcount", 1))
+
+
+async def save_push_subscription(user_id: int, endpoint: str, p256dh: str, auth: str) -> dict:
+    now = int(time.time())
+    async with conn() as db:
+        await db.execute(
+            "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, "
+            "p256dh = excluded.p256dh, auth = excluded.auth",
+            (int(user_id), endpoint, p256dh, auth, now),
+        )
+        row = await (await db.execute(
+            "SELECT id, user_id, endpoint, p256dh, auth, created_at "
+            "FROM push_subscriptions WHERE endpoint = ?",
+            (endpoint,),
+        )).fetchone()
+    if row is None:
+        raise RuntimeError("push subscription not saved")
+    return dict(row)
+
+
+async def list_push_subscriptions() -> list[dict]:
+    async with conn() as db:
+        rows = await (await db.execute(
+            "SELECT p.id, p.user_id, p.endpoint, p.p256dh, p.auth, p.created_at, "
+            "c.sub_token, c.sub_id "
+            "FROM push_subscriptions p LEFT JOIN customers c ON c.telegram_id = p.user_id "
+            "ORDER BY p.created_at"
+        )).fetchall()
+        return [dict(row) for row in rows]
+
+
+async def count_push_subscriptions() -> int:
+    async with conn() as db:
+        row = await (await db.execute("SELECT COUNT(*) AS c FROM push_subscriptions")).fetchone()
+    return int(row["c"] or 0) if row is not None else 0
+
+
+async def delete_push_subscription(endpoint: str) -> None:
+    async with conn() as db:
+        await db.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+
+
+async def delete_customer(telegram_id: int) -> None:
+    """Удалить аккаунт: профиль, семейные ссылки, триал, identities.
+
+    Платежи сохраняем — они нужны для бухгалтерии и возвратов.
+    """
+    async with conn() as db:
+        await db.execute("DELETE FROM push_subscriptions WHERE user_id = ?", (int(telegram_id),))
+        await db.execute("DELETE FROM sub_tokens WHERE user_id = ?", (int(telegram_id),))
+        await db.execute("DELETE FROM trials WHERE telegram_id = ?", (int(telegram_id),))
+        await db.execute("DELETE FROM identities WHERE user_id = ?", (int(telegram_id),))
+        await db.execute("DELETE FROM customers WHERE telegram_id = ?", (int(telegram_id),))

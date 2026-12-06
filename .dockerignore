@@ -5,6 +5,17 @@ venv
 __pycache__
 *.pyc
 *.db
+*.db-*
+*.db.*
+*.sqlite*
+*.log
+*.bak
+*.apk
 .env
+.env.*
+!.env.example
 data
 legacy_archive/
+tests/
+.pytest_cache
+.coverage

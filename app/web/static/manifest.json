@@ -1,0 +1,20 @@
+{
+  "name": "K.O. Gateway",
+  "short_name": "K.O.",
+  "description": "Управление подпиской и подключение без VPN",
+  "start_url": "/miniapp/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090D16",
+  "theme_color": "#090D16",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -59,8 +59,15 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
         err ".env не найден — заполните его по .env.example и повторите."
         exit 1
     fi
+    log "Бэкап bot.db перед обновлением"
+    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T wdtt-bot \
+        sh -c 'cp /app/data/bot.db /app/data/bot.db.bak.$(date +%s)' || warn "контейнер ещё не запущен — бэкап пропущен"
+
     log "Пересобираем и перезапускаем контейнер"
     docker compose --project-directory "$PWD" --file deploy/docker-compose.yml up -d --build
+    log "Применяем миграции Alembic"
+    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T wdtt-bot \
+        python -m alembic upgrade head || warn "Alembic не применился — проверьте логи"
     docker compose --project-directory "$PWD" --file deploy/docker-compose.yml ps
     log "Логи: docker compose --project-directory \"$PWD\" --file deploy/docker-compose.yml logs -f wdtt-bot"
     log "=== Обновление завершено ==="
@@ -94,6 +101,9 @@ fi
 log "Обновляем pip и зависимости"
 "$PYTHON_BIN" -m pip install --quiet --upgrade pip
 "$PYTHON_BIN" -m pip install --quiet --upgrade -r requirements.txt
+
+log "Применяем миграции Alembic"
+"$PYTHON_BIN" -m alembic upgrade head || warn "Alembic не применился — проверьте DATABASE_URL"
 
 if command -v systemctl >/dev/null 2>&1 && \
    systemctl list-unit-files --type=service 2>/dev/null | grep -q "^${SERVICE}.service"; then

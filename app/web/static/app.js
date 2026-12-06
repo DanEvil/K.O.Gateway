@@ -31,7 +31,7 @@
       throw new Error('session expired');
     }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+    if (!r.ok) throw new Error(data.error || data.detail || ('HTTP ' + r.status));
     return data;
   }
 
@@ -186,8 +186,8 @@
 
   function navHtml() {
     const items = [
-      ['home', '🏠', 'Главная'], ['plans', '🛒', 'Тарифы'], ['ref', '👥', 'Рефералы'],
-      ['help', '📖', 'Инструкция'],
+      ['home', '🏠', 'Главная'], ['plans', '🛒', 'Тарифы'], ['ref', '🎁', 'Бонусы'],
+      ['help', '📖', 'Помощь'],
     ];
     if (me && me.is_admin) items.push(['admin', '🛠', 'Админ']);
     return items.map(([k, ico, label]) =>
@@ -243,9 +243,11 @@
         }
       }
       statusCard = `<div class="card hero-card">
-        <div class="hero-title">${esc(me.plan.name || 'Подписка')}${isTrial ? ' 🎁' : ''}</div>
+        <div class="hero-title">${esc(me.plan.name || 'Подписка')}${isTrial ? ' 🎁' : ''} ${me.is_vip ? '<span class="badge vip">VIP</span>' : ''}</div>
         <div class="hero-sub">Активна до ${fmtDate(me.expires_at)} · ${daysLeft(me.expires_at)}</div>
+        <div class="bar" style="margin:8px 0"><div style="width:${(() => { const left = Math.max(0, Math.ceil((me.expires_at - Date.now() / 1000) / 86400)); return me.plan.days ? Math.min(100, Math.round(left / me.plan.days * 100)) : 100; })()}%"></div></div>
         <span class="badge ok">● Активна</span>
+        ${me.network && me.network.overall ? `<span class="badge ${me.network.overall === 'online' ? 'ok' : me.network.overall === 'down' ? 'err' : ''}">🌐 сеть: ${esc(me.network.overall)}</span>` : ''}
         <div style="margin-top:12px">
           <div class="row"><span class="k">Тариф</span><span class="v">${esc(me.plan.name || '—')}</span></div>
           ${me.plan.max_devices ? `<div class="row"><span class="k">Устройства</span><span class="v">${me.devices_online != null ? me.devices_online + ' подключено · ' : ''}до ${me.max_devices || me.plan.max_devices}</span></div>` : ''}
@@ -378,6 +380,8 @@
         <h3>Ваша ссылка</h3>
         <div class="link-box"><span class="link-text">${esc(r.link)}</span><span class="copy" data-copy="${esc(r.link)}">копировать</span></div>
         <div class="row"><span class="k">Приглашено</span><span class="v">${r.count}</span></div>
+        <div class="row"><span class="k">Партнёрский процент</span><span class="v">${r.percent || 0}%</span></div>
+        <div class="row"><span class="k">Уровень</span><span class="v">${r.count >= 10 ? '🥇 Gold' : r.count >= 3 ? '🥈 Silver' : '🥉 Start'}</span></div>
         <button class="btn" style="margin-top:12px" onclick="shareRef()">📤 Отправить приглашение</button>
         <button class="btn secondary" onclick="copyLink(lastRefLink)">📋 Скопировать ссылку</button>
       </div>
@@ -450,7 +454,11 @@
       </button>`).join('');
     return headHtml('Инструкция', 'Выберите ваше устройство') +
       `<div class="card"><p class="note" style="margin:0">Выберите устройство — откроется отдельная вкладка с пошаговой инструкцией для него. Если выбрали не то устройство — нажмите «Назад» и выберите другое.</p></div>` +
-      cards;
+      cards +
+      `<div class="card"><h3>🛡 Ручной резерв (reserve-manual)</h3>
+        <p class="note" style="text-align:left">Если основной канал не работает, откройте приложение → группа <b>reserve-manual</b> → выберите TrustTunnel, S3 Bypass, AmneziaWG, AnyTLS, MRTT/FreeTurn или DNS-туннель (SlipStream/DNSTT). Эти каналы медленнее, но проходят при жёстких белых списках.</p></div>
+      <div class="card"><h3>🏦 Банки и маркетплейсы</h3>
+        <p class="note" style="text-align:left">Сбербанк, Т-Банк, Озон, Wildberries, Госуслуги и домены <b>.ru/.рф/.su</b> идут напрямую, минуя VPN, и резолвятся через Яндекс DNS <b>77.88.8.8</b>. Свои сайты можно добавить на главной в «Мои сайты без VPN».</p></div>`;
   }
 
   async function helpDeviceHtml(key) {
@@ -662,13 +670,14 @@
     app.classList.remove('view-enter');
     try {
       let html;
-      if (view === 'home') html = homeHtml();
-      else if (view === 'plans') html = await plansHtml();
-      else if (view === 'ref') html = await refHtml();
+      if (view === 'home') html = homeHtml() + controlsHtml();
+      else if (view === 'plans') html = await plansHtml() + plansCtorHtml();
+      else if (view === 'ref') html = await refHtml() + await familyHtml();
       else if (view === 'help') html = await helpHtml();
       else if (view.startsWith('help:')) html = await helpDeviceHtml(view.slice(5));
-      else if (view === 'admin') { html = await adminHtml(); adminPoll(); }
+      else if (view === 'admin') { html = await adminHtml() + await adminExtrasHtml(); adminPoll(); }
       app.innerHTML = `<div class="view-enter">${html}</div>`;
+      if (view === 'plans' && window.loadAutoRenew) window.loadAutoRenew();
       renderNav();
     } catch (e) {
       app.innerHTML = `<div class="view-enter"><div class="card">
@@ -749,13 +758,21 @@
         render();
         return;
       } catch (e) {
-        // Нет сессии — экран входа на сайт.
+        // Нет сессии — экран входа на сайт (Telegram / Email OTP).
         const bot = window.__botUrl || 'https://t.me/KO_Gateway_bot';
         app.innerHTML = `<div class="view-enter"><div class="card">
           <div class="hero-title">Вход</div>
           <div class="hero-sub" style="color:var(--hint)">Войдите, чтобы увидеть подписку, ссылки для подключения и настройки.</div>
           <p style="margin-top:1.2rem"><a class="btn" href="/login/telegram">🔐 Войти через Telegram</a></p>
-          <p><a class="btn secondary" href="/login">Войти по email</a></p>
+          <div class="card" style="background:transparent;border-color:var(--border);padding:12px;margin-top:12px">
+            <h3 style="margin-bottom:8px">✉️ Вход по email</h3>
+            <input id="otp_email" class="inp" type="email" placeholder="you@example.com" autocomplete="email">
+            <button class="btn secondary" style="margin-top:8px" onclick="requestOtp(this)">Получить код</button>
+            <div id="otp_step" style="display:none;margin-top:10px">
+              <input id="otp_code" class="inp" inputmode="numeric" maxlength="6" placeholder="6-значный код">
+              <button class="btn" style="margin-top:8px" onclick="verifyOtp(this)">Подтвердить и войти</button>
+            </div>
+          </div>
           <p><a class="btn secondary" href="${esc(bot)}" target="_blank" rel="noopener">Открыть бота в Telegram</a></p>
           <button class="btn secondary" onclick="location.reload()">🔄 Повторить</button></div></div>`;
         renderNav();
@@ -805,4 +822,411 @@
       renderNav();
     }
   })();
+
+  // ================= Stage 4: управление, семья, конструктор, админка =================
+  window.render = render;
+
+  window.requestOtp = async function (btn) {
+    const input = document.getElementById('otp_email');
+    const email = input ? input.value.trim() : '';
+    if (!email) { toast('Введите email'); return; }
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/v1/auth/email/otp/send', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || data.detail || ('HTTP ' + r.status));
+      const step = document.getElementById('otp_step');
+      if (step) step.style.display = 'block';
+      if (data.debug_code) {
+        const code = document.getElementById('otp_code');
+        if (code) code.value = data.debug_code;
+        toast('SMTP не настроен, код подставлен автоматически');
+      } else {
+        toast('Код отправлен на ' + email);
+      }
+    } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+  };
+
+  window.verifyOtp = async function (btn) {
+    const email = (document.getElementById('otp_email') || {}).value || '';
+    const code = (document.getElementById('otp_code') || {}).value || '';
+    if (!code.trim()) { toast('Введите код'); return; }
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/v1/auth/email/otp/verify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), code: code.trim() }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || data.detail || ('HTTP ' + r.status));
+      token = data.token || '';
+      if (token) sessionStorage.setItem('wdtt_token', token);
+      me = await api('/api/me');
+      view = 'home';
+      render();
+      toast('Вход выполнен');
+    } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+  };
+
+  function controlsHtml() {
+    if (!me) return '';
+    const paused = !!me.is_paused;
+    return `<div class="card"><h3>⚙ Управление доступом</h3>
+      <div class="ctrl-grid">
+        <button class="btn secondary" onclick="ctl('${paused ? 'resume' : 'pause'}')">${paused ? '▶️ Продолжить' : '❄️ Пауза'}</button>
+        <button class="btn secondary" onclick="ctl('promise')">⏳ Обещанный платёж</button>
+        <button class="btn secondary" onclick="ctl('repair')">🛠 Починить связь</button>
+        <button class="btn secondary" onclick="ctl('devices/reset')">🔄 Сбросить устройства</button>
+      </div>
+      <div class="toggle-row"><div>🪫 Экономный режим<br><small class="note">меньше фоновых обновлений</small></div>
+        <label class="switch"><input type="checkbox" ${me.low_data_mode ? 'checked' : ''} onchange="setLowData(this.checked)"><span></span></label></div>
+      <div class="ctrl-grid">
+        <button class="btn secondary" onclick="editDomains()">🌐 Сайты без VPN</button>
+        <button class="btn secondary" onclick="linkEmail()">✉️ Email (+2 дня)</button>
+      </div>
+      <button class="btn secondary" style="margin-top:8px" onclick="enablePush(this)">🔔 Включить экстренные уведомления<br><small class="note">доставка ключей при блокировках</small></button>
+      <button class="btn secondary" style="margin-top:8px;color:#ff6b6b" onclick="deleteAccount()">🗑 Удалить аккаунт</button>
+      <a class="btn secondary" style="margin-top:8px" href="/sos?token=${encodeURIComponent(me.sub_token || '')}">🆘 Аварийная оплата</a>
+    </div>`;
+  }
+
+  window.ctl = async function (kind) {
+    try {
+      const r = await api('/api/v1/' + kind, { method: 'POST', body: '{}' });
+      if (r && r.sub_token && me) { me.sub_token = r.sub_token; }
+      toast(r && r.message ? r.message : 'Готово');
+      if (window.haptic) window.haptic('success');
+    } catch (e) { toast(e.message); if (window.haptic) window.haptic('error'); }
+    try { me = await api('/api/me'); render(); } catch (_) { render(); }
+  };
+
+  window.setLowData = async function (enabled) {
+    try {
+      await api('/api/v1/settings/low-data', { method: 'POST', body: JSON.stringify({ enabled }) });
+      if (me) me.low_data_mode = enabled;
+      toast(enabled ? 'Экономный режим включён' : 'Экономный режим выключен');
+    } catch (e) { toast(e.message); }
+  };
+
+  function urlBase64ToUint8Array(value) {
+    const padding = '='.repeat((4 - (value.length % 4)) % 4);
+    const base64 = (value + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(base64);
+    const output = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) output[i] = raw.charCodeAt(i);
+    return output;
+  }
+
+  window.enablePush = async function (btn) {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      toast('Браузер не поддерживает Web Push');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const cfg = await api('/api/v1/push/vapid-public-key');
+      if (!cfg.enabled || !cfg.public_key) throw new Error('Экстренные уведомления не настроены на сервере');
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') throw new Error('Разрешение на уведомления не выдано');
+      let registration = await navigator.serviceWorker.register('/static/sw.js').catch(() => null);
+      if (!registration) registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(cfg.public_key),
+        });
+      }
+      const raw = subscription.toJSON();
+      await api('/api/v1/push/subscribe', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: raw.endpoint,
+          p256dh: raw.keys.p256dh,
+          auth: raw.keys.auth,
+        }),
+      });
+      btn.textContent = '🔔 Экстренные уведомления включены';
+      toast('Экстренные уведомления включены');
+    } catch (e) {
+      btn.disabled = false;
+      toast(e.message);
+    }
+  };
+
+  window.editDomains = async function () {
+    const current = (me && me.custom_direct_domains) || [];
+    const raw = prompt('Домены без VPN (через запятую, до 20):', current.join(', '));
+    if (raw === null) return;
+    const domains = raw.split(',').map((x) => x.trim()).filter(Boolean);
+    try {
+      const r = await api('/api/v1/settings/custom-direct', { method: 'POST', body: JSON.stringify({ domains }) });
+      if (me) me.custom_direct_domains = r.domains;
+      toast('Сохранено: ' + r.domains.length + ' доменов');
+    } catch (e) { toast(e.message); }
+  };
+
+  window.linkEmail = async function () {
+    const email = prompt('Введите email для входа и уведомлений:');
+    if (!email) return;
+    try {
+      const r = await api('/api/v1/email/link', { method: 'POST', body: JSON.stringify({ email }) });
+      toast(r.bonus_days ? 'Email привязан, +' + r.bonus_days + ' дня' : 'Email привязан');
+      me = await api('/api/me'); render();
+    } catch (e) { toast(e.message); }
+  };
+
+  window.deleteAccount = async function () {
+    if (!confirm('Удалить аккаунт и все семейные ссылки? Платежи останутся в бухгалтерии.')) return;
+    if (!confirm('Точно удалить? Восстановить доступ можно только новой оплатой.')) return;
+    try {
+      await api('/api/v1/account', { method: 'DELETE' });
+      sessionStorage.removeItem('wdtt_token');
+      toast('Аккаунт удалён');
+      setTimeout(() => location.reload(), 700);
+    } catch (e) { toast(e.message); }
+  };
+
+  // ---------- Бонусы и семья ----------
+  async function familyHtml() {
+    let data;
+    try { data = await api('/api/v1/family'); } catch (_) { return ''; }
+    const links = data.links || [];
+    const rows = links.map((l) => `<div class="row"><span class="k">👨‍👩‍👧 ${esc(l.label || 'Семейная ссылка')}</span>
+      <span class="v"><button class="btn secondary sm" data-copy="${esc(l.url || '')}">копировать</button>
+      <button class="btn secondary sm" onclick="familyDelete(${l.id})">удалить</button></span></div>`).join('')
+      || '<p class="note">Семейных ссылок пока нет.</p>';
+    return `<div class="card"><h3>👨‍👩‍👧 Семья — ${links.length} из ${data.limit}</h3>
+      ${rows}
+      <input id="fam_label" class="inp" placeholder="Подпись (например, «Мама iPhone»)" autocomplete="off" style="margin-top:10px">
+      <button class="btn" style="margin-top:8px" onclick="familyCreate(this)">➕ Создать семейную ссылку</button>
+      <p class="note">Каждая ссылка — отдельное устройство в рамках лимита тарифа.</p></div>`;
+  }
+
+  window.familyCreate = async function (btn) {
+    btn.disabled = true;
+    try {
+      const label = (document.getElementById('fam_label') || {}).value || '';
+      await api('/api/v1/family', { method: 'POST', body: JSON.stringify({ label }) });
+      toast('Ссылка создана');
+      render();
+    } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+  };
+
+  window.familyDelete = async function (id) {
+    if (!confirm('Удалить семейную ссылку?')) return;
+    try { await api('/api/v1/family/' + id, { method: 'DELETE' }); render(); }
+    catch (e) { toast(e.message); }
+  };
+
+  // ---------- Конструктор тарифа ----------
+  function plansCtorHtml() {
+    return `<div class="card"><h3>🧩 Свой тариф</h3>
+      <div class="row"><span class="k">Срок</span><span class="v"><b id="ctor_months">1</b> мес.</span></div>
+      <input type="range" id="ctor_m" min="1" max="12" value="1" style="width:100%" oninput="document.getElementById('ctor_months').textContent=this.value">
+      <div class="row"><span class="k">Устройства</span><span class="v"><b id="ctor_devices">1</b></span></div>
+      <input type="range" id="ctor_d" min="1" max="10" value="1" style="width:100%" oninput="document.getElementById('ctor_devices').textContent=this.value">
+      <input id="ctor_promo" class="inp" placeholder="Промокод (если есть)" autocomplete="off" style="margin-top:8px">
+      <select id="ctor_method" class="inp" style="margin-top:8px">
+        <option value="yookassa">СБП / Карта (ЮKassa)</option>
+        <option value="crypto">Крипта (CryptoBot / Heleket)</option>
+      </select>
+      <div class="toggle-row"><div>Автопродление ЮKassa<br><small class="note">За 24 ч до конца, если карта сохранена</small></div>
+        <label class="switch"><input type="checkbox" id="ctor_autorenew" onchange="setAutoRenew(this.checked)"><span></span></label></div>
+      <button class="btn" style="margin-top:10px" onclick="ctorPay(this)">Оформить</button>
+      <p class="note">Итоговая цена рассчитывается на сервере с учётом промокода.</p></div>`;
+  }
+
+  window.setAutoRenew = async function (enabled) {
+    try {
+      await api('/api/v1/settings', { method: 'POST', body: JSON.stringify({ auto_renew: enabled, notify_hours: 24 }) });
+      toast(enabled ? 'Автопродление включено' : 'Автопродление выключено');
+    } catch (e) { toast(e.message); }
+  };
+
+  window.loadAutoRenew = async function () {
+    try {
+      const s = await api('/api/v1/settings');
+      const box = document.getElementById('ctor_autorenew');
+      if (box) box.checked = !!s.auto_renew;
+    } catch (_) { /* не критично */ }
+  };
+
+  window.ctorPay = async function (btn) {
+    btn.disabled = true; btn.textContent = '⏳ Создаём платёж…';
+    try {
+      const body = {
+        months: Number(document.getElementById('ctor_m').value),
+        devices: Number(document.getElementById('ctor_d').value),
+        promo_code: (document.getElementById('ctor_promo').value || '').trim() || null,
+        method: document.getElementById('ctor_method').value,
+      };
+      const r = await api('/api/v1/pay/custom', { method: 'POST', body: JSON.stringify(body) });
+      if (r.url) {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && tg.openLink) tg.openLink(r.url); else location.href = r.url;
+      } else {
+        toast('Счёт создан: ' + (r.price || '') + ' ₽');
+      }
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; btn.textContent = 'Оформить'; }
+  };
+
+  // ---------- Админка: протоколы, события, промокоды, компенсация ----------
+  async function adminExtrasHtml() {
+    let ph = null, ev = null, pr = null, stats = null;
+    try { ph = await api('/api/v1/admin/protocols-health'); } catch (_) {}
+    try { ev = await api('/api/v1/admin/events'); } catch (_) {}
+    try { pr = await api('/api/v1/admin/promocodes'); } catch (_) {}
+    try { stats = await api('/api/v1/admin/stats'); } catch (_) {}
+    let html = '';
+
+    if (stats) {
+      const utm = (stats.utm || []).map((u) => `<div class="row"><span class="k">${esc(u.source)}</span>
+        <span class="v">${u.users} чел. · ${u.revenue} ₽ · ARPU ${u.arpu || 0} ₽${u.roi != null ? ` · ROI ${Math.round(u.roi * 100)}%` : ''}</span></div>`).join('')
+        || '<p class="note">Нет данных по источникам.</p>';
+      html += `<div class="card"><h3>📊 Аналитика</h3>
+        <div class="row"><span class="k">Выручка</span><span class="v">${stats.revenue} ₽</span></div>
+        <div class="row"><span class="k">Оплат</span><span class="v">${stats.payments.paid}/${stats.payments.total} · ${Math.round((stats.payments.conversion || 0) * 100)}%</span></div>
+        <div class="row"><span class="k">Триал → оплата</span><span class="v">${stats.trials.converted}/${stats.trials.total} · ${Math.round((stats.trials.conversion || 0) * 100)}%</span></div>
+        <div class="row"><span class="k">Android / iOS</span><span class="v">${stats.platforms.android} / ${stats.platforms.ios}</span></div>
+        <div class="row"><span class="k">Активных</span><span class="v">${stats.subscribers.active} из ${stats.subscribers.total}</span></div>
+        <h3 style="margin-top:12px">UTM: выручка / ARPU</h3>${utm}</div>`;
+    }
+
+    if (ph) {
+      const rows = (ph.protocols || []).map((p) => {
+        const color = p.status === 'online' ? 'var(--ok)' : p.status === 'degraded' ? 'var(--warn)' : 'var(--err)';
+        const disabled = (ph.disabled || []).includes(p.protocol);
+        return `<div class="row"><span class="k">${esc(p.node_id)} · ${esc(p.protocol)}<br><small class="note">${esc(p.error || '')}</small></span>
+          <span class="v" style="color:${color}">${p.status}${p.latency_ms ? ' · ' + p.latency_ms + ' ms' : ''}
+          <button class="btn secondary sm" onclick="protoToggle('${esc(p.protocol)}', ${disabled ? 'true' : 'false'})">${disabled ? 'вкл' : 'выкл'}</button></span></div>`;
+      }).join('') || '<p class="note">Нет данных health-checker.</p>';
+      const relay = ph.summary && ph.summary.relay ? ph.summary.relay : null;
+      html += `<div class="card"><h3>📡 Протоколы и релей <button class="btn secondary sm" style="float:right" onclick="protoRecheck(this)">⟳ Проверить</button></h3>
+        ${relay ? `<div class="row"><span class="k">RU-релей 168.80.1.143:8000</span><span class="v">${esc(relay.status)} · ${relay.latency || 0} ms</span></div>` : ''}
+        ${rows}</div>`;
+    }
+
+    if (ev) {
+      const rows = (ev.events || []).slice(0, 50).map((e) => {
+        const t = new Date((e.ts || 0) * 1000).toLocaleString('ru-RU', { hour12: false });
+        return `<div class="event-row"><span class="event-ts">${esc(t)}</span><span>${esc(e.text || '')}</span></div>`;
+      }).join('') || '<p class="note">Событий пока нет.</p>';
+      html += `<div class="card"><h3>🧾 Системные события (50)</h3>${rows}</div>`;
+    }
+
+    if (pr) {
+      const rows = (pr.promocodes || []).map((p) => `<div class="row"><span class="k">${esc(p.code)}</span>
+        <span class="v">-${p.discount_percent}% · +${p.bonus_days} дн. · ${p.used_count}/${p.max_uses || '∞'}</span></div>`).join('')
+        || '<p class="note">Промокодов нет.</p>';
+      html += `<div class="card"><h3>🏷 Промокоды</h3>${rows}
+        <div class="ctrl-grid" style="margin-top:10px">
+          <input id="promo_code" class="inp" placeholder="КОД" autocomplete="off">
+          <input id="promo_disc" class="inp" placeholder="Скидка %" inputmode="numeric">
+          <input id="promo_days" class="inp" placeholder="Бонус дней" inputmode="numeric">
+          <input id="promo_uses" class="inp" placeholder="Лимит (0=∞)" inputmode="numeric">
+        </div>
+        <button class="btn" style="margin-top:8px" onclick="promoCreate(this)">➕ Создать промокод</button></div>`;
+    }
+
+    html += `<div class="card"><h3>🎁 Массовая компенсация</h3>
+      <div class="ctrl-grid"><input id="comp_days" class="inp" placeholder="Дней" value="1" inputmode="numeric">
+      <button class="btn" onclick="compensate(this)">Начислить активным</button></div>
+      <p class="note">Начисляет дни всем активным подпискам (до 1000 за раз).</p></div>`;
+
+    html += `<div class="card"><h3>🛡 Экстренная push-рассылка</h3>
+      <input id="push_domain" class="inp" placeholder="Резервный домен, например https://new.example.com" autocomplete="off">
+      <textarea id="push_key" class="inp" placeholder="Или ключ/конфиг обхода (необязательно)" rows="3" style="margin-top:8px"></textarea>
+      <input id="push_message" class="inp" placeholder="Текст уведомления (необязательно)" style="margin-top:8px">
+      <button class="btn" style="margin-top:8px" onclick="pushEmergency(this)">📨 Отправить всем устройствам</button>
+      <p class="note">Доставка через FCM/APNs. Клиент сохранит конфиг в Cache Storage и покажет уведомление.</p></div>`;
+
+    html += `<div class="card"><h3>📦 Загрузить Rawline.apk</h3>
+      <input id="apk_file" type="file" accept=".apk,application/vnd.android.package-archive" class="inp">
+      <button class="btn" style="margin-top:8px" onclick="uploadApk(this)">⬆️ Загрузить</button></div>`;
+    return html;
+  }
+
+  window.protoRecheck = async function (btn) {
+    btn.disabled = true; btn.textContent = '⏳';
+    try {
+      const summary = await api('/api/v1/admin/protocols/recheck', { method: 'POST', body: '{}' });
+      toast('Проверка: ' + (summary.overall || 'готово'));
+      render();
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; btn.textContent = '⟳ Проверить'; }
+  };
+
+  window.protoToggle = async function (name, disabled) {
+    try {
+      await api('/api/v1/admin/protocols/toggle', { method: 'POST', body: JSON.stringify({ name, enabled: disabled }) });
+      toast('Протокол ' + name + (disabled ? ' включён' : ' выключен'));
+      render();
+    } catch (e) { toast(e.message); }
+  };
+
+  window.promoCreate = async function (btn) {
+    btn.disabled = true;
+    try {
+      const body = {
+        code: (document.getElementById('promo_code').value || '').trim(),
+        discount_percent: Number(document.getElementById('promo_disc').value || 0),
+        bonus_days: Number(document.getElementById('promo_days').value || 0),
+        max_uses: Number(document.getElementById('promo_uses').value || 0),
+      };
+      await api('/api/v1/admin/promocodes', { method: 'POST', body: JSON.stringify(body) });
+      toast('Промокод создан');
+      render();
+    } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+  };
+
+  window.compensate = async function (btn) {
+    if (!confirm('Начислить дни всем активным подпискам?')) return;
+    btn.disabled = true;
+    try {
+      const days = Number(document.getElementById('comp_days').value || 1);
+      const r = await api('/api/v1/admin/users/compensate', { method: 'POST', body: JSON.stringify({ days }) });
+      toast('Начислено: ' + r.affected + ' аккаунтов');
+    } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+  };
+
+  window.pushEmergency = async function (btn) {
+    const domain = (document.getElementById('push_domain').value || '').trim();
+    const key = (document.getElementById('push_key').value || '').trim();
+    const message = (document.getElementById('push_message').value || '').trim();
+    if (!domain && !key) { toast('Укажите домен или ключ'); return; }
+    if (!confirm('Отправить экстренный конфиг всем подписанным устройствам?')) return;
+    btn.disabled = true;
+    btn.textContent = '⏳ Отправляем…';
+    try {
+      const r = await api('/api/v1/admin/push-emergency-config', {
+        method: 'POST',
+        body: JSON.stringify({ domain: domain || null, key: key || null, message: message || null }),
+      });
+      toast('Отправлено ' + r.sent + '/' + r.total + ', ошибок ' + r.failed);
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; btn.textContent = '📨 Отправить всем устройствам'; }
+  };
+
+  window.uploadApk = async function (btn) {
+    const input = document.getElementById('apk_file');
+    if (!input || !input.files || !input.files[0]) { toast('Выберите .apk файл'); return; }
+    btn.disabled = true; btn.textContent = '⏳ Загружаем…';
+    try {
+      const form = new FormData();
+      form.append('file', input.files[0]);
+      const headers = {};
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+      const r = await fetch('/api/v1/admin/upload-apk', { method: 'POST', body: form, headers });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || data.detail || ('HTTP ' + r.status));
+      toast('APK загружен: ' + (data.size || 0) + ' байт');
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; btn.textContent = '⬆️ Загрузить'; }
+  };
+
 })();

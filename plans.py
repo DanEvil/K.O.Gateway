@@ -88,7 +88,7 @@ DEVICE_ADDONS_BY_ID: dict[str, dict] = {p["id"]: p for p in DEVICE_ADDONS}
 # Единственный лимитированный по трафику тариф (по умолчанию 5 ГБ).
 _trial_days = int(os.getenv("TRIAL_DAYS", "3"))
 _trial_gb = int(os.getenv("TRIAL_TRAFFIC_GB", "5"))
-_trial_devices = int(os.getenv("TRIAL_MAX_DEVICES", "1"))
+_trial_devices = 1  # Anti-trial farming: триал всегда на 1 устройство
 
 TRIAL: dict = {
     "id": "trial",

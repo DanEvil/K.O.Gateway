@@ -15,14 +15,18 @@ services:
       APP_HOST: 0.0.0.0
       APP_PORT: "8080"
       REDIS_URL: redis://redis:6379/0
+      # По умолчанию пусто -> SQLite (bot.db), данные 50 клиентов не трогаем.
+      # Для перехода на PostgreSQL: DATABASE_URL=postgresql+asyncpg://wdtt:wdtt@postgres:5432/wdtt
+      DATABASE_URL: ${DATABASE_URL:-}
     ports:
       # 0.0.0.0, а не 127.0.0.1: nginx на VPN-ноде (sub.ko-gateway.ru) проксирует
       # /vless-sub, /api/ и сайт на 2.56.120.156:8080 извне.
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     networks:
       - backend
     volumes:
       - bot-data:/app/data
+      - rulesets-data:/app/app/web/static/rulesets
     logging:
       driver: json-file
       options:
@@ -30,6 +34,8 @@ services:
         max-file: "5"
     depends_on:
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
       vk-hash-service:
         condition: service_started
@@ -81,9 +87,32 @@ services:
     networks:
       - backend
 
+  # ============================================================
+  # POSTGRESQL (опционально; включается через DATABASE_URL)
+  # ============================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: wdtt-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wdtt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wdtt}
+      POSTGRES_DB: ${POSTGRES_DB:-wdtt}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wdtt} -d ${POSTGRES_DB:-wdtt}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend
+
 volumes:
   bot-data:
+  rulesets-data:
   redis-data:
+  postgres-data:
 
 networks:
   backend:

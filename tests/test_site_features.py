@@ -222,7 +222,7 @@ async def test_site_instruction_device_has_screenshots():
 
     resp = await web_app.handle_instruction_device(_ReqDevice("android"))
     assert resp.status == 200
-    assert "WDTT" in resp.text
+    assert "K.O." in resp.text
     assert "/instruction" in resp.text  # кнопка «Назад к выбору устройства»
     assert "Открыть бота" not in resp.text
 

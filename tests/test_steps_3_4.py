@@ -23,8 +23,8 @@ CFG = {
     "VLESS_TLS": True,
     "VLESS_SNI": "ya.ru",
     "VLESS_FINGERPRINT": "chrome",
-    "VLESS_PUBLIC_KEY": "pbk",
-    "VLESS_SHORT_ID": "sid",
+    "VLESS_PUBLIC_KEY": "548I0GTHLzkd0NomvWWUKwIHTJPm3BIOi2gPjJRbS2A",
+    "VLESS_SHORT_ID": "deadbeef",
     "VLESS_FLOW": "xtls-rprx-vision",
     "VLESS_PER_USER": False,
     "VLESS_XHTTP_ENABLED": True,
@@ -47,13 +47,13 @@ class _Cfg:
 def test_urltest_profile_android_has_echelons_and_ru_direct():
     prof = json.loads(sg.build_smart_subscription("android", "K.O. Gateway", cfg=_Cfg()))
     urltest = next(o for o in prof["outbounds"] if o["type"] == "urltest")
-    assert urltest["url"] == "https://app.ko-gateway.ru/generate_204"  # whitelisted-домен фронта
-    assert urltest["interval"] == "3m" and urltest["tolerance"] == 150
+    assert urltest["url"] == "https://gstatic.com"
+    assert urltest["interval"] == "45s" and urltest["tolerance"] == 50
     tags = [o["tag"] for o in prof["outbounds"] if o["type"] == "vless"]
     assert "1-vless-reality" in tags and "3-vless-xhttp-front" in tags
     assert urltest["outbounds"] == tags
     rules = prof["route"]["rules"]
-    assert any(r.get("geoip") == ["ru"] and r["outbound"] == "direct" for r in rules)
+    assert any(r.get("rule_set") == "geoip-ru" and r["outbound"] == "direct" for r in rules)
     assert any(".ru" in r.get("domain_suffix", []) and ".xn--p1ai" in r.get("domain_suffix", []) for r in rules)
     assert prof["route"]["final"] == "auto-select"
 
@@ -113,7 +113,7 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     assert android.status_code == ios.status_code == platform_ios.status_code == 200
     a = json.loads(android.text)
     i = json.loads(ios.text)
-    assert next(o for o in a["outbounds"] if o["type"] == "urltest")["url"] == "https://app.ko-gateway.ru/generate_204"
+    assert next(o for o in a["outbounds"] if o["type"] == "urltest")["url"] == "https://gstatic.com"
     assert "2-openflux" not in [o["tag"] for o in a["outbounds"]] or True  # openflux выкл (нет base link)
     a_tags = [o["tag"] for o in a["outbounds"] if o["type"] == "vless"]
     i_tags = [o["tag"] for o in i["outbounds"] if o["type"] == "vless"]

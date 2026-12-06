@@ -37,10 +37,12 @@ class WdttError(RuntimeError):
 
 
 class WdttClient:
-    def __init__(self, base_url: str, username: str, password: str, verify_ssl: bool = True):
+    def __init__(self, base_url: str, username: str, password: str, verify_ssl: bool = True,
+                 breaker=None):
         self.base_url = base_url.rstrip("/")
         self.username = username
         self.password = password
+        self._breaker = breaker
         self._client = httpx.AsyncClient(
             verify=verify_ssl,
             timeout=httpx.Timeout(40.0),
@@ -87,7 +89,13 @@ class WdttClient:
             if csrf:
                 headers["X-CSRF-Token"] = csrf
 
-        r = await self._client.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
+        url = f"{self.base_url}{path}"
+        if self._breaker is not None:
+            r = await self._breaker.call(
+                self._client.request, method, url, headers=headers, **kwargs
+            )
+        else:
+            r = await self._client.request(method, url, headers=headers, **kwargs)
 
         # Сессия истекла: без XHR-заголовка панель отвечала бы 302 на /login.
         if (r.status_code == 401 or r.status_code in (301, 302, 303, 307, 308)) and retry:
@@ -111,19 +119,21 @@ class WdttClient:
     # ---------- пользователи VPN ----------
 
     async def add_user(self, *, comment: str, expires_at: int = 0, total_gb: int = 0,
-                       max_devices: int = 1, vk_hash: str = "") -> str:
+                       max_devices: int = 1, vk_hash: str = "", limit_ip: int = None) -> str:
         """Создаёт пользователя и возвращает его пароль (он же — логин-ключ).
 
         Панель пересобирает запись, vk_hash передаём явно (пустая строка
         совпадает с дефолтом панели — плейсхолдер VK_HASH в ссылках).
         """
         payload = {
+            "limit_ip": max_devices + 1 if limit_ip is None else limit_ip,
             "comment": comment,
             "expires_at": int(expires_at),
             "total_gb": int(total_gb),
             "max_devices": int(max_devices),
             "active": True,
             "vk_hash": vk_hash,
+            "limitIp": limit_ip,
         }
         obj = await self._call("POST", "/panel/api/users/add", json=payload)
         password = (obj or {}).get("password") if isinstance(obj, dict) else None
@@ -133,7 +143,7 @@ class WdttClient:
 
     async def update_user(self, *, old_password: str, password: str | None = None,
                           expires_at: int = 0, total_gb: int = 0,
-                          max_devices: int = 1, vk_hash: str = "") -> None:
+                          max_devices: int = 1, vk_hash: str = "", limit_ip: int = None) -> None:
         """Обновляет пользователя. password=None -> пароль не меняется.
 
         Панель пересобирает запись из запроса, поэтому все поля передаём явно
@@ -142,11 +152,11 @@ class WdttClient:
         payload = {
             "old_password": old_password,
             "password": password or "",
+            "limit_ip": max_devices + 1 if limit_ip is None else limit_ip,
             "expires_at": int(expires_at),
             "total_gb": int(total_gb),
-            "max_devices": int(max_devices),
-            "active": True,
             "vk_hash": vk_hash,
+            "limitIp": limit_ip,
         }
         await self._call("POST", "/panel/api/users/update", json=payload)
 
@@ -162,7 +172,22 @@ class WdttClient:
         hash_value = (obj or {}).get("vk_hash") if isinstance(obj, dict) else None
         if not hash_value:
             raise WdttError("WDTT vk/call/create не вернул hash")
+    async def create_vk_call_with_limit(self, password: str, limit_ip: int = None) -> str:
+        """Создает VK-вызов для пользователя и применяет его hash (поля Applied) с ограничением количества IP.
+
+        POST /panel/api/vk/call/create {"password": ..., "apply": true, "limitIp": ...}.
+        Возвращает применённый vk_hash; требует, чтобы в панели были настроены
+        VK-куки. Ошибка пробрасывается наружу (WdttError).
+        """
+        payload = {"password": password, "apply": True}
+        if limit_ip is not None:
+            payload["limitIp"] = limit_ip
+        obj = await self._call("/panel/api/vk/call/create", json=payload)
+        hash_value = (obj or {}).get("vk_hash") if isinstance(obj, dict) else None
+        if not hash_value:
+            raise WdttError("WDTT vk/call/create не вернул hash")
         return str(hash_value)
+
 
     async def reset_traffic(self, password: str) -> None:
         await self._call("POST", "/panel/api/users/reset-traffic", json={"password": password})

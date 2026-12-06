@@ -1,0 +1,677 @@
+"""Клиентское API Mini App/PWA: статус, режимы, семейные ссылки, OTP."""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from app.core import config
+from app.core.events import push_event
+from app.db import database as db
+from app.services import subscription as sub
+from app.services.sub_generator import SUB_CACHE_TTL, detect_platform
+from app.web.routes.api_v1 import make_session, verify_session
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1", tags=["client"])
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
+DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,}$")
+
+
+async def current_user(authorization: str | None = Header(default=None)) -> int:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Authorization required")
+    uid = verify_session(authorization[7:].strip(), config.TELEGRAM_TOKEN)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Invalid session")
+    return uid
+
+
+def _redis(request: Request):
+    return getattr(request.app.state, "redis", None)
+
+
+async def _invalidate_sub(redis_client, token: str) -> None:
+    if redis_client is None or not token:
+        return
+    pattern = f"sub:{token}:*"
+    keys: list = []
+    try:
+        scan = getattr(redis_client, "scan_iter", None)
+        if scan is not None:
+            async for key in scan(match=pattern):
+                keys.append(key)
+        if not keys:
+            keys = list(await redis_client.keys(pattern))
+    except Exception:
+        keys = []
+    if keys:
+        try:
+            await redis_client.delete(*keys)
+        except Exception:
+            pass
+
+
+def _base_url(request: Request) -> str:
+    base = config.get_active_sub_domain() or config.SUB_DOMAIN or ""
+    if not base:
+        return str(request.base_url).rstrip("/")
+    return base if base.startswith("http") else f"https://{base}"
+
+
+async def _customer_or_404(uid: int) -> dict:
+    customer = await db.get_customer(uid)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    return customer
+
+
+async def _plan_for(customer: dict) -> dict:
+    from plans import ALL_PLANS_BY_ID
+
+    plan_id = str(customer.get("plan_id") or "")
+    return await db.get_plan(plan_id) or ALL_PLANS_BY_ID.get(plan_id) or {}
+
+
+class LowDataRequest(BaseModel):
+    enabled: bool = True
+
+
+class CustomDirectRequest(BaseModel):
+    domains: list[str] = Field(default_factory=list)
+
+
+class EmailLinkRequest(BaseModel):
+    email: str
+
+
+class FamilyCreateRequest(BaseModel):
+    label: str = ""
+
+
+class PromoRequest(BaseModel):
+    code: str
+
+
+class PublicExtendRequest(BaseModel):
+    token: str
+    days: int = Field(default=30, ge=1, le=365)
+    payment_id: str | None = None
+
+
+class OtpSendRequest(BaseModel):
+    email: str
+
+
+class OtpVerifyRequest(BaseModel):
+    email: str
+    code: str
+
+
+# ---------------------------------------------------------------------------
+# Статус
+# ---------------------------------------------------------------------------
+
+@router.get("/status")
+async def status(request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    now = int(time.time())
+    expires_at = int(customer.get("expires_at") or 0)
+    paused = bool(customer.get("is_paused"))
+    active = expires_at > now and not paused
+    plan = await _plan_for(customer)
+    max_devices = int(plan.get("max_devices") or 1)
+    devices = 0
+    limiter = getattr(request.app.state, "device_limiter", None)
+    if limiter is not None:
+        try:
+            devices = await limiter.get_device_count(uid)
+        except Exception:
+            devices = 0
+    base = _base_url(request)
+    token = customer.get("sub_token") or customer.get("sub_id") or ""
+    system_status: dict[str, Any] = {}
+    redis_client = _redis(request)
+    if redis_client is not None:
+        try:
+            import json
+
+            raw = await redis_client.get("system:status")
+            system_status = json.loads(raw) if raw else {}
+        except Exception:
+            system_status = {}
+    traffic_gb = int(plan.get("traffic_gb") or 0)
+    return {
+        "id": uid,
+        "active": active,
+        "has_subscription": bool(expires_at),
+        "expires_at": expires_at,
+        "days_left": max(0, (expires_at - now + 86399) // 86400) if active else 0,
+        "is_vip": bool(customer.get("is_vip")),
+        "is_paused": paused,
+        "paused_at": int(customer.get("paused_at") or 0),
+        "low_data_mode": bool(customer.get("low_data_mode")),
+        "custom_direct_domains": customer.get("custom_direct_domains") or [],
+        "plan": {"id": plan.get("id"), "name": plan.get("name"), "days": plan.get("days", 0),
+                 "max_devices": max_devices, "price": plan.get("price", 0)},
+        "devices_online": devices,
+        "max_devices": max_devices,
+        "traffic": {
+            "unlimited": traffic_gb == 0,
+            "used_bytes": 0,
+            "limit_bytes": traffic_gb * 1024 ** 3,
+        },
+        "sub_url": f"{base}/s/{token}" if token else "",
+        "connect_url": f"{base}/connect/{token}" if token else "",
+        "openflux_uri": customer.get("openflux_profile") or "",
+        "bot_username": config.TELEGRAM_BOT_USERNAME,
+        "site_url": config.SITE_URL or base,
+        "platform": detect_platform(request.headers.get("user-agent")),
+        "network": system_status,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Режимы подписки
+# ---------------------------------------------------------------------------
+
+@router.post("/pause")
+async def pause(request: Request, uid: int = Depends(current_user)) -> dict:
+    try:
+        result = await sub.pause_subscription(_redis(request), uid)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await push_event(_redis(request), "info", f"Пауза подписки tg {uid}")
+    return result
+
+
+@router.post("/resume")
+async def resume(request: Request, uid: int = Depends(current_user)) -> dict:
+    try:
+        result = await sub.resume_subscription(_redis(request), uid)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await push_event(_redis(request), "info", f"Снятие паузы tg {uid}")
+    return result
+
+
+@router.post("/promise")
+async def promise(request: Request, uid: int = Depends(current_user)) -> dict:
+    try:
+        result = await sub.grant_promise_payment(_redis(request), uid)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await push_event(_redis(request), "info", f"Обещанный платёж tg {uid}")
+    return result
+
+
+async def _rotate_devices(request: Request, uid: int) -> str:
+    customer = await _customer_or_404(uid)
+    old_token = customer.get("sub_token") or ""
+    token = secrets.token_urlsafe(24)
+    await db.update_customer_fields(uid, sub_token=token)
+    limiter = getattr(request.app.state, "device_limiter", None)
+    if limiter is not None:
+        try:
+            await limiter.reset_devices(uid)
+        except Exception:
+            pass
+    redis_client = _redis(request)
+    await _invalidate_sub(redis_client, old_token)
+    await _invalidate_sub(redis_client, token)
+    return token
+
+
+@router.post("/devices/reset")
+async def reset_devices(request: Request, uid: int = Depends(current_user)) -> dict:
+    token = await _rotate_devices(request, uid)
+    return {"ok": True, "sub_token": token}
+
+
+@router.post("/repair")
+async def repair(request: Request, uid: int = Depends(current_user)) -> dict:
+    token = await _rotate_devices(request, uid)
+    await push_event(_redis(request), "warning", f"Ремонт связи tg {uid}: выпущен новый sub_token")
+    return {"ok": True, "sub_token": token, "message": "Ссылка перевыпущена, устройства сброшены"}
+
+
+# ---------------------------------------------------------------------------
+# Настройки
+# ---------------------------------------------------------------------------
+
+@router.post("/settings/low-data")
+async def low_data(payload: LowDataRequest, request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    await db.update_customer_fields(uid, low_data_mode=payload.enabled)
+    await _invalidate_sub(_redis(request), customer.get("sub_token") or customer.get("sub_id") or "")
+    return {"ok": True, "low_data_mode": payload.enabled}
+
+
+@router.post("/settings/custom-direct")
+async def custom_direct(payload: CustomDirectRequest, request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    domains: list[str] = []
+    for item in payload.domains:
+        item = (item or "").strip().lower().lstrip(".")
+        if not item:
+            continue
+        if not DOMAIN_RE.match(item):
+            raise HTTPException(status_code=422, detail=f"Некорректный домен: {item}")
+        if item not in domains:
+            domains.append(item)
+    if len(domains) > 20:
+        raise HTTPException(status_code=422, detail="Максимум 20 доменов")
+    await db.update_customer_fields(uid, custom_direct_domains=domains)
+    await _invalidate_sub(_redis(request), customer.get("sub_token") or customer.get("sub_id") or "")
+    return {"ok": True, "domains": domains}
+
+# ---------------------------------------------------------------------------
+# Email, аккаунт, рефералы, семья
+# ---------------------------------------------------------------------------
+
+@router.post("/email/link")
+async def link_email(payload: EmailLinkRequest, request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    email = payload.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=422, detail="Некорректный email")
+    had_email = bool((customer.get("email") or "").strip())
+    ok = await db.set_customer_email(uid, email)
+    if not ok:
+        raise HTTPException(status_code=409, detail="К аккаунту уже привязан другой email")
+    bonus_applied = False
+    expires_at = int(customer.get("expires_at") or 0)
+    redis_client = _redis(request)
+    if not had_email:
+        bonus_key = f"email_bonus:{uid}"
+        already = False
+        if redis_client is not None:
+            try:
+                already = bool(await redis_client.get(bonus_key))
+            except Exception:
+                already = False
+        if not already:
+            expires_at = max(expires_at, int(time.time())) + 2 * 24 * 60 * 60
+            await db.update_customer_fields(uid, expires_at=expires_at)
+            if redis_client is not None:
+                try:
+                    await redis_client.setex(bonus_key, 365 * 24 * 60 * 60, "1")
+                except Exception:
+                    pass
+            bonus_applied = True
+    await push_event(redis_client, "info", f"Email привязан tg {uid}")
+    return {"ok": True, "email": email, "expires_at": expires_at, "bonus_days": 2 if bonus_applied else 0}
+
+
+@router.delete("/account")
+async def delete_account(request: Request, uid: int = Depends(current_user)) -> dict:
+    await _customer_or_404(uid)
+    await db.delete_customer(uid)
+    redis_client = _redis(request)
+    if redis_client is not None:
+        try:
+            await redis_client.delete(f"devices:{uid}", f"device_warn:{uid}", f"pause_remaining:{uid}")
+        except Exception:
+            pass
+    await push_event(redis_client, "warning", f"Аккаунт удалён tg {uid}")
+    return {"ok": True, "deleted": True}
+
+
+@router.get("/referrals")
+async def referrals(request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    async with db.conn() as conn:
+        row = await (await conn.execute(
+            "SELECT COUNT(*) AS c FROM referrals WHERE referrer_id = ?", (uid,)
+        )).fetchone()
+    count = int(row["c"] or 0)
+    base = _base_url(request)
+    code = customer.get("sub_token") or ""
+    return {
+        "link": f"{base}/r/{code}" if code else "",
+        "count": count,
+        "reward_days": config.REFERRAL_REWARD_DAYS,
+        "percent": int(customer.get("ref_percent") or 0),
+    }
+
+
+@router.get("/family")
+async def family_list(request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    plan = await _plan_for(customer)
+    links = await db.list_sub_tokens(uid)
+    base = _base_url(request)
+    for item in links:
+        item["url"] = f"{base}/s/{item['token']}"
+    return {
+        "links": links,
+        "limit": min(int(plan.get("max_devices") or 1), config.FAMILY_MAX_LINKS),
+    }
+
+
+@router.post("/family")
+async def family_create(payload: FamilyCreateRequest, request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    plan = await _plan_for(customer)
+    limit = min(int(plan.get("max_devices") or 1), config.FAMILY_MAX_LINKS)
+    try:
+        item = await db.create_sub_token(uid, payload.label, max_links=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    item["url"] = f"{_base_url(request)}/s/{item['token']}"
+    await push_event(_redis(request), "info", f"Семейная ссылка создана tg {uid}")
+    return item
+
+
+@router.delete("/family/{token_id}")
+async def family_delete(token_id: int, request: Request, uid: int = Depends(current_user)) -> dict:
+    removed = await db.delete_sub_token(uid, token_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Link not found")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Промокоды и публичное продление
+# ---------------------------------------------------------------------------
+
+@router.post("/promo/validate")
+async def promo_validate(payload: PromoRequest) -> dict:
+    promo = await db.get_promocode(payload.code)
+    if not promo:
+        raise HTTPException(status_code=404, detail="Промокод не найден")
+    now = int(time.time())
+    if int(promo.get("expires_at") or 0) and int(promo["expires_at"]) < now:
+        raise HTTPException(status_code=410, detail="Промокод истёк")
+    max_uses = int(promo.get("max_uses") or 0)
+    if max_uses and int(promo.get("used_count") or 0) >= max_uses:
+        raise HTTPException(status_code=410, detail="Промокод исчерпан")
+    return {
+        "code": promo["code"],
+        "discount_percent": int(promo.get("discount_percent") or 0),
+        "bonus_days": int(promo.get("bonus_days") or 0),
+    }
+
+
+@router.post("/public/extend-by-token")
+async def extend_by_token(payload: PublicExtendRequest, request: Request) -> dict:
+    """Продлить по токену после реально оплаченного платежа ЮKassa."""
+    if not payload.payment_id:
+        raise HTTPException(status_code=400, detail="payment_id required")
+    customer = await db.get_customer_by_subscription_token(payload.token)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+    uid = int(customer["telegram_id"])
+
+    from app.services import yookassa_service
+
+    remote = await yookassa_service.fetch_payment(payload.payment_id)
+    if not remote or remote.get("status") != "succeeded":
+        raise HTTPException(status_code=402, detail="Payment not confirmed")
+    metadata = remote.get("metadata") or {}
+    if metadata.get("telegram_id") and int(metadata["telegram_id"]) != uid:
+        raise HTTPException(status_code=403, detail="Payment belongs to another account")
+
+    redis_client = _redis(request)
+    key = f"extend:{payload.payment_id}"
+    if redis_client is not None:
+        try:
+            if await redis_client.get(key):
+                raise HTTPException(status_code=409, detail="Payment already applied")
+            await redis_client.setex(key, 30 * 24 * 60 * 60, "1")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    plan_id = str(metadata.get("plan_id") or customer.get("plan_id") or "month")
+    plan = await db.get_plan(plan_id) or {}
+    days = int(plan.get("days") or payload.days)
+    now = int(time.time())
+    new_expires = max(int(customer.get("expires_at") or 0), now) + days * 24 * 60 * 60
+    await db.update_customer_fields(uid, expires_at=new_expires, is_paused=False, paused_at=0)
+    await push_event(redis_client, "info", f"Продление по токену tg {uid} на {days} дн.")
+    return {"ok": True, "expires_at": new_expires, "days": days}
+
+
+class PublicPayRequest(BaseModel):
+    token: str
+    months: int = Field(default=1, ge=1, le=12)
+
+
+@router.post("/public/pay-by-token")
+async def pay_by_token(payload: PublicPayRequest, request: Request) -> dict:
+    """Создать платёж ЮKassa по токену подписки (для страницы /sos)."""
+    customer = await db.get_customer_by_subscription_token(payload.token)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+    uid = int(customer["telegram_id"])
+
+    redis_client = _redis(request)
+    if redis_client is not None:
+        ip = request.client.host if request.client else "?"
+        rate_key = f"sos_pay:{ip}"
+        try:
+            count = int(await redis_client.incr(rate_key))
+            if count == 1:
+                await redis_client.expire(rate_key, 60)
+            if count > 5:
+                raise HTTPException(status_code=429, detail="Слишком много попыток, подождите минуту")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    from plans import PLANS_BY_ID
+
+    base_plan = PLANS_BY_ID.get("month") or next(iter(PLANS_BY_ID.values()))
+    monthly = float(base_plan.get("price") or 100)
+    price = round(monthly * payload.months, 2)
+    plan = {
+        "id": f"sos{payload.months}m",
+        "name": f"{payload.months} мес. (SOS)",
+        "days": payload.months * 30,
+        "price": price,
+        "max_devices": int(base_plan.get("max_devices") or 1),
+    }
+    from app.services import yookassa_service
+
+    base = (config.SITE_URL or _base_url(request)).rstrip("/")
+    try:
+        payment = await yookassa_service.create_payment(
+            plan,
+            uid,
+            return_url=f"{base}/sos?token={payload.token}",
+            receipt_email=(customer.get("email") or None),
+        )
+    except Exception as exc:
+        log.warning("sos: payment create failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Платёжный шлюз недоступен") from exc
+    try:
+        await db.add_payment(uid, customer.get("username"), payment["id"], plan["id"], f"{price:.2f}")
+    except Exception:
+        pass
+    return {"ok": True, "url": payment.get("url"), "price": price, "days": plan["days"]}
+
+
+# ---------------------------------------------------------------------------
+# Email OTP
+# ---------------------------------------------------------------------------
+
+async def _send_otp_email(email: str, code: str) -> bool:
+    if not config.SMTP_HOST:
+        log.warning("SMTP не настроен — OTP для %s не отправлен", email)
+        return False
+    try:
+        import aiosmtplib
+        from email.message import EmailMessage
+    except ImportError:
+        log.warning("aiosmtplib не установлен — OTP не отправлен")
+        return False
+    message = EmailMessage()
+    message["From"] = config.SMTP_FROM
+    message["To"] = email
+    message["Subject"] = "Код входа"
+    message.set_content(f"Ваш код входа: {code}\nКод действует 10 минут.")
+    try:
+        await aiosmtplib.send(
+            message,
+            hostname=config.SMTP_HOST,
+            port=config.SMTP_PORT,
+            username=config.SMTP_USER or None,
+            password=config.SMTP_PASSWORD or None,
+            start_tls=config.SMTP_STARTTLS,
+            timeout=20,
+        )
+        return True
+    except Exception as exc:
+        log.warning("OTP email send failed: %s", exc)
+        return False
+
+
+@router.post("/auth/email/otp/send")
+async def otp_send(payload: OtpSendRequest, request: Request) -> dict:
+    email = payload.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=422, detail="Некорректный email")
+    redis_client = _redis(request)
+    if redis_client is None:
+        raise HTTPException(status_code=503, detail="Redis is not available")
+    rate_key = f"otp_rl:{email}"
+    try:
+        if await redis_client.get(rate_key):
+            raise HTTPException(status_code=429, detail="Код уже отправлен, подождите минуту")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    try:
+        await redis_client.setex(f"otp:{email}", 600, code)
+        await redis_client.setex(rate_key, 60, "1")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Redis error: {exc}") from exc
+    sent = await _send_otp_email(email, code)
+    result = {"ok": True, "sent": sent}
+    if config.OTP_DEBUG and not sent:
+        result["debug_code"] = code
+    return result
+
+
+@router.post("/auth/email/otp/verify")
+async def otp_verify(payload: OtpVerifyRequest, request: Request) -> dict:
+    email = payload.email.strip().lower()
+    redis_client = _redis(request)
+    if redis_client is None:
+        raise HTTPException(status_code=503, detail="Redis is not available")
+    try:
+        expected = await redis_client.get(f"otp:{email}")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Redis error: {exc}") from exc
+    expected_code = expected.decode() if isinstance(expected, bytes) else expected
+    if not expected_code or not secrets.compare_digest(str(expected_code), payload.code.strip()):
+        raise HTTPException(status_code=401, detail="Неверный код")
+    try:
+        await redis_client.delete(f"otp:{email}")
+    except Exception:
+        pass
+    site_user = await db.get_site_user_by_email(email)
+    telegram_id = int((site_user or {}).get("telegram_id") or 0)
+    if not telegram_id:
+        raise HTTPException(status_code=409, detail="Привяжите Telegram в профиле, чтобы входить по email")
+    return {"ok": True, "token": make_session(telegram_id, config.TELEGRAM_TOKEN), "user_id": telegram_id}
+
+
+# ---------------------------------------------------------------------------
+# Конструктор тарифа: срок 1–12 мес, устройства 1–10
+# ---------------------------------------------------------------------------
+
+class CustomPayRequest(BaseModel):
+    months: int = Field(default=1, ge=1, le=12)
+    devices: int = Field(default=1, ge=1, le=10)
+    promo_code: str | None = None
+    method: str = "yookassa"
+
+
+@router.post("/pay/custom")
+async def pay_custom(payload: CustomPayRequest, request: Request, uid: int = Depends(current_user)) -> dict:
+    customer = await _customer_or_404(uid)
+    from plans import DEVICE_ADDONS_BY_ID, PLANS_BY_ID
+
+    base = PLANS_BY_ID.get("month") or next(iter(PLANS_BY_ID.values()))
+    monthly = float(base.get("price") or 100)
+    addon_price = 0.0
+    if payload.devices > 1:
+        candidates = [item for item in DEVICE_ADDONS_BY_ID.values() if int(item.get("max_devices") or 0) >= payload.devices]
+        if candidates:
+            addon = min(candidates, key=lambda item: int(item.get("max_devices") or 0))
+            addon_price = float(addon.get("price") or 0)
+    price = round(monthly * payload.months + addon_price, 2)
+    plan = {
+        "id": f"custom{payload.months}m{payload.devices}d",
+        "name": f"{payload.months} мес · {payload.devices} устр.",
+        "days": payload.months * 30,
+        "price": price,
+        "max_devices": payload.devices,
+    }
+    method = (payload.method or "yookassa").lower()
+    if method == "crypto":
+        from app.services import yookassa_service
+
+        invoice = await yookassa_service.create_crypto_invoice(
+            price, f"Подписка {plan['name']}", telegram_id=uid, plan_id=plan["id"]
+        )
+        if not invoice:
+            raise HTTPException(status_code=503, detail="Крипто-шлюз не настроен")
+        return {"ok": True, "method": "crypto", "price": price, **invoice}
+
+    from app.services import yookassa_service
+
+    payment = await yookassa_service.create_payment(
+        plan,
+        uid,
+        promo_code=payload.promo_code,
+        receipt_email=(customer.get("email") or None),
+    )
+    try:
+        await db.add_payment(uid, customer.get("username"), payment["id"], plan["id"], f"{price:.2f}")
+    except Exception:
+        pass
+    return {"ok": True, "method": "yookassa", "price": price, **payment}
+
+
+# ---------------------------------------------------------------------------
+# Web Push: аварийная доставка конфигов
+# ---------------------------------------------------------------------------
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str = Field(min_length=20, max_length=4096)
+    p256dh: str = Field(min_length=16, max_length=512)
+    auth: str = Field(min_length=8, max_length=128)
+
+
+@router.get("/push/vapid-public-key")
+async def push_vapid_key():
+    public_key = config.VAPID_PUBLIC_KEY.strip()
+    return {"enabled": bool(public_key and config.VAPID_PRIVATE_KEY.strip()), "public_key": public_key}
+
+
+@router.post("/push/subscribe")
+async def push_subscribe(payload: PushSubscribeRequest, uid: int = Depends(current_user)):
+    endpoint = payload.endpoint.strip()
+    if not endpoint.startswith("https://"):
+        raise HTTPException(status_code=400, detail="Push endpoint must be HTTPS")
+    try:
+        await db.save_push_subscription(uid, endpoint, payload.p256dh.strip(), payload.auth.strip())
+    except Exception as exc:
+        log.warning("push subscribe failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Не удалось сохранить подписку") from exc
+    return {"ok": True, "subscribed": True}

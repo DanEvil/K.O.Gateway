@@ -1,10 +1,9 @@
-"""Health and Prometheus endpoints."""
+"""Health and Prometheus endpoints (без зависимости от aiogram)."""
 
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
-import config
-from app.bot.handlers import user as bot
+from app.core import config
 from app.core.security import compare_secret
 
 router = APIRouter()
@@ -12,7 +11,7 @@ router = APIRouter()
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "bot": bot.bot_username or "starting"}
+    return {"status": "ok", "brand": config.BRAND_NAME}
 
 
 if config.METRICS_ENABLED:

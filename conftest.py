@@ -26,3 +26,10 @@ import db
 
 # Инициализируем схему один раз при импорте conftest (event loop pytest ещё не создан)
 asyncio.run(db.init_db())
+
+# Windows-приложение (zapret/bypass) вынесено из backend-репозитория:
+# соответствующие тесты не собираем, чтобы не ломать сбор тестов бэкенда.
+collect_ignore = [
+    "tests/test_conn_analytics.py",
+    "tests/test_route_learning.py",
+]

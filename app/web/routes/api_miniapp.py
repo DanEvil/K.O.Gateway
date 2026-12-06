@@ -103,6 +103,10 @@ async def api_me(request: web.Request) -> web.Response:
         "has_subscription": bool(customer and customer.get("wdtt_password")),
         "trial_used": await has_used_trial(uid),
         "is_admin": is_admin_uid(uid),
+        "bot_username": (getattr(config, "TELEGRAM_BOT_USERNAME", "") or "").strip(),
+        "sub_url": "",
+        "connect_url": "",
+        "openflux_uri": "",
     }
     if customer and customer.get("wdtt_password"):
         exp = int(customer.get("expires_at") or 0)
@@ -112,11 +116,24 @@ async def api_me(request: web.Request) -> web.Response:
             plan = ALL_PLANS_BY_ID.get(customer.get("plan_id") or "") or {}
         result.update({
             "active": exp > now,
+
             "expires_at": exp,
+
             "plan": plan,
+
             "is_trial": (customer.get("plan_id") == "trial"),
+
             "server_id": customer.get("server_id"),
+
             "sub_id": customer.get("sub_id"),
+
+        })
+        # Device info
+        device_count = await device_limiter.get_device_count(uid)
+        plan_max_devices = plan.get("max_devices", 1)
+        result.update({
+            "device_count": device_count,
+            "device_limit": plan_max_devices,
         })
         # Шаг 4: данные для страницы /connect и автоимпорта в приложениях
         token = (customer.get("sub_token") or customer.get("sub_id") or "").strip()
@@ -133,7 +150,7 @@ async def api_me(request: web.Request) -> web.Response:
         result["site_url"] = site_url
         result["renew_url"] = f"{site_url}/plans" if site_url else ""
         result["miniapp_url"] = miniapp_url
-        result["bot_url"] = f"https://t.me/{result['bot_username']}" if result["bot_username"] else ""
+        result["bot_url"] = f"https://t.me/{result["bot_username"]}" if result["bot_username"] else ""
         of = (customer.get("openflux_profile") or "").strip()
         if of:
             result["openflux_uri"] = of
@@ -159,173 +176,3 @@ async def api_me(request: web.Request) -> web.Response:
             result["links"] = None
             result["traffic"] = None
     return web.json_response(result)
-
-
-async def api_plans(request: web.Request) -> web.Response:
-    _user_id(request)
-    from plans import DEVICE_ADDONS, PLANS, TRIAL
-    plans = await list_plans()
-    if not plans:
-        plans = PLANS
-    out = []
-    for p in plans:
-        out.append({
-            "id": p["id"], "name": p["name"], "days": p["days"],
-            "price": p["price"], "traffic_gb": p.get("traffic_gb", 0),
-            "max_devices": p.get("max_devices", 1), "description": p.get("description", ""),
-            "addon": False,
-        })
-    addons = []
-    for p in DEVICE_ADDONS:
-        addons.append({
-            "id": p["id"], "name": p["name"], "days": p["days"],
-            "price": p["price"], "traffic_gb": p.get("traffic_gb", 0),
-            "max_devices": p.get("max_devices", 1), "description": p.get("description", ""),
-            "addon": True,
-        })
-    return web.json_response({"plans": out, "addons": addons, "trial": TRIAL})
-
-
-async def api_trial(request: web.Request) -> web.Response:
-    """Активация пробного периода."""
-    uid = _user_id(request)
-    import bot as b
-    from plans import TRIAL
-    if await has_used_trial(uid):
-        return web.json_response({"error": "trial already used"}, status=409)
-    if not await claim_trial(uid):
-        return web.json_response({"error": "trial already used"}, status=409)
-    try:
-        client, pwd, expires = await b.grant_access(uid, None, TRIAL)
-        await mark_trial_used(uid)
-        customer = await get_customer(uid)
-        links = await b.links_json(
-            client, pwd, (customer or {}).get("sub_token") or (customer or {}).get("sub_id")
-        )
-        return web.json_response({"ok": True, "expires_at": expires, "links": links})
-    except Exception as e:
-        await release_trial(uid)
-        log.exception("api_trial: tg %s", uid)
-        return web.json_response({"error": str(e)}, status=500)
-
-
-async def api_pay_yookassa(request: web.Request) -> web.Response:
-    """Создаёт платёж ЮKassa, возвращает confirmation_url."""
-    uid = _user_id(request)
-    body = await _json_body(request)
-    plan_id = str(body.get("plan_id") or "")
-    plan = await get_plan(plan_id)
-    if not plan:
-        from plans import ALL_PLANS_BY_ID
-        plan = ALL_PLANS_BY_ID.get(plan_id)
-    if not plan or plan_id == "trial":
-        return web.json_response({"error": "plan not found"}, status=404)
-    import payments as yk
-    import bot as b
-    customer = await get_customer(uid)
-    username = None
-    # достаём username из сессии нельзя — берём из initData при auth; здесь None допустим
-    try:
-        p = await yk.create_payment(plan, uid)
-    except Exception as e:
-        log.exception("api_pay_yookassa: не удалось создать платёж (тариф %s)", plan_id)
-        return web.json_response(
-            {"error": "Не удалось создать платёж. Попробуйте ещё раз через минуту."},
-            status=502,
-        )
-    await add_payment(uid, username, p["id"], plan["id"], f"{float(plan['price']):.2f}")
-    return web.json_response({"url": p["url"], "payment_id": p["id"]})
-
-
-async def api_referrals(request: web.Request) -> web.Response:
-    uid = _user_id(request)
-    import bot as b
-    count = await get_referrals_count(uid)
-    username = config.TELEGRAM_BOT_USERNAME or b.bot_username or "bot"
-    return web.json_response({
-        "link": f"https://t.me/{username}?start=ref_{uid}",
-        "count": count,
-        "reward_days": config.REFERRAL_REWARD_DAYS,
-    })
-
-
-async def api_check_payment(request: web.Request) -> web.Response:
-    """Пользователь вернулся после оплаты — проверяем все pending платежи."""
-    uid = _user_id(request)
-    import bot as b
-    from db import get_pending_payments
-    for p in await get_pending_payments():
-        if int(p["telegram_id"]) == uid:
-            try:
-                await b.fulfill_payment(p["payment_id"])
-            except Exception:
-                log.exception("api_check_payment")
-    customer = await get_customer(uid)
-    return web.json_response({"has_subscription": bool(customer and customer.get("wdtt_password"))})
-
-
-# ---------- app ----------
-
-@web.middleware
-async def error_logger_mw(request: web.Request, handler):
-    """Логирует необработанные исключения (HTTP 500) с путём и текстом ошибки."""
-    try:
-        return await handler(request)
-    except web.HTTPException:
-        raise
-    except Exception:
-        log.exception("HTTP 500 на %s %s", request.method, request.path)
-        return web.json_response(
-            {"error": "Внутренняя ошибка сервера. Попробуйте ещё раз через минуту."},
-            status=500,
-        )
-
-
-@web.middleware
-async def no_cache_mw(request: web.Request, handler):
-    """Telegram WebView агрессивно кэширует Mini App: без Cache-Control старый
-    app.js показывается неделями после деплоя. Форсируем revalidate по ETag."""
-    resp = await handler(request)
-    if "Cache-Control" not in resp.headers:
-        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
-    return resp
-
-
-def make_webapp() -> web.Application:
-    app = web.Application(middlewares=[error_logger_mw, no_cache_mw])
-    app.router.add_post("/api/auth", api_auth)
-    app.router.add_get("/api/me", api_me)
-    app.router.add_get("/api/plans", api_plans)
-    app.router.add_post("/api/trial", api_trial)
-    app.router.add_post("/api/pay/yookassa", api_pay_yookassa)
-    app.router.add_get("/api/referrals", api_referrals)
-    app.router.add_post("/api/check_payment", api_check_payment)
-
-    # Единый API экосистемы /api/v1/* — общий с сайтом и будущими приложениями
-    register_v1_routes(app)
-
-    # статика
-    async def handle_index(request: web.Request) -> web.Response:
-        """Главная мини-аппа: подставляем бренд в title и window.__brand."""
-        path = os.path.join(STATIC_DIR, "index.html")
-        with open(path, "r", encoding="utf-8") as f:
-            html_text = f.read()
-        brand = getattr(config, "BRAND_NAME", "K.O. Gateway")
-        html_text = html_text.replace(
-            "<title>K.O. Gateway — подписка</title>",
-            f"<title>{brand} — подписка</title>",
-        )
-        bot_username = (os.getenv("TELEGRAM_BOT_USERNAME") or "").strip()
-        bot_url = f"https://t.me/{bot_username}" if bot_username else ""
-        html_text = html_text.replace(
-            "<body>",
-            f'<body>\n<script>window.__brand = {json.dumps(brand)};'
-            f'window.__siteUrl = {json.dumps(getattr(config, "SITE_URL", ""))};'
-            f'window.__botUrl = {json.dumps(bot_url)};</script>',
-            1,
-        )
-        return web.Response(text=html_text, content_type="text/html")
-
-    app.router.add_get("/", handle_index)
-    app.router.add_static("/static/", STATIC_DIR, show_index=False)
-    return app

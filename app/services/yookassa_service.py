@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.core import config
 from config import RETURN_URL, YOOKASSA_SECRET_KEY, YOOKASSA_SHOP_ID
 
 log = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ async def probe_recurring_support() -> bool | None:
     }
     http = await get_http_client()
     try:
-        r = await http.post(
+        r = await _guarded(http.post, 
             f"{API_URL}/payments",
             json=payload,
             headers={"Idempotence-Key": str(uuid4())},
@@ -80,6 +81,28 @@ async def probe_recurring_support() -> bool | None:
     return None
 
 API_URL = "https://api.yookassa.ru/v3"
+
+# Предохранитель (Redis) — настраивается из lifespan через configure_circuit_breaker().
+_breaker = None
+
+
+def configure_circuit_breaker(redis_client) -> None:
+    global _breaker
+    from app.core.circuit_breaker import get_breaker
+
+    _breaker = get_breaker(
+        redis_client,
+        "yookassa",
+        failure_threshold=5,
+        open_seconds=120,
+        timeout_seconds=30.0,
+    )
+
+
+async def _guarded(func, *args, **kwargs):
+    if _breaker is not None:
+        return await _breaker.call(func, *args, **kwargs)
+    return await func(*args, **kwargs)
 
 # Общий HTTP-клиент (пул соединений) — создаётся один раз, переиспользуется
 _http_client: httpx.AsyncClient | None = None
@@ -112,21 +135,64 @@ def _iso_to_ts(value: str | None) -> int | None:
 
 
 async def create_payment(plan: dict, telegram_id: int, save_payment_method: bool = True,
-                        return_url: str | None = None) -> dict:
+                        return_url: str | None = None,
+                        promo_code: str | None = None,
+                        receipt_email: str | None = None) -> dict:
     """Создаёт платёж с автоподтверждением (capture=True).
 
     save_payment_method=True — просим ЮKassa сохранить способ оплаты (для автопродления).
     return_url — куда вернуть пользователя после оплаты (по умолчанию RETURN_URL).
+    promo_code — промокод: скидка уменьшает сумму, bonus_days уходит в metadata.
+    receipt_email — email для чека 54-ФЗ (если YOOKASSA_SEND_RECEIPT=true).
     Возвращает dict: {"id": ..., "status": ..., "url": ссылка на оплату}.
     """
-    amount = f"{float(plan['price']):.2f}"
+    base_price = float(plan["price"])
+    discount_percent = 0
+    bonus_days = 0
+    applied_promo = ""
+    if promo_code:
+        from app.db.database import redeem_promocode
+
+        promo = await redeem_promocode(promo_code)
+        discount_percent = int(promo.get("discount_percent") or 0)
+        bonus_days = int(promo.get("bonus_days") or 0)
+        applied_promo = str(promo.get("code") or promo_code).upper()
+    price = base_price * (100 - discount_percent) / 100.0
+    amount = f"{price:.2f}"
+    metadata = {
+        "telegram_id": str(telegram_id),
+        "plan_id": str(plan["id"]),
+    }
+    if applied_promo:
+        metadata["promo_code"] = applied_promo
+        metadata["discount_percent"] = str(discount_percent)
+        if bonus_days:
+            metadata["bonus_days"] = str(bonus_days)
     payload = {
         "amount": {"value": amount, "currency": "RUB"},
         "confirmation": {"type": "redirect", "return_url": return_url or RETURN_URL},
         "capture": True,
         "description": f"WDTT — {plan['name']} ({plan['days']} дн.)",
-        "metadata": {"telegram_id": str(telegram_id), "plan_id": str(plan["id"])},
+        "metadata": metadata,
     }
+    if config.YOOKASSA_SEND_RECEIPT:
+        email = (receipt_email or "").strip()
+        if email:
+            payload["receipt"] = {
+                "customer": {"email": email},
+                "items": [
+                    {
+                        "description": f"Подписка {plan['name']} ({plan['days']} дн.)",
+                        "quantity": "1.00",
+                        "amount": {"value": amount, "currency": "RUB"},
+                        "vat_code": config.YOOKASSA_VAT_CODE,
+                        "payment_subject": "service",
+                        "payment_mode": "full_payment",
+                    }
+                ],
+            }
+        else:
+            log.warning("ЮKassa: YOOKASSA_SEND_RECEIPT=true, но email покупателя не задан")
     if save_payment_method:
         # ЮKassa больше не принимает save_payment_method="allowed".
         # Сохранение карты требует разрешения рекуррентных платежей у магазина;
@@ -136,7 +202,7 @@ async def create_payment(plan: dict, telegram_id: int, save_payment_method: bool
     # "receipt": {"customer": {"email": "user@example.com"}, "items": [{...}]}
     # Подробнее: https://yookassa.ru/developers/using-api/receipts
     http = await get_http_client()
-    r = await http.post(
+    r = await _guarded(http.post, 
         f"{API_URL}/payments",
         json=payload,
         headers={"Idempotence-Key": str(uuid4())},
@@ -149,7 +215,7 @@ async def create_payment(plan: dict, telegram_id: int, save_payment_method: bool
             "платёж создаётся без сохранения карты — автопродление недоступно"
         )
         payload.pop("save_payment_method", None)
-        r = await http.post(
+        r = await _guarded(http.post, 
             f"{API_URL}/payments",
             json=payload,
             headers={"Idempotence-Key": str(uuid4())},
@@ -179,7 +245,7 @@ async def create_payment(plan: dict, telegram_id: int, save_payment_method: bool
 async def fetch_payment(payment_id: str) -> dict | None:
     """Актуальное состояние платежа: {"id", "status", "paid_at", "amount", "metadata"}."""
     http = await get_http_client()
-    r = await http.get(f"{API_URL}/payments/{payment_id}")
+    r = await _guarded(http.get, f"{API_URL}/payments/{payment_id}")
     if r.status_code == 404:
         return None
     if r.status_code >= 400:
@@ -200,7 +266,8 @@ async def fetch_payment(payment_id: str) -> dict | None:
 
 async def charge_saved_method(telegram_id: int, amount_rub: float, description: str,
                               plan_id: str = "month",
-                              idempotency_key: str | None = None) -> dict:
+                              idempotency_key: str | None = None,
+                              payment_method_id: str | None = None) -> dict:
     """Безакцептное списание с сохранённого способа оплаты (автопродление).
 
     Использует payment_method_id, сохранённый при первой оплате. Без страницы
@@ -208,10 +275,13 @@ async def charge_saved_method(telegram_id: int, amount_rub: float, description: 
 
     idempotency_key — стабильный ключ идемпотентности: при повторе запроса
     ЮKassa вернёт тот же платёж, а не спишет деньги второй раз.
+    payment_method_id — явный способ оплаты (иначе берётся из БД).
     """
     from db import get_customer
-    customer = await get_customer(telegram_id)
-    pm_id = (customer or {}).get("payment_method_id")
+    pm_id = payment_method_id
+    if not pm_id:
+        customer = await get_customer(telegram_id)
+        pm_id = (customer or {}).get("payment_method_id")
     if not pm_id:
         raise RuntimeError("нет сохранённого способа оплаты — оплатите картой хотя бы раз")
     payload = {
@@ -222,7 +292,7 @@ async def charge_saved_method(telegram_id: int, amount_rub: float, description: 
         "metadata": {"telegram_id": str(telegram_id), "plan_id": plan_id, "auto": "1"},
     }
     http = await get_http_client()
-    r = await http.post(
+    r = await _guarded(http.post, 
         f"{API_URL}/payments",
         json=payload,
         headers={"Idempotence-Key": idempotency_key or str(uuid4())},
@@ -237,3 +307,123 @@ async def charge_saved_method(telegram_id: int, amount_rub: float, description: 
     log.info("Автосписание %s ₽ с сохранённой карты (tg %s): платёж %s, статус %s",
              amount_rub, telegram_id, p.get("id"), p.get("status"))
     return {"id": p.get("id"), "status": p.get("status")}
+
+
+# ---------------------------------------------------------------------------
+# Автопродление и резервный крипто-шлюз (Этап 2)
+# ---------------------------------------------------------------------------
+
+CRYPTOBOT_API = "https://pay.crypt.bot/api"
+HELEKET_API = "https://api.heleket.com/v1/payment"
+
+
+async def maybe_auto_renew(
+    customer: dict,
+    plan: dict,
+    *,
+    now: int | None = None,
+    window_hours: int = 24,
+) -> dict | None:
+    """Списать с сохранённой карты за 24ч до конца, если включено автопродление.
+
+    Идемпотентность: ключ зависит от telegram_id и текущего expires_at, поэтому
+    повторный запуск воркера не спишет деньги дважды.
+    """
+    import time as _time
+
+    if not customer or not plan:
+        return None
+    if not int(customer.get("auto_renew") or 0):
+        return None
+    now = int(now if now is not None else _time.time())
+    expires_at = int(customer.get("expires_at") or 0)
+    if expires_at <= now:
+        return None
+    if expires_at - now > window_hours * 60 * 60:
+        return None
+    pm_id = customer.get("payment_method_id") or customer.get("yookassa_payment_method_id")
+    if not pm_id:
+        log.warning("autorenew tg %s: нет сохранённого способа оплаты", customer.get("telegram_id"))
+        return None
+    telegram_id = int(customer["telegram_id"])
+    idempotency_key = f"renew:{telegram_id}:{expires_at}"
+    result = await charge_saved_method(
+        telegram_id,
+        float(plan["price"]),
+        f"Автопродление — {plan['name']} ({plan['days']} дн.)",
+        plan_id=str(plan["id"]),
+        idempotency_key=idempotency_key,
+        payment_method_id=pm_id,
+    )
+    return {"payment": result, "idempotency_key": idempotency_key}
+
+
+async def create_crypto_invoice(
+    amount_rub: float,
+    description: str,
+    *,
+    telegram_id: int,
+    plan_id: str,
+    amount_crypto: str | None = None,
+    currency: str = "RUB",
+) -> dict | None:
+    """Создать счёт в резервном крипто-шлюзе (CryptoBot / Heleket).
+
+    Возвращает {"provider", "id", "url"} или None, если шлюз не настроен.
+    """
+    provider = config.CRYPTO_PROVIDER
+    payload_base = f"{telegram_id}:{plan_id}"
+    if provider == "cryptobot":
+        if not config.CRYPTOBOT_TOKEN:
+            return None
+        body = {
+            "asset": "USDT",
+            "amount": str(amount_crypto or amount_rub),
+            "description": description,
+            "payload": payload_base,
+        }
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as client:
+            response = await client.post(
+                f"{CRYPTOBOT_API}/createInvoice",
+                json=body,
+                headers={"Crypto-Pay-API-Token": config.CRYPTOBOT_TOKEN},
+            )
+        if response.status_code >= 400:
+            raise RuntimeError(f"CryptoBot: HTTP {response.status_code}: {response.text[:200]}")
+        data = response.json()
+        result = data.get("result") or {}
+        return {
+            "provider": "cryptobot",
+            "id": result.get("invoice_id"),
+            "url": result.get("bot_invoice_url") or result.get("mini_app_invoice_url"),
+        }
+
+    if provider == "heleket":
+        if not (config.HELEKET_MERCHANT_ID and config.HELEKET_API_KEY):
+            return None
+        body = {
+            "amount": f"{float(amount_rub):.2f}",
+            "currency": currency,
+            "order_id": payload_base,
+            "description": description,
+        }
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as client:
+            response = await client.post(
+                HELEKET_API,
+                json=body,
+                headers={
+                    "merchant": config.HELEKET_MERCHANT_ID,
+                    "payment": config.HELEKET_API_KEY,
+                },
+            )
+        if response.status_code >= 400:
+            raise RuntimeError(f"Heleket: HTTP {response.status_code}: {response.text[:200]}")
+        data = response.json()
+        result = data.get("result") or {}
+        return {
+            "provider": "heleket",
+            "id": result.get("uuid") or result.get("id"),
+            "url": result.get("url") or result.get("pay_url"),
+        }
+
+    return None

@@ -1,15 +1,48 @@
+# Secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Databases / dumps
 *.db
-cookies-vk.json
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite3
+*.sqlite*
+*.bak
+*.dump
+*.sql.gz
+
+# Logs / runtime
+*.log
+logs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Python
 __pycache__/
 *.pyc
+*.pyo
 .venv/
 venv/
 .deps/
 .tmp/
+build/
+dist/
+*.egg-info/
+
+# Project-specific
+cookies-vk.json
 orig_web_app.py
 OpenFlux/
-.coverage
 Android/
 IOS/
 Windows/
+legacy_archive/
+app/web/static/downloads/*.apk

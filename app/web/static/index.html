@@ -3,14 +3,18 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#0a0a0c">
+<meta name="theme-color" content="#090D16">
 <meta name="description" content="K.O. Gateway — управление подпиской и подключение">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <title>K.O. Gateway — подписка</title>
 <!-- Telegram WebApp SDK: локальная копия (не зависит от доступности telegram.org
      и блокировок CDN). Файл статики отдаётся с нашего домена. -->
 <script src="/static/telegram-web-app.js?v=20261114"></script>
 <!-- SRI не применяется: официальный скрипт Telegram WebApp, его содержимое контролируется Telegram -->
-<link rel="stylesheet" href="/static/style.css?v=20261114">
+<link rel="stylesheet" href="/static/style.css?v=20261205">
 </head>
 <body>
 <div id="app">
@@ -18,6 +22,7 @@
 </div>
 <nav id="navbar" class="nav"><div class="nav-inner"></div></nav>
 <div id="toast"></div>
-<script src="/static/app.js?v=20261114"></script>
+<script src="/static/pwa.js?v=20261205"></script>
+<script src="/static/app.js?v=20261205"></script>
 </body>
 </html>

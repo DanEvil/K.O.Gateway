@@ -1,4 +1,4 @@
-"""Compatibility import for the active VLESS server integration."""
+"""Backward-compatible import for the VLESS server helper."""
 
 import sys
 
