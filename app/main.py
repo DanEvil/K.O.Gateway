@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 import bot
 from app.core import config
-from app.db.database import get_customer_by_subscription_token
+from app.db.database import get_customer_by_subscription_token, init_db
 from app.services import yookassa_service
 from app.services.device_limiter import DeviceLimiter
 from app.services.sub_generator import detect_platform
@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI):
     app.state.backup_worker = backup_worker
     yookassa_service.configure_circuit_breaker(redis_client)
 
+    await init_db()
     await health_checker.start()
 
     async def _expiry_job() -> int:
