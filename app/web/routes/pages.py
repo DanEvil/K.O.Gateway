@@ -8,15 +8,44 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
+
+from app.core import config
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["pages"])
 
 SOS_PATH = Path(__file__).resolve().parent.parent / "static" / "sos.html"
+PS_CONNECT_PATH = Path(__file__).resolve().parent.parent / "static" / "downloads" / "connect.ps1"
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 MAX_SOS_BYTES = 15 * 1024
+
+
+def _ps_base() -> str:
+    """Активный домен для connect.ps1: подписки, затем сайт."""
+    getter = getattr(config, "get_active_sub_domain", None)
+    raw = str(getter() or "") if callable(getter) else ""
+    raw = (raw or config.SUB_DOMAIN or config.SITE_URL or "").strip().rstrip("/")
+    if raw and not raw.startswith(("http://", "https://")):
+        raw = "https://" + raw
+    return raw
+
+
+@router.get("/static/downloads/connect.ps1", include_in_schema=False)
+async def connect_ps1() -> PlainTextResponse:
+    """Отдаём скрипт с подставленным актуальным доменом (шаблон на диске)."""
+    template = PS_CONNECT_PATH.read_text(encoding="utf-8")
+    base = _ps_base()
+    body = template.replace("__PS_BASE__", base) if base else template
+    return PlainTextResponse(
+        body,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache, must-revalidate",
+            "Content-Disposition": 'inline; filename="connect.ps1"',
+        },
+    )
 
 
 @router.get("/sos", include_in_schema=False)
@@ -34,3 +63,182 @@ async def sos_page(token: str = Query(default="", max_length=128)) -> HTMLRespon
             "X-Robots-Tag": "noindex, nofollow",
         },
     )
+
+
+DOWNLOAD_TEMPLATE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090D16">
+<title>Установка доступа — K.O. Gateway</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(700px 340px at 50% -12%,rgba(224,30,43,.17),transparent 62%),#090D16;color:#f5f5f7;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:520px;margin:0 auto;padding:26px 18px 56px}
+.brand{display:flex;align-items:center;gap:10px;padding:0 0 20px;font-size:15px;font-weight:700;letter-spacing:-.02em}
+.brand i{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;background:linear-gradient(160deg,#ef2434,#a50f19);font-style:normal;font-size:11px;font-weight:800;color:#fff}
+.card{background:linear-gradient(180deg,#182136,#131a2a);border:1px solid rgba(255,255,255,.07);border-radius:20px;padding:20px;margin-bottom:14px;box-shadow:0 18px 40px -26px rgba(0,0,0,.95)}
+h1{font-size:19px;letter-spacing:-.02em;margin:0 0 8px}
+p{color:#8b8b95;margin:0 0 14px;font-size:13.5px}
+a.btn{display:block;text-align:center;padding:14px 18px;border:1px solid transparent;border-radius:14px;background:linear-gradient(180deg,#ef2434,#c2141f);color:#fff;text-decoration:none;font-size:14.5px;font-weight:650;margin-bottom:10px;box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}
+a.ghost{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.12);color:#f5f5f7;font-weight:600;box-shadow:none}
+code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospace,"SF Mono",Consolas,monospace}
+.tag{display:inline-block;padding:3px 9px;border-radius:999px;background:rgba(224,30,43,.14);color:#ff7a84;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px}
+</style></head><body><div class="wrap">
+<div class="brand"><i>K.O.</i>K.O. Gateway</div>
+<div class="card"><span class="tag">Доступ</span><h1>Доступ без Telegram</h1>
+<p>Ключ: <code>__TOKEN__</code></p>
+<a class="btn" href="/connect/__TOKEN__">Подключить в приложении</a>
+<a class="btn ghost" href="/static/downloads/Rawline.apk" download>Скачать Rawline (Android)</a>
+<a class="btn ghost" href="/sos?token=__TOKEN__">Оплатить или продлить</a>
+</div>
+<div class="card"><h1>iPhone</h1>
+<p>Установите Happ или sing-box из App Store, затем нажмите «Подключить в приложении».</p></div>
+<div class="card"><h1>🪟 Windows</h1>
+<p>Hiddify подхватывает подписку сам: TUN-режим с правами администратора или системный прокси без них. DNS Windows перехватывается в обоих режимах — утечек нет.</p>
+<a class="btn" href="/connect/__TOKEN__">Подключить в 1 клик</a>
+<a class="btn ghost" href="/static/downloads/Hiddify-Windows-Setup.exe" download>Скачать Hiddify для Windows (.exe)</a>
+<details style="margin-top:12px">
+<summary style="cursor:pointer;font-size:13px;color:#ff7a84">Резервный ключ AIVPN и портативный клиент</summary>
+__AIVPN_BLOCK__
+<a class="btn ghost" href="/static/downloads/aivpn-windows.zip" download>Скачать aivpn-windows.zip (портативный)</a>
+</details></div>
+<div class="card"><h1>Linux</h1>
+<p>Импортируйте ссылку подписки в sing-box или Hiddify из менеджера пакетов.</p></div>
+</div></body></html>"""
+
+
+@router.get("/download", include_in_schema=False)
+async def download_page(token: str = Query(default="", max_length=128)) -> HTMLResponse:
+    """Публичная страница установки: APK, импорт ключа, аварийная оплата."""
+    safe_token = token if _TOKEN_RE.fullmatch(token or "") else ""
+    aivpn_uri = ""
+    if safe_token:
+        try:
+            from app.db.database import get_customer_by_subscription_token
+
+            customer = await get_customer_by_subscription_token(safe_token)
+            aivpn_uri = str((customer or {}).get("aivpn_uri") or "").strip()
+        except Exception as exc:  # страница не должна падать из-за БД
+            log.debug("download: AIVPN-ключ недоступен: %s", exc)
+    if aivpn_uri:
+        aivpn_block = (
+            '<p style="margin:10px 0 8px">Ключ: '
+            f'<code>{html.escape(aivpn_uri)}</code></p>'
+        )
+    else:
+        aivpn_block = (
+            '<p style="margin:10px 0 8px">Ключ появится после первого '
+            "запроса подписки на ноде с AIVPN.</p>"
+        )
+    body = (
+        DOWNLOAD_TEMPLATE
+        .replace("__AIVPN_BLOCK__", aivpn_block)
+        .replace("__TOKEN__", html.escape(safe_token, quote=True))
+    )
+    return HTMLResponse(
+        body,
+        headers={
+            "Cache-Control": "public, max-age=600",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+
+
+LEGAL_TEMPLATE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090D16">
+<title>__TITLE__ — K.O. Gateway</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(760px 360px at 50% -14%,rgba(224,30,43,.16),transparent 62%),#090D16;color:#f4f5f8;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:680px;margin:0 auto;padding:26px 18px 64px}
+.brand{display:flex;align-items:center;gap:10px;padding:0 0 18px;font-size:15px;font-weight:700;letter-spacing:-.02em}
+.brand i{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;background:linear-gradient(160deg,#ef2434,#a50f19);font-style:normal;font-size:11px;font-weight:800;color:#fff}
+.brand a{color:inherit;text-decoration:none}
+.card{background:linear-gradient(180deg,rgba(24,28,42,.82),rgba(17,20,32,.92));border:1px solid rgba(255,255,255,.07);border-radius:20px;padding:22px;margin-bottom:14px;-webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%);box-shadow:0 18px 40px -26px rgba(0,0,0,.95)}
+h1{font-size:20px;letter-spacing:-.02em;margin:0 0 12px}
+h2{font-size:14.5px;letter-spacing:-.01em;margin:20px 0 8px;color:#ff8a93}
+p,li{color:#a3a6b4;font-size:13.5px;margin:0 0 10px}
+ul{padding-left:18px}
+a{color:#ff8a93}
+.muted{color:#6f7386;font-size:11.5px}
+</style></head><body><div class="wrap">
+<div class="brand"><i>K.O.</i><a href="/">K.O. Gateway</a></div>
+<div class="card">__BODY__</div>
+<div class="card"><p class="muted">Редакция от 7 декабря 2026 года. K.O. Gateway · поддержка через Telegram-бот.</p></div>
+</div></body></html>"""
+
+
+TERMS_BODY = """<h1>Пользовательское соглашение</h1>
+<p>Настоящее соглашение регулирует использование сервиса K.O. Gateway — доступа к сети через протоколы обхода ограничений, панели управления подпиской и клиентских приложений.</p>
+<h2>1. Предмет</h2>
+<p>Сервис предоставляет доступ к серверным мощностям и клиентскому программному обеспечению. Сервис не хранит историю посещённых сайтов и не анализирует содержимое трафика.</p>
+<h2>2. Аккаунт</h2>
+<ul>
+<li>Доступ персональный. Передача ключа третьим лицам сверх лимита устройств тарифа не допускается.</li>
+<li>Количество одновременных устройств определяется тарифом. Лимит можно расширить в разделе «Тарифы».</li>
+<li>Подписка активируется автоматически после подтверждения оплаты.</li>
+</ul>
+<h2>3. Оплата и возврат</h2>
+<ul>
+<li>Оплата проходит через ЮKassa (СБП, карты) либо криптоплатёжный шлюз.</li>
+<li>Неиспользованный остаток срока возвращается пропорционально при обращении в поддержку в течение 24 часов после оплаты.</li>
+<li>Автопродление отключается в разделе «Тарифы» в любой момент.</li>
+</ul>
+<h2>4. Ограничения</h2>
+<p>Запрещается использовать сервис для рассылки массового спама, сетевых атак, распространения материалов, запрещённых законодательством юрисдикции пользователя. При выявлении таких действий доступ блокируется без возврата средств.</p>
+<h2>5. Ответственность</h2>
+<p>Сервис предоставляется «как есть». Мы обеспечиваем бесперебойную работу по мере возможности, но не гарантируем отсутствие кратковременных перерывов при обновлении инфраструктуры. Компенсация дней начисляется при простоях более 12 часов.</p>
+<h2>6. Изменения</h2>
+<p>Актуальная редакция всегда доступна по адресу <a href="/terms">/terms</a>. Продолжение использования сервиса после публикации новой редакции означает согласие с ней.</p>"""
+
+
+PRIVACY_BODY = """<h1>Политика конфиденциальности</h1>
+<p>Мы собираем минимум данных, необходимых для работы подписки, и не продаём их третьим лицам.</p>
+<h2>1. Какие данные храним</h2>
+<ul>
+<li>Telegram ID либо email — для входа и восстановления доступа.</li>
+<li>Срок подписки, тариф, лимит устройств, дата согласия с офертой.</li>
+<li>Хеши идентификаторов устройств (HWID) — только для подсчёта лимита, без обратного восстановления.</li>
+<li>Идентификатор платёжной операции — для сверки с платёжным шлюзом.</li>
+</ul>
+<h2>2. Какие данные не храним</h2>
+<ul>
+<li>Историю посещённых сайтов и DNS-запросы.</li>
+<li>Содержимое трафика — оно не расшифровывается на сервере.</li>
+<li>Номера банковских карт — они остаются на стороне ЮKassa.</li>
+</ul>
+<h2>3. Push-уведомления</h2>
+<p>Подписка на экстренные уведомления хранит только технический endpoint браузера и ключи шифрования push-сообщений. Отключить можно в любой момент в приложении или настройках браузера.</p>
+<h2>4. Сроки хранения</h2>
+<p>Данные аккаунта удаляются сразу после удаления аккаунта в приложении. Обезличенная статистика платежей хранится 3 года в соответствии с требованиями бухгалтерского учёта.</p>
+<h2>5. Контакты</h2>
+<p>Запрос на удаление или выгрузку данных — через Telegram-бот поддержки. Срок ответа — до 10 рабочих дней.</p>"""
+
+
+def _legal_page(title: str, body: str) -> HTMLResponse:
+    page = (
+        LEGAL_TEMPLATE
+        .replace("__TITLE__", html.escape(title))
+        .replace("__BODY__", body)
+    )
+    return HTMLResponse(
+        page,
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Robots-Tag": "index, follow",
+        },
+    )
+
+
+@router.get("/terms", include_in_schema=False)
+async def terms_page() -> HTMLResponse:
+    return _legal_page("Пользовательское соглашение", TERMS_BODY)
+
+
+@router.get("/privacy", include_in_schema=False)
+async def privacy_page() -> HTMLResponse:
+    return _legal_page("Политика конфиденциальности", PRIVACY_BODY)

@@ -77,3 +77,53 @@ async def test_migration_columns_present():
         cols = [r["name"] for r in await (await c.execute("PRAGMA table_info(customers)")).fetchall()]
     for col in ("renew_charge_exp", "renew_charge_at", "renew_charge_payment_id"):
         assert col in cols, f"нет колонки {col}"
+
+
+def test_grace_slot_boundaries():
+    from app.workers.autorenew_worker import grace_slot
+
+    now = 1_000_000
+    assert grace_slot(now + 3600, now) == "pre"
+    assert grace_slot(now, now) is None
+    assert grace_slot(now - 6 * 3600, now) == "6h"
+    assert grace_slot(now - 6 * 3600, now, charged_at=now) is None
+    assert grace_slot(now - 18 * 3600, now, charged_at=now - 7 * 3600) == "18h"
+    assert grace_slot(now - 18 * 3600, now, charged_at=now) is None
+    assert grace_slot(now - 25 * 3600, now) is None
+
+
+async def test_maybe_auto_renew_grace_slots(monkeypatch):
+    from app.services import yookassa_service
+
+    captured: dict = {}
+
+    async def fake_charge(telegram_id, amount_rub, description, **kwargs):
+        captured["key"] = kwargs["idempotency_key"]
+        return {"id": "pay_1", "status": "succeeded"}
+
+    monkeypatch.setattr(yookassa_service, "charge_saved_method", fake_charge)
+    now = 2_000_000
+    plan = {"id": "month", "name": "Месяц", "days": 30, "price": 100}
+    base = {"telegram_id": 1, "auto_renew": 1, "payment_method_id": "pm"}
+
+    result = await yookassa_service.maybe_auto_renew(
+        dict(base, expires_at=now + 3600), plan, now=now
+    )
+    assert result["slot"] == "pre"
+    assert captured["key"] == f"renew:1:{now + 3600}"
+
+    result = await yookassa_service.maybe_auto_renew(
+        dict(base, expires_at=now - 7 * 3600), plan, now=now
+    )
+    assert result["slot"] == "6h"
+    assert captured["key"].endswith(":6h")
+
+    result = await yookassa_service.maybe_auto_renew(
+        dict(base, expires_at=now - 19 * 3600), plan, now=now
+    )
+    assert result["slot"] == "18h"
+    assert captured["key"].endswith(":18h")
+
+    assert await yookassa_service.maybe_auto_renew(
+        dict(base, expires_at=now - 25 * 3600), plan, now=now
+    ) is None

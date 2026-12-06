@@ -282,6 +282,23 @@ async def plans_payload() -> dict:
     }
 
 
+def windows_ps_command(sub_url: str) -> str:
+    """Персональная PowerShell-команда для запуска клиента без установки."""
+    if not sub_url:
+        return ""
+    getter = getattr(config, "get_active_sub_domain", None)
+    base = str(getter() or "") if callable(getter) else ""
+    base = (base or config.SUB_DOMAIN or config.SITE_URL or "").strip().rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    if not base:
+        base = sub_url.split("/s/", 1)[0]
+    return (
+        f'& ([scriptblock]::Create((irm "{base}/static/downloads/connect.ps1")))'
+        f' -SubUrl "{sub_url}"'
+    )
+
+
 async def status_payload(uid: int) -> dict:
     """Статус подписки пользователя: план, срок, трафик из панели, ссылки."""
     from db import get_customer, get_plan, has_used_trial
@@ -294,6 +311,9 @@ async def status_payload(uid: int) -> dict:
         "trial_used": await has_used_trial(uid),
         "brand": config.BRAND_NAME,
         "is_admin": is_admin_uid(uid),
+        "windows_ps_command": "",
+        "vapid_public_key": (getattr(config, "VAPID_PUBLIC_KEY", "") or "").strip(),
+        "aivpn_uri": (customer.get("aivpn_uri") or "") if customer else "",
     }
     if customer and customer.get("wdtt_password"):
         exp = int(customer.get("expires_at") or 0)
@@ -320,6 +340,7 @@ async def status_payload(uid: int) -> dict:
         if token and base:
             result["sub_url"] = f"{base}/s/{token}"
             result["connect_url"] = f"{base}/connect/{token}"
+            result["windows_ps_command"] = windows_ps_command(result["sub_url"])
         result["bot_username"] = (config.TELEGRAM_BOT_USERNAME or "").strip()
         # Ссылки для блока «информация о подписке»: сайт (продление), мини-апп в TG
         site_url = (getattr(config, "SITE_URL", "") or "").strip()

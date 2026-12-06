@@ -1,8 +1,9 @@
 """Database record shapes and SQLAlchemy models."""
 
+from datetime import datetime
 from typing import Any, NotRequired, TypedDict
 
-from sqlalchemy import Boolean, Float, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import JSON, TypeDecorator
 
@@ -76,6 +77,17 @@ class ServerModel(Base):
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
 
+    # Резервный движок AIVPN (второй эшелон доступа)
+    aivpn_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    aivpn_port: Mapped[int] = mapped_column(Integer, nullable=False, default=8443)
+    aivpn_relay_port: Mapped[int] = mapped_column(Integer, nullable=False, default=8001)
+
+    # Аренда VPS: срок оплаты, месячная стоимость и флаги напоминаний.
+    paid_until: Mapped[datetime | None] = mapped_column(DateTime)
+    monthly_cost_rub: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    rent_notified_5d: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    rent_notified_1d: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
 
 class Customer(TypedDict):
     telegram_id: int
@@ -95,6 +107,8 @@ class Customer(TypedDict):
     last_promise_at: NotRequired[int]
     custom_direct_domains: NotRequired[list[str]]
     low_data_mode: NotRequired[bool]
+    expert_mode: NotRequired[bool]
+    aivpn_uri: NotRequired[str | None]
     utm_source: NotRequired[str | None]
     ref_percent: NotRequired[int]
     yookassa_payment_method_id: NotRequired[str | None]

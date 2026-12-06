@@ -133,7 +133,7 @@ class WdttClient:
             "max_devices": int(max_devices),
             "active": True,
             "vk_hash": vk_hash,
-            "limitIp": limit_ip,
+            "limitIp": max_devices + 1 if limit_ip is None else limit_ip,
         }
         obj = await self._call("POST", "/panel/api/users/add", json=payload)
         password = (obj or {}).get("password") if isinstance(obj, dict) else None
@@ -156,7 +156,7 @@ class WdttClient:
             "expires_at": int(expires_at),
             "total_gb": int(total_gb),
             "vk_hash": vk_hash,
-            "limitIp": limit_ip,
+            "limitIp": max_devices + 1 if limit_ip is None else limit_ip,
         }
         await self._call("POST", "/panel/api/users/update", json=payload)
 
@@ -172,6 +172,8 @@ class WdttClient:
         hash_value = (obj or {}).get("vk_hash") if isinstance(obj, dict) else None
         if not hash_value:
             raise WdttError("WDTT vk/call/create не вернул hash")
+        return str(hash_value)
+
     async def create_vk_call_with_limit(self, password: str, limit_ip: int = None) -> str:
         """Создает VK-вызов для пользователя и применяет его hash (поля Applied) с ограничением количества IP.
 
@@ -182,7 +184,7 @@ class WdttClient:
         payload = {"password": password, "apply": True}
         if limit_ip is not None:
             payload["limitIp"] = limit_ip
-        obj = await self._call("/panel/api/vk/call/create", json=payload)
+        obj = await self._call("POST", "/panel/api/vk/call/create", json=payload)
         hash_value = (obj or {}).get("vk_hash") if isinstance(obj, dict) else None
         if not hash_value:
             raise WdttError("WDTT vk/call/create не вернул hash")

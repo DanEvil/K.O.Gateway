@@ -5,7 +5,7 @@ import time
 import pytest
 from aiohttp import web
 
-import web_app
+from app.web.routes import subscriptions as web_app
 import server_setup
 from config import ADMIN_IDS
 

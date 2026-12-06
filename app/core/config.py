@@ -66,7 +66,7 @@ YOOKASSA_SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "").strip()
 YOOKASSA_SECRET_KEY = os.getenv("YOOKASSA_SECRET_KEY", "").strip()
 RETURN_URL = os.getenv("RETURN_URL", "https://t.me/").strip()
 # 54-ФЗ: приём чеков (нужны email/телефон покупателя и включённая онлайн-касса)
-YOOKASSA_SEND_RECEIPT = _as_bool("YOOKASSA_SEND_RECEIPT", False)
+YOOKASSA_SEND_RECEIPT = _as_bool("YOOKASSA_SEND_RECEIPT", True)
 YOOKASSA_VAT_CODE = _as_int("YOOKASSA_VAT_CODE", 1)
 
 # Резервный крипто-шлюз (если карта/СБП недоступны)
@@ -82,8 +82,15 @@ PAUSE_COOLDOWN_DAYS = _as_int("PAUSE_COOLDOWN_DAYS", 30)
 PROMISE_PAYMENT_HOURS = _as_int("PROMISE_PAYMENT_HOURS", 2)
 
 # RU-релей (каскадный VLESS Reality / Hysteria2)
-RELAY_HOST = os.getenv("RELAY_HOST", "168.80.1.143").strip()
-RELAY_PORT = _as_int("RELAY_PORT", 8000)
+DEFAULT_RELAY_HOST = os.getenv("DEFAULT_RELAY_HOST", "168.80.1.143").strip()
+DEFAULT_RELAY_PORT = _as_int("DEFAULT_RELAY_PORT", 8000)
+RELAY_HOST = os.getenv("RELAY_HOST", DEFAULT_RELAY_HOST).strip() or DEFAULT_RELAY_HOST
+RELAY_PORT = _as_int("RELAY_PORT", DEFAULT_RELAY_PORT)
+
+# Резервный движок AIVPN (второй эшелон, отдельный порт на ноде)
+AIVPN_ENABLED = _as_bool("AIVPN_ENABLED", False)
+AIVPN_PORT = _as_int("AIVPN_PORT", 8443)
+AIVPN_RELAY_PORT = _as_int("AIVPN_RELAY_PORT", 8001)
 
 # Email OTP (вход на сайте без Telegram)
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()

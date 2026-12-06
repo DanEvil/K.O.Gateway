@@ -4,6 +4,9 @@
 !.env.example
 *.pem
 *.key
+*.p12
+*.mobileprovision
+AuthKey_*.p8
 
 # Databases / dumps
 *.db
@@ -45,4 +48,9 @@ Android/
 IOS/
 Windows/
 legacy_archive/
+ios_client/build/
+ios_client/Frameworks/
+ios_client/*.xcodeproj/
 app/web/static/downloads/*.apk
+app/web/static/downloads/*.exe
+app/web/static/downloads/*.zip

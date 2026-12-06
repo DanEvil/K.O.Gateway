@@ -1,0 +1,190 @@
+"""Windows-клиент: платформа, mixed-in, страницы подключения и загрузка файлов."""
+
+import json
+import time
+
+import httpx
+import pytest
+
+from app.core import config
+from app.db import database as db
+from app.main import app
+from app.services import sub_generator as sg
+from app.web.routes import api_admin
+
+TEST_PUBLIC_KEY = "548I0GTHLzkd0NomvWWUKwIHTJPm3BIOi2gPjJRbS2A"
+
+CFG = {
+    "VLESS_ENABLED": True,
+    "VLESS_SERVER": "vpn.example.test",
+    "VLESS_PORT": 443,
+    "VLESS_UUID": "00000000-0000-4000-8000-000000000001",
+    "VLESS_SECURITY": "reality",
+    "VLESS_SNI": "ya.ru",
+    "VLESS_FINGERPRINT": "randomized",
+    "VLESS_PUBLIC_KEY": TEST_PUBLIC_KEY,
+    "VLESS_SHORT_ID": "deadbeef",
+    "VLESS_FLOW": "xtls-rprx-vision",
+    "VLESS_XHTTP_ENABLED": False,
+    "CDN_HOST": "cdn.example.test",
+    "OPENFLUX_BASE_LINK": "",
+    "EXTRA_SINGBOX_OUTBOUNDS": "",
+    "SUB_URLTEST_URL": "",
+    "HYSTERIA2_ENABLED": False,
+    "CLOUD_GATEWAY_HOST": "",
+}
+
+
+class _Cfg:
+    def __getattr__(self, name):
+        return CFG.get(name, "")
+
+
+@pytest.fixture(autouse=True)
+def active_domain(monkeypatch):
+    monkeypatch.setattr(config, "get_active_sub_domain", lambda: "sub.example.test")
+
+
+def _profile(platform: str) -> dict:
+    return json.loads(sg.build_smart_subscription(platform, "K.O.", cfg=_Cfg()))
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+
+
+# ---------------------------------------------------------------------------
+# Платформа и конфиг
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "ua",
+    [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Hiddify/2.5.7 (Windows NT 10.0; Win64; x64)",
+        "v2rayN/6.31",
+        "Nekoray/3.26",
+        "ClashforWindows/0.20.39",
+    ],
+)
+def test_detect_platform_windows(ua):
+    assert sg.detect_platform(ua) == "windows"
+
+
+def test_detect_platform_mobile_unchanged():
+    assert sg.detect_platform("Rawline/1.1.8 Android 14") == "android"
+    assert sg.detect_platform("Happ/1.9 iPhone Darwin") == "ios"
+    assert sg.detect_platform("sing-box 1.10.0") == "ios"
+
+
+def test_windows_profile_has_mixed_and_tun():
+    profile = _profile("windows")
+    types = {item["type"]: item for item in profile["inbounds"]}
+    assert types["tun"]["auto_route"] is True
+    assert types["tun"]["strict_route"] is True
+    mixed = types["mixed"]
+    assert mixed["listen"] == "127.0.0.1"
+    assert mixed["listen_port"] == 2080
+    assert mixed["set_system_proxy"] is True
+
+
+def test_windows_profile_drops_android_package_rules():
+    windows_rules = _profile("windows")["route"]["rules"]
+    android_rules = _profile("android")["route"]["rules"]
+    assert not any("package_name" in rule for rule in windows_rules)
+    assert any("package_name" in rule for rule in android_rules)
+    assert "mixed" not in {item["type"] for item in _profile("android")["inbounds"]}
+
+
+# ---------------------------------------------------------------------------
+# Страницы
+# ---------------------------------------------------------------------------
+
+async def test_connect_page_offers_hiddify_import_on_windows():
+    from aiohttp.test_utils import make_mocked_request
+    from app.web.routes import subscriptions as subscr
+
+    req = make_mocked_request(
+        "GET",
+        "/connect/tok-WIN_1",
+        match_info={"token": "tok-WIN_1"},
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
+    resp = await subscr.handle_connect(req)
+    assert resp.status == 200
+    assert "hiddify://import/" in resp.text
+    assert "#WDTT_VPN" in resp.text
+    assert "Hiddify-Windows-Setup.exe" in resp.text
+    assert "Скопировать ссылку" in resp.text
+
+
+async def test_download_page_windows_block_and_aivpn_spoiler():
+    async with _client() as c:
+        resp = await c.get("/download")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "Hiddify-Windows-Setup.exe" in body
+    assert "aivpn-windows.zip" in body
+    assert "<details" in body
+    assert "aivpn-windows.zip" in body
+
+
+async def test_download_page_renders_stored_aivpn_key():
+    await db.init_db()
+    uid = 970201
+    token = await db.upsert_customer(uid, "pwd-win", int(time.time()) + 86400, "month")
+    async with db.conn() as conn:
+        await conn.execute(
+            "UPDATE customers SET aivpn_uri = ? WHERE telegram_id = ?",
+            ("aivpn://client@1.2.3.4:8443?security=reality#win", uid),
+        )
+    async with _client() as c:
+        resp = await c.get("/download", params={"token": token})
+    assert resp.status_code == 200
+    assert "aivpn://client@1.2.3.4:8443" in resp.text
+
+
+# ---------------------------------------------------------------------------
+# Загрузка клиентов из админки
+# ---------------------------------------------------------------------------
+
+def _admin_headers() -> dict:
+    from app.web.routes.api_v1 import make_session
+
+    admin_id = next(iter(config.ADMIN_IDS))
+    return {"Authorization": "Bearer " + make_session(admin_id, config.TELEGRAM_TOKEN)}
+
+
+async def test_upload_windows_installer(monkeypatch, tmp_path):
+    dest = tmp_path / "Hiddify-Windows-Setup.exe"
+    monkeypatch.setitem(api_admin.UPLOAD_TARGETS, "windows", (dest, ".exe", 250 * 1024 * 1024))
+    async with _client() as c:
+        resp = await c.post(
+            "/api/v1/admin/upload-apk",
+            headers=_admin_headers(),
+            data={"target": "windows"},
+            files={"file": ("Hiddify-Windows-Setup.exe", b"MZsetup", "application/octet-stream")},
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["target"] == "windows"
+    assert dest.read_bytes() == b"MZsetup"
+
+
+async def test_upload_rejects_wrong_extension_and_target(monkeypatch, tmp_path):
+    dest = tmp_path / "aivpn-windows.zip"
+    monkeypatch.setitem(api_admin.UPLOAD_TARGETS, "aivpn", (dest, ".zip", 250 * 1024 * 1024))
+    async with _client() as c:
+        wrong_ext = await c.post(
+            "/api/v1/admin/upload-apk",
+            headers=_admin_headers(),
+            data={"target": "aivpn"},
+            files={"file": ("setup.exe", b"MZ", "application/octet-stream")},
+        )
+        bad_target = await c.post(
+            "/api/v1/admin/upload-apk",
+            headers=_admin_headers(),
+            data={"target": "linux"},
+            files={"file": ("client.zip", b"PK", "application/zip")},
+        )
+    assert wrong_ext.status_code == 400
+    assert bad_target.status_code == 400

@@ -3,7 +3,7 @@ import asyncio
 import time
 
 import db
-import web_app
+from app.web.routes import subscriptions as web_app
 
 
 async def _insert_site_user(site_user_id: int, email: str = "user@example.com") -> None:

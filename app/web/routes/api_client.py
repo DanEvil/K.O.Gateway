@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import json
 import logging
 import re
 import secrets
@@ -159,6 +161,8 @@ async def status(request: Request, uid: int = Depends(current_user)) -> dict:
         "is_paused": paused,
         "paused_at": int(customer.get("paused_at") or 0),
         "low_data_mode": bool(customer.get("low_data_mode")),
+        "expert_mode": bool(customer.get("expert_mode")),
+        "agreed_to_terms_at": int(customer.get("agreed_to_terms_at") or 0),
         "custom_direct_domains": customer.get("custom_direct_domains") or [],
         "plan": {"id": plan.get("id"), "name": plan.get("name"), "days": plan.get("days", 0),
                  "max_devices": max_devices, "price": plan.get("price", 0)},
@@ -272,6 +276,28 @@ async def custom_direct(payload: CustomDirectRequest, request: Request, uid: int
     await db.update_customer_fields(uid, custom_direct_domains=domains)
     await _invalidate_sub(_redis(request), customer.get("sub_token") or customer.get("sub_id") or "")
     return {"ok": True, "domains": domains}
+
+
+class ExpertModeRequest(BaseModel):
+    enabled: bool = True
+
+
+@router.post("/settings/expert")
+async def expert_mode(payload: ExpertModeRequest, request: Request, uid: int = Depends(current_user)) -> dict:
+    """Режим эксперта: расширенные поля конфига и ручные параметры."""
+    await _customer_or_404(uid)
+    await db.update_customer_fields(uid, expert_mode=payload.enabled)
+    await push_event(_redis(request), "info", f"Режим эксперта {'вкл' if payload.enabled else 'выкл'} tg {uid}")
+    return {"ok": True, "expert_mode": payload.enabled}
+
+
+@router.post("/terms/accept")
+async def accept_terms(uid: int = Depends(current_user)) -> dict:
+    """Фиксация согласия с офертой и политикой (agreed_to_terms_at)."""
+    await _customer_or_404(uid)
+    now = int(time.time())
+    await db.update_customer_fields(uid, agreed_to_terms_at=now)
+    return {"ok": True, "agreed_to_terms_at": now}
 
 # ---------------------------------------------------------------------------
 # Email, аккаунт, рефералы, семья
@@ -648,6 +674,67 @@ async def pay_custom(payload: CustomPayRequest, request: Request, uid: int = Dep
     return {"ok": True, "method": "yookassa", "price": price, **payment}
 
 
+class UpgradeDevicesRequest(BaseModel):
+    devices: int = Field(default=2, ge=2, le=10)
+    method: str = "yookassa"
+
+
+@router.post("/subscription/upgrade-devices")
+async def upgrade_devices(
+    payload: UpgradeDevicesRequest,
+    request: Request,
+    uid: int = Depends(current_user),
+) -> dict:
+    """Апгрейд количества устройств: addon-план с days=0, срок не меняется."""
+    customer = await _customer_or_404(uid)
+    from plans import DEVICE_ADDONS_BY_ID
+
+    current_plan = await _plan_for(customer)
+    current_max = int(current_plan.get("max_devices") or 1)
+    if payload.devices <= current_max:
+        raise HTTPException(status_code=409, detail="На текущем тарифе уже не меньше устройств")
+
+    candidates = [
+        item for item in DEVICE_ADDONS_BY_ID.values()
+        if int(item.get("max_devices") or 0) >= payload.devices
+    ]
+    if not candidates:
+        raise HTTPException(status_code=422, detail="Максимум 10 устройств")
+    addon = min(candidates, key=lambda item: int(item.get("max_devices") or 0))
+    price = float(addon.get("price") or 0)
+    plan = {
+        "id": addon["id"],
+        "name": f"{addon.get('name') or addon['id']}",
+        "days": 0,
+        "price": price,
+        "max_devices": int(addon.get("max_devices") or payload.devices),
+    }
+    method = (payload.method or "yookassa").lower()
+    if method == "crypto":
+        from app.services import yookassa_service
+
+        invoice = await yookassa_service.create_crypto_invoice(
+            price, f"Апгрейд устройств {plan['name']}", telegram_id=uid, plan_id=plan["id"]
+        )
+        if not invoice:
+            raise HTTPException(status_code=503, detail="Крипто-шлюз не настроен")
+        return {"ok": True, "method": "crypto", "price": price, "plan": plan, **invoice}
+
+    from app.services import yookassa_service
+
+    payment = await yookassa_service.create_payment(
+        plan,
+        uid,
+        receipt_email=(customer.get("email") or None),
+    )
+    try:
+        await db.add_payment(uid, customer.get("username"), payment["id"], plan["id"], f"{price:.2f}")
+    except Exception:
+        pass
+    await push_event(_redis(request), "info", f"Апгрейд устройств до {plan['max_devices']} tg {uid}")
+    return {"ok": True, "method": "yookassa", "price": price, "plan": plan, **payment}
+
+
 # ---------------------------------------------------------------------------
 # Web Push: аварийная доставка конфигов
 # ---------------------------------------------------------------------------
@@ -675,3 +762,93 @@ async def push_subscribe(payload: PushSubscribeRequest, uid: int = Depends(curre
         log.warning("push subscribe failed: %s", exc)
         raise HTTPException(status_code=503, detail="Не удалось сохранить подписку") from exc
     return {"ok": True, "subscribed": True}
+
+
+# ---------------------------------------------------------------------------
+# Обратная связь Mini App
+# ---------------------------------------------------------------------------
+
+class FeedbackRequest(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(default="", max_length=1000)
+
+
+def _fmt_ts(ts: int) -> str:
+    return time.strftime("%d.%m %H:%M UTC", time.gmtime(ts)) if ts else "—"
+
+
+@router.post("/feedback")
+async def submit_feedback(
+    payload: FeedbackRequest,
+    request: Request,
+    uid: int = Depends(current_user),
+) -> dict:
+    """Оценка 1–5. Ниже 4 — админам уходит диагностическая карточка."""
+    customer = await db.get_customer(uid) or {}
+    plan = await _plan_for(customer) if customer else {}
+    platform = detect_platform(request.headers.get("user-agent"))
+
+    devices = 0
+    limiter = getattr(request.app.state, "device_limiter", None)
+    if limiter is not None:
+        try:
+            devices = await limiter.get_device_count(uid)
+        except Exception:
+            devices = 0
+
+    redis_client = _redis(request)
+    last_sub: dict = {}
+    if redis_client is not None:
+        try:
+            raw = await redis_client.get(f"sub:last:{uid}")
+            if raw:
+                last_sub = json.loads(raw) if isinstance(raw, str) else json.loads(raw.decode("utf-8"))
+        except Exception:
+            last_sub = {}
+
+    record = {
+        "ts": int(time.time()),
+        "telegram_id": uid,
+        "rating": payload.rating,
+        "comment": payload.comment.strip()[:1000],
+        "platform": platform,
+    }
+    if redis_client is not None:
+        try:
+            pipe = redis_client.pipeline()
+            pipe.lpush("feedback:recent", json.dumps(record, ensure_ascii=False))
+            pipe.ltrim("feedback:recent", 0, 199)
+            await pipe.execute()
+        except Exception as exc:
+            log.debug("feedback: redis недоступен: %s", exc)
+
+    await push_event(
+        redis_client,
+        "info",
+        f"Оценка Mini App {payload.rating}/5 от {uid}",
+        rating=payload.rating,
+        platform=platform,
+    )
+
+    if payload.rating < 4:
+        notifier = getattr(request.app.state, "tg_notifier", None)
+        if notifier is not None:
+            plan_name = str(plan.get("name") or customer.get("plan_id") or "—")
+            sub_ts = int(last_sub.get("ts") or 0)
+            sub_platform = str(last_sub.get("platform") or "—")
+            card = "\n".join([
+                "<b>Низкая оценка Mini App</b>",
+                f"Оценка: <b>{payload.rating}/5</b>",
+                f"Пользователь: <code>{uid}</code>",
+                f"Тариф: {html.escape(plan_name)}",
+                f"Платформа: {html.escape(platform or '—')}",
+                f"Устройств активно: {devices}",
+                f"Последний запрос подписки: {_fmt_ts(sub_ts)} ({html.escape(sub_platform)})",
+                f"Комментарий: {html.escape(payload.comment.strip() or '—')}",
+            ])
+            try:
+                await notifier.send_message(card)
+            except Exception as exc:
+                log.warning("feedback: не удалось отправить карточку админам: %s", exc)
+
+    return {"ok": True, "rating": payload.rating}

@@ -11,11 +11,14 @@ __pycache__
 *.log
 *.bak
 *.apk
+*.exe
+*.zip
 .env
 .env.*
 !.env.example
 data
 legacy_archive/
+ios_client/build/
 tests/
 .pytest_cache
 .coverage

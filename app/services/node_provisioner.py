@@ -7,7 +7,7 @@ import logging
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import asyncssh
 
@@ -137,7 +137,18 @@ class NodeProvisioner:
         domain: str = "example.com",
         warp: bool = False,
         extra_commands: list[str] | None = None,
+        progress: Callable[[int, str], Awaitable[None]] | None = None,
     ) -> ProvisionResult:
+        """Развернуть ноду. progress(percent, stage) — для прогресс-бара админки."""
+
+        async def notify(percent: int, stage: str) -> None:
+            if progress is None:
+                return
+            try:
+                await progress(percent, stage)
+            except Exception:  # прогресс не должен ломать установку
+                log.debug("provision: progress callback failed", exc_info=True)
+
         connect_kwargs: dict[str, Any] = {
             "host": host,
             "port": int(port),
@@ -151,28 +162,36 @@ class NodeProvisioner:
             connect_kwargs["client_keys"] = [asyncssh.import_private_key(private_key)]
 
         log.info("provision: connecting to %s@%s:%s", username, host, port)
+        await notify(5, "ssh-connect")
         try:
             async with asyncssh.connect(**connect_kwargs) as conn:
+                await notify(15, "connected")
                 steps: list[StepResult] = []
                 script_step = await self._run_setup_script(conn, domain=domain, warp=warp)
                 if script_step is not None:
                     steps.append(script_step)
-                    for name, command in (
+                    checks = (
                         ("docker", "docker --version"),
                         ("xray", "xray version"),
                         ("sing-box", "sing-box version"),
                         ("hysteria2", "hysteria version"),
-                    ):
+                    )
+                    for index, (name, command) in enumerate(checks, start=1):
                         steps.append(await self._run(conn, name, command))
+                        await notify(15 + int(70 * index / len(checks)), name)
                 else:
-                    for name, command in INSTALL_STEPS:
+                    for index, (name, command) in enumerate(INSTALL_STEPS, start=1):
                         steps.append(await self._run(conn, name, command))
+                        await notify(15 + int(70 * index / len(INSTALL_STEPS)), name)
                 for index, command in enumerate(extra_commands or [], start=1):
                     steps.append(await self._run(conn, f"extra-{index}", command))
+                await notify(95, "finalize")
                 ok = all(step.ok for step in steps)
+                await notify(100, "done" if ok else "failed")
                 return ProvisionResult(host=host, ok=ok, steps=steps)
         except (asyncssh.Error, OSError) as exc:
             log.warning("provision: SSH connection to %s failed: %s", host, exc)
+            await notify(100, "failed")
             return ProvisionResult(
                 host=host,
                 ok=False,

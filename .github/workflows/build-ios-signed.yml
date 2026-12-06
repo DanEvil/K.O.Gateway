@@ -1,0 +1,122 @@
+name: Build iOS (signed, TestFlight)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: macos-14
+    timeout-minutes: 120
+    environment: ios-release
+
+    env:
+      DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+      APP_BUNDLE_ID: ${{ secrets.APP_BUNDLE_ID }}
+      EXT_BUNDLE_ID: ${{ secrets.EXT_BUNDLE_ID }}
+      APP_GROUP_ID: ${{ secrets.APP_GROUP_ID }}
+      APP_PROFILE_NAME: ${{ secrets.APP_PROFILE_NAME }}
+      EXT_PROFILE_NAME: ${{ secrets.EXT_PROFILE_NAME }}
+      BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+      P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+      APP_PROFILE_BASE64: ${{ secrets.APP_PROFILE_BASE64 }}
+      EXT_PROFILE_BASE64: ${{ secrets.EXT_PROFILE_BASE64 }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 15.4
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.1"
+
+      - name: Cache sing-box checkout
+        uses: actions/cache@v4
+        with:
+          path: ios_client/build/libbox
+          key: libbox-${{ runner.os }}-v1.12.8
+
+      - name: Build Libbox.xcframework
+        run: bash ios_client/scripts/build_libbox.sh
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Configure signing
+        working-directory: ios_client
+        run: python3 scripts/configure_signing.py
+
+      - name: Import certificate and profiles
+        env:
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          python3 -c "import base64,os;open(os.environ['RUNNER_TEMP']+'/cert.p12','wb').write(base64.b64decode(os.environ['BUILD_CERTIFICATE_BASE64']))"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+          PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILES_DIR"
+          python3 -c "import base64,os;open(os.environ['RUNNER_TEMP']+'/app.mobileprovision','wb').write(base64.b64decode(os.environ['APP_PROFILE_BASE64']))"
+          python3 -c "import base64,os;open(os.environ['RUNNER_TEMP']+'/ext.mobileprovision','wb').write(base64.b64decode(os.environ['EXT_PROFILE_BASE64']))"
+          cp "$RUNNER_TEMP/app.mobileprovision" "$PROFILES_DIR/app.mobileprovision"
+          cp "$RUNNER_TEMP/ext.mobileprovision" "$PROFILES_DIR/ext.mobileprovision"
+
+      - name: Generate Xcode project
+        working-directory: ios_client
+        run: xcodegen generate
+
+      - name: Archive
+        working-directory: ios_client
+        run: |
+          xcodebuild \
+            -project RawlineIOS.xcodeproj \
+            -scheme RawlineIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath build/RawlineIOS.xcarchive \
+            -allowProvisioningUpdates \
+            archive
+
+      - name: Export IPA
+        working-directory: ios_client
+        run: |
+          xcodebuild \
+            -exportArchive \
+            -archivePath build/RawlineIOS.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -exportPath build/export \
+            -allowProvisioningUpdates
+
+      - name: Upload to TestFlight
+        working-directory: ios_client
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/private_keys"
+          python3 -c "import base64,os;open(os.path.expanduser('~')+'/private_keys/AuthKey_'+os.environ['ASC_KEY_ID']+'.p8','wb').write(base64.b64decode(os.environ['ASC_KEY_BASE64']))"
+          xcrun altool \
+            --upload-app \
+            --type ios \
+            --file build/export/RawlineIOS.ipa \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID" \
+            --verbose
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RawlineIOS-signed
+          path: ios_client/build/export/RawlineIOS.ipa
+          retention-days: 30

@@ -112,6 +112,27 @@
   }
   window.copyLink = copy;
 
+  // Копирование PowerShell-команды: текст берём из code-блока, кнопка
+  // подтверждает визуально и тактильно (Telegram haptics).
+  window.copyPs = async function (btn) {
+    const box = btn && btn.parentElement ? btn.parentElement.querySelector('.ps-cmd') : null;
+    const text = box ? box.textContent : '';
+    if (!text) return;
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(text);
+      else throw new Error('no clipboard');
+      if (tg) tg.HapticFeedback.notificationOccurred('success');
+      if (btn) {
+        const label = btn.textContent;
+        btn.textContent = '✅ Скопировано';
+        btn.classList.add('copied');
+        setTimeout(() => { btn.textContent = label; btn.classList.remove('copied'); }, 1600);
+      }
+    } catch (e) {
+      toast(text);
+    }
+  };
+
   // Данные с сервера НЕ подставляем внутрь inline-JS: кавычка в URL/plan_id
   // ломала JS-строку и давала XSS. Значения лежат в data-атрибутах,
   // а клики обрабатываются делегированием.
@@ -286,23 +307,49 @@
     try { return (tg && tg.platform) || ''; } catch (_) { return ''; }
   }
 
+  function isWindowsClient() {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    return /Windows NT|Win64|WOW64/i.test(ua);
+  }
+
   function connectCardHtml() {
     if (!me || !me.active || !me.connect_url) return '';
     const p = tgPlatform();
     const isIOS = p === 'ios';
+    const isWin = isWindowsClient();
     const apkLink = me.bot_username ? `https://t.me/${esc(me.bot_username)}?start=get_apk` : '';
     let btns = '';
-    if (isIOS) {
+    if (isWin) {
+      btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить в 1 клик</button>`;
+      btns += `<button class="btn secondary" data-open="/static/downloads/Hiddify-Windows-Setup.exe">2. 🪟 Скачать Hiddify для Windows (.exe)</button>`;
+      btns += `<button class="btn secondary" data-aivpn>🛡 Резерв AIVPN (маскировка под звонки)</button>`;
+      btns += `<details class="win-reserve"><summary>Резервный ключ AIVPN и портативный клиент</summary>
+        ${me.aivpn_uri
+          ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(me.aivpn_uri)}</span><span class="copy" data-copy="${esc(me.aivpn_uri)}">копировать</span></div>`
+          : '<p class="note" style="text-align:left;margin:10px 0 0">Ключ появится после первого запроса подписки на ноде с AIVPN.</p>'}
+        <button class="btn secondary" style="margin-top:10px" data-open="/static/downloads/aivpn-windows.zip">⬇️ Скачать aivpn-windows.zip (портативный)</button>
+      </details>`;
+      if (me.windows_ps_command) {
+        btns += `<details class="win-reserve"><summary>💻 Запуск через PowerShell без установки программ</summary>
+          <p class="note" style="text-align:left;margin:10px 0 6px">Откройте PowerShell и вставьте команду: клиент скачается во временную папку, конфиг подтянется сам. Для полного TUN-режима запустите PowerShell от администратора.</p>
+          <code class="ps-cmd">${esc(me.windows_ps_command)}</code>
+          <button class="btn secondary" style="margin-top:8px" onclick="copyPs(this)">📋 Скопировать команду</button>
+        </details>`;
+      }
+    } else if (isIOS) {
       btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить (Happ)</button>`;
       btns += `<button class="btn secondary" data-openflux>2. 🛡 Жёсткие белые списки (OpenFlux TestFlight)</button>`;
     } else {
       if (apkLink) btns += `<button class="btn secondary" data-tglink="${apkLink}">1. 📲 Скачать Rawline (.apk)</button>`;
       btns += `<button class="btn" data-open="${esc(me.connect_url)}">${apkLink ? '2' : '1'}. ⚡ Подключить в 1 клик</button>`;
+      btns += `<button class="btn secondary" data-aivpn>🛡 Резерв AIVPN (маскировка под звонки)</button>`;
     }
     btns += `<button class="btn secondary" data-copy="${esc(me.sub_url || '')}">📋 Скопировать ссылку подписки</button>`;
-    return `<div class="card" style="border-color:var(--accent,#3b82f6)">
-      <h3>🔄 Обновите приложение</h3>
-      <p class="note" style="text-align:left;margin:0 0 6px">Все оплаченные дни сохраняются. Подключитесь в новом приложении в 1 клик:</p>
+    return `<div class="card" style="border-color:var(--accent,#e01e2b)">
+      <h3>${isWin ? '🪟 Подключение Windows' : '🔄 Обновите приложение'}</h3>
+      <p class="note" style="text-align:left;margin:0 0 6px">${isWin
+        ? 'TUN работает с правами администратора, системный прокси — без них. DNS Windows перехватывается в обоих режимах, утечек нет.'
+        : 'Все оплаченные дни сохраняются. Подключитесь в новом приложении в 1 клик:'}</p>
       ${btns}</div>`;
   }
 
@@ -324,7 +371,27 @@
     overlay.querySelector('#ofx-close').onclick = () => overlay.remove();
     overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
   };
+  // Модалка AIVPN (Android / Windows / Linux). На iOS скрыта — нет в App Store.
+  window.aivpnModal = function () {
+    const uri = (me && me.aivpn_uri) || '';
+    const overlay = document.createElement('div');
+    overlay.id = 'aivpn-modal';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px';
+    overlay.innerHTML = `<div class="card" style="max-width:400px;width:100%">
+      <h3>🛡 Резерв AIVPN</h3>
+      <p class="note" style="text-align:left">Канал маскируется под голосовые звонки — выживает там, где режут обычный трафик.</p>
+      ${uri
+        ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(uri)}</span><span class="copy" data-copy="${esc(uri)}">копировать</span></div>`
+        : '<p class="note" style="text-align:left">Ключ появится после первого запроса подписки на ноде с AIVPN.</p>'}
+      <button class="btn secondary" id="aivpn-close" style="margin-top:12px">Закрыть</button>
+    </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector('#aivpn-close').onclick = () => overlay.remove();
+    overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  };
   document.addEventListener('click', (e) => {
+    const aiv = e.target.closest('[data-aivpn]');
+    if (aiv) { window.aivpnModal(); return; }
     const ofx = e.target.closest('[data-openflux]');
     if (ofx) { window.openFluxModal(); return; }
     const tgl = e.target.closest('[data-tglink]');
@@ -458,8 +525,49 @@
       `<div class="card"><h3>🛡 Ручной резерв (reserve-manual)</h3>
         <p class="note" style="text-align:left">Если основной канал не работает, откройте приложение → группа <b>reserve-manual</b> → выберите TrustTunnel, S3 Bypass, AmneziaWG, AnyTLS, MRTT/FreeTurn или DNS-туннель (SlipStream/DNSTT). Эти каналы медленнее, но проходят при жёстких белых списках.</p></div>
       <div class="card"><h3>🏦 Банки и маркетплейсы</h3>
-        <p class="note" style="text-align:left">Сбербанк, Т-Банк, Озон, Wildberries, Госуслуги и домены <b>.ru/.рф/.su</b> идут напрямую, минуя VPN, и резолвятся через Яндекс DNS <b>77.88.8.8</b>. Свои сайты можно добавить на главной в «Мои сайты без VPN».</p></div>`;
+        <p class="note" style="text-align:left">Сбербанк, Т-Банк, Озон, Wildberries, Госуслуги и домены <b>.ru/.рф/.su</b> идут напрямую, минуя VPN, и резолвятся через Яндекс DNS <b>77.88.8.8</b>. Свои сайты можно добавить на главной в «Мои сайты без VPN».</p></div>` +
+      `<div class="card" id="feedback-card">
+        <h3>Оцените приложение</h3>
+        <p class="note" style="margin:0 0 10px">Одно нажатие — и мы увидим, где болит. Ниже 4 баллов карточка сразу уходит инженеру.</p>
+        <div class="fb-stars" id="fb-stars" role="group" aria-label="Оценка приложения">
+          ${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-star="${n}" aria-label="${n} из 5">★</button>`).join('')}
+        </div>
+        <textarea class="inp" id="fb-comment" rows="2" maxlength="1000" placeholder="Что улучшить? Необязательно"></textarea>
+        <button class="btn secondary" id="fb-send" onclick="sendFeedback(this)">Отправить оценку</button>
+      </div>`;
   }
+
+  let fbRating = 0;
+  window.fbPick = function (n) {
+    fbRating = n;
+    document.querySelectorAll('#fb-stars button').forEach((b) => {
+      b.classList.toggle('on', Number(b.dataset.star) <= n);
+    });
+  };
+  document.addEventListener('click', (e) => {
+    const star = e.target.closest('#fb-stars [data-star]');
+    if (star) window.fbPick(Number(star.dataset.star));
+  });
+  window.sendFeedback = async function (btn) {
+    if (!fbRating) { toast('Выберите оценку от 1 до 5'); return; }
+    const box = document.getElementById('fb-comment');
+    const comment = box ? box.value.trim() : '';
+    if (btn) btn.disabled = true;
+    try {
+      await api('/api/v1/feedback', {
+        method: 'POST',
+        body: JSON.stringify({ rating: fbRating, comment }),
+      });
+      toast('Спасибо! Оценка отправлена');
+      if (box) box.value = '';
+      fbRating = 0;
+      document.querySelectorAll('#fb-stars button').forEach((b) => b.classList.remove('on'));
+    } catch (e) {
+      toast(e.message || 'Не удалось отправить');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
 
   async function helpDeviceHtml(key) {
     let data = null;
@@ -535,6 +643,16 @@
         <input id="srv_pass" class="inp" type="password" placeholder="Пароль SSH" autocomplete="off">
         <button class="btn" style="margin-top:10px" onclick="adminAddServer(this)">🚀 Установить панель на сервер</button>
         <p class="note" style="margin-top:8px">Установка занимает 2–10 минут: панель скачается, поднимется, сменятся дефолтные логин/пароль, выставится лимит. Логин и пароль панели покажутся в списке установок.</p></div>
+       <div class="card"><h3>⚡ Авто-деплой ноды (фон + прогресс)</h3>
+        <input id="prov_host" class="inp" placeholder="IP новой ноды" autocomplete="off">
+        <input id="prov_name" class="inp" placeholder="Имя ноды (например, de3)" autocomplete="off">
+        <input id="prov_domain" class="inp" placeholder="Домен для SNI" value="example.com" autocomplete="off">
+        <input id="prov_pass" class="inp" type="password" placeholder="Пароль SSH" autocomplete="off">
+        <button class="btn" style="margin-top:10px" onclick="adminProvision(this)">🚀 Запустить деплой</button>
+        <div class="prov-box" id="prov_box" hidden>
+          <div class="prov-track"><div class="prov-fill" id="prov_fill" style="width:0%"></div></div>
+          <p class="note" id="prov_note" style="margin:6px 0 0"></p>
+        </div></div>
        <div class="card"><h3>Установки серверов</h3>${installs}</div>
        <div class="card"><h3>📞 VK-звонки (хеши)</h3>
         <p class="note">Новым клиентам сразу выдаётся по 4 VK-вызова (vk_hash) с ротацией VK-аккаунтов; панель ограничивает максимум в 4 на профиль. Кнопка ниже добивает хеши до 4 всем старым активным клиентам (работает фоном, результат — в логе бота).</p>
@@ -550,6 +668,52 @@
         <p class="note">🪟 Ссылка на приложение <b>PWDTT</b> (Windows) — попадает в подписку, инструкции и на сайт. Пустое поле — сброс на дефолт.</p>
         <input id="win_url" class="inp" value="${esc(st.app_windows_url || '')}" placeholder="https://…/pwdtt-client-windows-amd64.exe" autocomplete="off" style="margin-top:8px">
         <button class="btn" style="margin-top:8px" onclick="adminSaveWindows(this)">💾 Сохранить ссылку PWDTT</button></div>`;
+  }
+
+  let provTimer = null;
+  window.adminProvision = async function (btn) {
+    const host = (document.getElementById('prov_host').value || '').trim();
+    const name = (document.getElementById('prov_name').value || '').trim();
+    const domain = (document.getElementById('prov_domain').value || 'example.com').trim();
+    const password = (document.getElementById('prov_pass').value || '').trim();
+    if (!host) { toast('Укажите IP ноды'); return; }
+    btn.disabled = true;
+    try {
+      const r = await api('/api/v1/admin/nodes/provision', {
+        method: 'POST',
+        body: JSON.stringify({
+          host, name: name || null, domain, password: password || null,
+          async_mode: true,
+        }),
+      });
+      const box = document.getElementById('prov_box');
+      if (box) box.hidden = false;
+      toast('Деплой запущен');
+      pollProvision(r.task_id);
+    } catch (e) { toast(e.message); btn.disabled = false; }
+  };
+
+  function pollProvision(taskId) {
+    clearInterval(provTimer);
+    const tick = async () => {
+      try {
+        const s = await api('/api/v1/admin/nodes/provision-status/' + encodeURIComponent(taskId));
+        const fill = document.getElementById('prov_fill');
+        const note = document.getElementById('prov_note');
+        if (fill) fill.style.width = (s.percent || 0) + '%';
+        if (note) note.textContent = (s.stage || '') + ' · ' + (s.percent || 0) + '%';
+        if (s.status === 'done' || s.status === 'failed') {
+          clearInterval(provTimer);
+          toast(s.status === 'done' ? '✅ Нода развёрнута' : '⚠️ Деплой не удался');
+          render();
+        }
+      } catch (e) {
+        clearInterval(provTimer);
+        toast(e.message);
+      }
+    };
+    tick();
+    provTimer = setInterval(tick, 3000);
   }
 
   window.adminAddServer = async function (btn) {
@@ -883,6 +1047,8 @@
       </div>
       <div class="toggle-row"><div>🪫 Экономный режим<br><small class="note">меньше фоновых обновлений</small></div>
         <label class="switch"><input type="checkbox" ${me.low_data_mode ? 'checked' : ''} onchange="setLowData(this.checked)"><span></span></label></div>
+      <div class="toggle-row"><div>🧠 Режим эксперта<br><small class="note">сырые параметры и диагностика</small></div>
+        <label class="switch"><input type="checkbox" ${me.expert_mode ? 'checked' : ''} onchange="setExpertMode(this.checked)"><span></span></label></div>
       <div class="ctrl-grid">
         <button class="btn secondary" onclick="editDomains()">🌐 Сайты без VPN</button>
         <button class="btn secondary" onclick="linkEmail()">✉️ Email (+2 дня)</button>
@@ -911,6 +1077,14 @@
     } catch (e) { toast(e.message); }
   };
 
+  window.setExpertMode = async function (enabled) {
+    try {
+      await api('/api/v1/settings/expert', { method: 'POST', body: JSON.stringify({ enabled }) });
+      if (me) me.expert_mode = enabled;
+      toast(enabled ? 'Режим эксперта включён' : 'Режим эксперта выключен');
+    } catch (e) { toast(e.message); }
+  };
+
   function urlBase64ToUint8Array(value) {
     const padding = '='.repeat((4 - (value.length % 4)) % 4);
     const base64 = (value + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -920,9 +1094,24 @@
     return output;
   }
 
+  function isIosSafari() {
+    const ua = navigator.userAgent || '';
+    const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (!ios) return false;
+    const standalone = window.navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    return { ios: true, standalone: !!standalone };
+  }
+
   window.enablePush = async function (btn) {
+    const ios = isIosSafari();
+    if (ios && !ios.standalone) {
+      // На iOS push работает только из установленного на «Домой» PWA.
+      toast('На iPhone: «Поделиться» → «На экран Домой», затем откройте приложение с иконки');
+      return;
+    }
     if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-      toast('Браузер не поддерживает Web Push');
+      toast(ios ? 'Откройте приложение с иконки на экране «Домой»' : 'Браузер не поддерживает Web Push');
       return;
     }
     btn.disabled = true;
@@ -1036,8 +1225,42 @@
       </select>
       <div class="toggle-row"><div>Автопродление ЮKassa<br><small class="note">За 24 ч до конца, если карта сохранена</small></div>
         <label class="switch"><input type="checkbox" id="ctor_autorenew" onchange="setAutoRenew(this.checked)"><span></span></label></div>
+      <label class="terms-check"><input type="checkbox" id="ctor_terms" ${me && me.agreed_to_terms_at ? 'checked' : ''}>
+        <span>Принимаю <a href="/terms" target="_blank" rel="noopener">оферту</a> и <a href="/privacy" target="_blank" rel="noopener">политику конфиденциальности</a></span></label>
       <button class="btn" style="margin-top:10px" onclick="ctorPay(this)">Оформить</button>
+      <button class="btn secondary" style="margin-top:8px" onclick="upgradeDevices(this)">⬆️ Только докупить устройства</button>
       <p class="note">Итоговая цена рассчитывается на сервере с учётом промокода.</p></div>`;
+  }
+
+  window.upgradeDevices = async function (btn) {
+    const devices = Number((document.getElementById('ctor_d') || {}).value || 2);
+    btn.disabled = true;
+    try {
+      await ensureTerms();
+      const method = (document.getElementById('ctor_method') || {}).value || 'yookassa';
+      const r = await api('/api/v1/subscription/upgrade-devices', {
+        method: 'POST',
+        body: JSON.stringify({ devices, method }),
+      });
+      if (r.url) {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && tg.openLink) tg.openLink(r.url); else location.href = r.url;
+      } else {
+        toast('Счёт на ' + (r.price || '') + ' ₽ создан');
+      }
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  };
+
+  async function ensureTerms() {
+    const box = document.getElementById('ctor_terms');
+    if (box && !box.checked) throw new Error('Подтвердите согласие с офертой');
+    if (me && !me.agreed_to_terms_at) {
+      try {
+        const t = await api('/api/v1/terms/accept', { method: 'POST', body: '{}' });
+        me.agreed_to_terms_at = t.agreed_to_terms_at || Math.floor(Date.now() / 1000);
+      } catch (_) { /* отметка не должна блокировать оплату */ }
+    }
   }
 
   window.setAutoRenew = async function (enabled) {
@@ -1058,6 +1281,7 @@
   window.ctorPay = async function (btn) {
     btn.disabled = true; btn.textContent = '⏳ Создаём платёж…';
     try {
+      await ensureTerms();
       const body = {
         months: Number(document.getElementById('ctor_m').value),
         devices: Number(document.getElementById('ctor_d').value),
@@ -1145,9 +1369,16 @@
       <button class="btn" style="margin-top:8px" onclick="pushEmergency(this)">📨 Отправить всем устройствам</button>
       <p class="note">Доставка через FCM/APNs. Клиент сохранит конфиг в Cache Storage и покажет уведомление.</p></div>`;
 
-    html += `<div class="card"><h3>📦 Загрузить Rawline.apk</h3>
-      <input id="apk_file" type="file" accept=".apk,application/vnd.android.package-archive" class="inp">
-      <button class="btn" style="margin-top:8px" onclick="uploadApk(this)">⬆️ Загрузить</button></div>`;
+    html += `<div class="card"><h3>📦 Загрузка клиентов</h3>
+      <select id="apk_target" class="inp">
+        <option value="android">Rawline.apk — Android</option>
+        <option value="windows">Hiddify-Windows-Setup.exe — Windows</option>
+        <option value="aivpn">aivpn-windows.zip — портативный AIVPN</option>
+        <option value="singbox">sing-box-windows.zip — ядро для PowerShell-клиента</option>
+      </select>
+      <input id="apk_file" type="file" accept=".apk,.exe,.zip" class="inp" style="margin-top:8px">
+      <button class="btn" style="margin-top:8px" onclick="uploadApk(this)">⬆️ Загрузить</button>
+      <p class="note">Файл встаёт на своё место в /static/downloads и сразу раздаётся клиентам.</p></div>`;
     return html;
   }
 
@@ -1214,17 +1445,19 @@
 
   window.uploadApk = async function (btn) {
     const input = document.getElementById('apk_file');
-    if (!input || !input.files || !input.files[0]) { toast('Выберите .apk файл'); return; }
+    const target = document.getElementById('apk_target');
+    if (!input || !input.files || !input.files[0]) { toast('Выберите файл клиента'); return; }
     btn.disabled = true; btn.textContent = '⏳ Загружаем…';
     try {
       const form = new FormData();
       form.append('file', input.files[0]);
+      form.append('target', target ? target.value : 'android');
       const headers = {};
       if (token) headers['Authorization'] = 'Bearer ' + token;
       const r = await fetch('/api/v1/admin/upload-apk', { method: 'POST', body: form, headers });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || data.detail || ('HTTP ' + r.status));
-      toast('APK загружен: ' + (data.size || 0) + ' байт');
+      toast('Загружено: ' + (data.target || 'файл') + ', ' + (data.size || 0) + ' байт');
     } catch (e) { toast(e.message); }
     finally { btn.disabled = false; btn.textContent = '⬆️ Загрузить'; }
   };

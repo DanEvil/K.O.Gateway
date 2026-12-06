@@ -7,8 +7,8 @@ from urllib.parse import urlencode
 import pytest
 from aiohttp import web
 
-import web_app
-from web_app import TELEGRAM_TOKEN
+from app.web.routes import subscriptions as web_app
+from app.web.routes.subscriptions import TELEGRAM_TOKEN
 
 
 def _make_init_data(user: dict, token: str) -> str:

@@ -250,7 +250,7 @@ def _page(title: str, body: str, session: dict | None = None, active: str = "", 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a0a0c">
+<meta name="theme-color" content="#090D16">
 <meta name="description" content="{html.escape(BRAND)} — управление подпиской, подключение и оплата">
 <meta property="og:title" content="{html.escape(title)} — {html.escape(BRAND)}">
 <meta property="og:description" content="Подписка и подключение без VPN: Android, iOS, Windows">
@@ -1057,11 +1057,11 @@ async def handle_yookassa_webhook(request: web.Request) -> web.Response:
     """Вебхук ЮKassa — триггер для fulfillment (проверяем через API).
 
     Защита: IP-белый список ЮKassa, rate-limit на IP, валидация формата
-    payment_id и дедупликация — те же правила, что в webhook.py.
+    payment_id и дедупликация — те же правила, что в webhooks.py.
     """
     peer = request.remote or "?"
     if not WEBHOOK_SKIP_IP_CHECK:
-        from webhook import is_yookassa_ip
+        from app.web.routes.webhooks import is_yookassa_ip
         if not is_yookassa_ip(peer):
             log.warning("site webhook: отклонён запрос с не-ЮKassa IP %s", peer)
             return web.Response(status=403, text="forbidden")
@@ -1648,16 +1648,23 @@ async def handle_connect(request: web.Request) -> web.Response:
 <title>Подключение — {brand}</title>
 <style>
 :root{{color-scheme:dark}}
+*{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-background:#0f1115;color:#e8eaf0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:20px;box-sizing:border-box}}
-.card{{max-width:420px;width:100%;background:#171a21;border:1px solid #262b36;border-radius:16px;padding:24px}}
-h1{{font-size:20px;margin:0 0 6px}}
-p.sub{{color:#9aa3b2;font-size:14px;margin:0 0 18px;word-break:break-all}}
-.btn{{display:block;width:100%;margin-top:10px;padding:13px;border-radius:12px;border:0;cursor:pointer;
-font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing:border-box}}
-.btn.primary{{background:#3b82f6;color:#fff}}
-.btn.secondary{{background:#232833;color:#e8eaf0;border:1px solid #323947}}
-.note{{font-size:12px;color:#6b7280;margin-top:16px;text-align:center}}
+background:radial-gradient(700px 340px at 50% -12%,rgba(224,30,43,.17),transparent 62%),#090D16;
+color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+padding:20px;-webkit-font-smoothing:antialiased}}
+.card{{max-width:420px;width:100%;background:linear-gradient(180deg,#182136,#131a2a);
+border:1px solid rgba(255,255,255,.07);border-radius:20px;padding:24px;
+box-shadow:0 24px 60px -30px rgba(0,0,0,.95)}}
+h1{{font-size:20px;letter-spacing:-.02em;margin:0 0 8px}}
+p.sub{{color:#8b8b95;font-size:12px;line-height:1.5;margin:0 0 18px;word-break:break-all;
+font-family:ui-monospace,"SF Mono",Consolas,monospace}}
+.btn{{display:block;width:100%;margin-top:10px;padding:14px;border-radius:14px;border:1px solid transparent;
+cursor:pointer;font-size:14.5px;font-weight:650;text-decoration:none;text-align:center;box-sizing:border-box}}
+.btn.primary{{background:linear-gradient(180deg,#ef2434,#c2141f);color:#fff;
+box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
+.btn.secondary{{background:rgba(255,255,255,.055);color:#f5f5f7;border-color:rgba(255,255,255,.12);font-weight:600}}
+.note{{font-size:11.5px;line-height:1.5;color:#8b8b95;margin-top:18px;text-align:center}}
 </style></head><body>
 <div class="card">
 <h1>⚡ Подключение в 1 клик</h1>
@@ -1673,9 +1680,13 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
   var ua = navigator.userAgent || '';
   var isIOS = /iPhone|iPad|Darwin|Happ|sing-box|Streisand/i.test(ua);
   var isAndroid = /Android|Rawline/i.test(ua);
+  var isWindows = /Windows NT|Win64|WOW64|v2rayN|Nekoray|Clash|Hiddify/i.test(ua);
+  var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
   var deep = isIOS
     ? 'happ://add/' + subUrl
-    : 'rawline://install-config?url=' + encodeURIComponent(subUrl) + '&name=VPN';
+    : isWindows
+      ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
+      : 'rawline://install-config?url=' + encodeURIComponent(subUrl) + '&name=VPN';
   var btns = [];
   if (isAndroid) {{
     btns.push(['⚡ Открыть в Rawline', deep, 'primary']);
@@ -1687,6 +1698,10 @@ font-size:15px;font-weight:600;text-decoration:none;text-align:center;box-sizing
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
     btns.push(['🧩 Резерв: sing-box (ручной импорт)', 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl), 'secondary']);
+  }} else if (isWindows) {{
+    btns.push(['⚡ Импортировать в Hiddify', deep, 'primary']);
+    btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
+    btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
   }} else {{
     btns.push(['⚡ Открыть подписку', deep, 'primary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);

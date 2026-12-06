@@ -381,9 +381,12 @@ async def init_db() -> None:
             "last_promise_at": "INTEGER NOT NULL DEFAULT 0",
             "custom_direct_domains": "TEXT NOT NULL DEFAULT '[]'",
             "low_data_mode": "INTEGER NOT NULL DEFAULT 0",
+            "expert_mode": "INTEGER NOT NULL DEFAULT 0",
+            "aivpn_uri": "TEXT",
             "utm_source": "TEXT",
             "ref_percent": "INTEGER NOT NULL DEFAULT 0",
             "yookassa_payment_method_id": "TEXT",
+            "agreed_to_terms_at": "INTEGER NOT NULL DEFAULT 0",
         }
         for column, ddl in customer_columns.items():
             if column not in cols:
@@ -426,10 +429,21 @@ async def init_db() -> None:
             "country_code": "TEXT",
             "latitude": "REAL",
             "longitude": "REAL",
+            "aivpn_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "aivpn_port": "INTEGER NOT NULL DEFAULT 8443",
+            "aivpn_relay_port": "INTEGER NOT NULL DEFAULT 8001",
+            # Аренда VPS: срок оплаты и месячная стоимость.
+            "paid_until": "DATETIME",
+            "monthly_cost_rub": "REAL NOT NULL DEFAULT 0",
+            "rent_notified_5d": "INTEGER NOT NULL DEFAULT 0",
+            "rent_notified_1d": "INTEGER NOT NULL DEFAULT 0",
         }
         for column, ddl in server_columns.items():
             if column not in scols:
                 await db.execute(f"ALTER TABLE servers ADD COLUMN {column} {ddl}")
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_servers_paid_until ON servers(paid_until)"
+        )
 
         # Промокоды (Этап 2)
         await db.execute(
@@ -480,6 +494,10 @@ async def init_db() -> None:
         # Личные кабинеты и webhook часто выбирают платежи по пользователю/статусу
         await db.execute("CREATE INDEX IF NOT EXISTS idx_payments_telegram ON payments(telegram_id, created_at)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status, created_at)")
+        # Этап 1 (нагрузка): выборка ноды клиента, сверка выдач и отчёты по оплатам
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_customers_server ON customers(server_id)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON payments(paid_at)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_fulfillments_status ON fulfillments(status)")
 
         # Таблицы сайта (личный кабинет): аккаунты и коды привязки Telegram
         await db.executescript(
@@ -1503,6 +1521,45 @@ async def get_server(server_id: int) -> dict | None:
         return _decrypt_server(dict(row)) if row else None
 
 
+# Флаги напоминаний об аренде: whitelist для динамического UPDATE.
+_RENT_FLAGS = {"rent_notified_5d", "rent_notified_1d"}
+
+
+async def set_server_rent(
+    server_id: int,
+    paid_until: str | None,
+    monthly_cost_rub: float = 0.0,
+) -> bool:
+    """Записать срок оплаты VPS. Новый срок сбрасывает флаги напоминаний."""
+    async with conn() as db:
+        cur = await db.execute(
+            "UPDATE servers SET paid_until = ?, monthly_cost_rub = ?, "
+            "rent_notified_5d = 0, rent_notified_1d = 0 WHERE id = ?",
+            (paid_until, float(monthly_cost_rub or 0.0), int(server_id)),
+        )
+        return cur.rowcount > 0
+
+
+async def list_server_rents() -> list[dict]:
+    """Все ноды с полями аренды (без секретов панели)."""
+    async with conn() as db:
+        cur = await db.execute(
+            "SELECT id, name, base_url, paid_until, monthly_cost_rub, "
+            "rent_notified_5d, rent_notified_1d FROM servers ORDER BY id"
+        )
+        return [dict(row) for row in await cur.fetchall()]
+
+
+async def mark_server_rent_notified(server_id: int, flag: str) -> None:
+    if flag not in _RENT_FLAGS:
+        raise ValueError(f"unknown rent flag: {flag}")
+    async with conn() as db:
+        await db.execute(
+            f"UPDATE servers SET {flag} = 1 WHERE id = ?",  # noqa: S608 — flag из whitelist
+            (int(server_id),),
+        )
+
+
 async def delete_server(server_id: int) -> None:
     async with conn() as db:
         await db.execute("DELETE FROM servers WHERE id = ?", (server_id,))
@@ -1528,6 +1585,30 @@ async def backfill_customer_servers(server_id: int) -> None:
             "WHERE server_id IS NULL AND wdtt_password IS NOT NULL",
             (server_id,),
         )
+
+
+async def migrate_customers_server(source_id: int, target_id: int) -> list[dict]:
+    """Перенести активные подписки с одной ноды на другую.
+
+    Возвращает список затронутых клиентов (telegram_id + токены), чтобы
+    вызывающий код сбросил кэш подписок. Один UPDATE в транзакции conn().
+    """
+    now = int(time.time())
+    async with conn() as db:
+        cur = await db.execute(
+            "SELECT telegram_id, sub_token, sub_id FROM customers "
+            "WHERE server_id = ? AND wdtt_password IS NOT NULL AND expires_at > ?",
+            (source_id, now),
+        )
+        rows = [dict(row) for row in await cur.fetchall()]
+        if not rows:
+            return []
+        await db.execute(
+            "UPDATE customers SET server_id = ? "
+            "WHERE server_id = ? AND wdtt_password IS NOT NULL AND expires_at > ?",
+            (target_id, source_id, now),
+        )
+    return rows
 
 
 # ---------- VK-аккаунты и учёт выданных хешей ----------
@@ -1983,6 +2064,7 @@ async def get_uninitialized_vk_customers() -> list[dict]:
 _CUSTOMER_UPDATABLE = {
     "expires_at",
     "plan_id",
+    "server_id",
     "sub_token",
     "email",
     "wdtt_password",
@@ -1994,6 +2076,9 @@ _CUSTOMER_UPDATABLE = {
     "last_promise_at",
     "custom_direct_domains",
     "low_data_mode",
+    "expert_mode",
+    "agreed_to_terms_at",
+    "aivpn_uri",
     "utm_source",
     "ref_percent",
     "yookassa_payment_method_id",

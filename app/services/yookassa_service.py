@@ -323,11 +323,14 @@ async def maybe_auto_renew(
     *,
     now: int | None = None,
     window_hours: int = 24,
+    grace_hours: int = 24,
 ) -> dict | None:
-    """Списать с сохранённой карты за 24ч до конца, если включено автопродление.
+    """Списать с сохранённой карты в окне автопродления.
 
-    Идемпотентность: ключ зависит от telegram_id и текущего expires_at, поэтому
-    повторный запуск воркера не спишет деньги дважды.
+    Штатное окно — 24 часа до конца подписки. После окончания остаётся
+    grace-период (24 часа), в котором воркер делает две попытки: через 6 и
+    через 18 часов. Для grace-попыток ключ идемпотентности включает слот,
+    чтобы отменённый платёж можно было пересоздать, а успешный — нет.
     """
     import time as _time
 
@@ -337,16 +340,23 @@ async def maybe_auto_renew(
         return None
     now = int(now if now is not None else _time.time())
     expires_at = int(customer.get("expires_at") or 0)
-    if expires_at <= now:
+    if expires_at <= 0:
         return None
     if expires_at - now > window_hours * 60 * 60:
         return None
+    if expires_at <= now:
+        if now - expires_at > grace_hours * 60 * 60:
+            return None
+        slot = "6h" if now - expires_at < 12 * 60 * 60 else "18h"
+    else:
+        slot = "pre"
     pm_id = customer.get("payment_method_id") or customer.get("yookassa_payment_method_id")
     if not pm_id:
         log.warning("autorenew tg %s: нет сохранённого способа оплаты", customer.get("telegram_id"))
         return None
     telegram_id = int(customer["telegram_id"])
-    idempotency_key = f"renew:{telegram_id}:{expires_at}"
+    base_key = f"renew:{telegram_id}:{expires_at}"
+    idempotency_key = base_key if slot == "pre" else f"{base_key}:{slot}"
     result = await charge_saved_method(
         telegram_id,
         float(plan["price"]),
@@ -355,7 +365,7 @@ async def maybe_auto_renew(
         idempotency_key=idempotency_key,
         payment_method_id=pm_id,
     )
-    return {"payment": result, "idempotency_key": idempotency_key}
+    return {"payment": result, "idempotency_key": idempotency_key, "slot": slot}
 
 
 async def create_crypto_invoice(

@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,8 +32,30 @@ log = logging.getLogger(__name__)
 SUB_CACHE_TTL = 600
 MAX_CUSTOM_DOMAINS = 20
 
+# Системные проверки сети: ОС обязана получать их напрямую, иначе при
+# включённых белых списках она решает, что мобильный интернет мёртв,
+# и отключает передачу данных при активном туннеле.
+OS_CONNECTIVITY_DOMAINS = [
+    "apple.com",
+    "captive.apple.com",
+    "gstatic.com",
+    "connectivitycheck.gstatic.com",
+    "clients3.google.com",
+    "msftconnecttest.com",
+    "msftncsi.com",
+    "detectportal.firefox.com",
+]
+
+# Простой auto-select: пока экран заблокирован, urltest не дёргает ноды.
+URLTEST_IDLE_TIMEOUT = "15m"
+
 ANDROID_PATTERNS = [r"Rawline", r"Android", r"OkHttp"]
 IOS_PATTERNS = [r"Happ", r"sing-box", r"iOS", r"iPhone", r"iPad", r"Darwin"]
+# Жёсткие маркеры Windows — проверяются до iOS, потому что десктопный
+# sing-box тоже содержит "sing-box" в User-Agent.
+WINDOWS_PATTERNS = [r"Windows NT", r"Win64", r"WOW64", r"Windows"]
+# Клиенты, которые ставятся и на десктоп, и на мобильные: решаем после iOS.
+WINDOWS_CLIENT_PATTERNS = [r"v2rayN", r"Nekoray", r"NekoRay", r"Clash", r"Hiddify"]
 
 RU_DOMAIN_SUFFIXES = [
     ".ru",
@@ -62,9 +85,15 @@ def detect_platform(user_agent: str | None) -> str:
     for pattern in ANDROID_PATTERNS:
         if re.search(pattern, ua, re.IGNORECASE):
             return "android"
+    for pattern in WINDOWS_PATTERNS:
+        if re.search(pattern, ua, re.IGNORECASE):
+            return "windows"
     for pattern in IOS_PATTERNS:
         if re.search(pattern, ua, re.IGNORECASE):
             return "ios"
+    for pattern in WINDOWS_CLIENT_PATTERNS:
+        if re.search(pattern, ua, re.IGNORECASE):
+            return "windows"
     return "ios"
 
 
@@ -346,6 +375,80 @@ def _geo_node_outbound(server: dict, cfg: Any) -> dict | None:
     }
 
 
+def _server_reserve_outbounds(server: dict | None, cfg: Any) -> list[dict]:
+    """Резервные транспорты из полей ноды: TrustTunnel, S3, AmneziaWG, AnyTLS, DNSTT.
+
+    Строятся только для того, что реально включено на ноде, чтобы `sing-box check`
+    не падал на пустых обязательных полях.
+    """
+    if not server:
+        return []
+    host = str(server.get("base_url") or "").strip()
+    host = urlsplit(host if "://" in host else f"//{host}").hostname or ""
+    if not host:
+        return []
+    result: list[dict] = []
+
+    trusttunnel_port = int(server.get("trusttunnel_port") or 0)
+    if trusttunnel_port:
+        result.append({
+            "type": "trusttunnel",
+            "tag": "r-trusttunnel",
+            "server": host,
+            "server_port": trusttunnel_port,
+            "tls": {"enabled": True, "server_name": host},
+            "connect_timeout": "3s",
+        })
+
+    s3_cfg = server.get("s3_bypass_config")
+    if isinstance(s3_cfg, str):
+        try:
+            s3_cfg = json.loads(s3_cfg)
+        except ValueError:
+            s3_cfg = None
+    if isinstance(s3_cfg, dict) and s3_cfg.get("server"):
+        outbound = dict(s3_cfg)
+        outbound.setdefault("tag", "r-s3-bypass")
+        result.append(outbound)
+
+    awg_cfg = server.get("amneziawg_config")
+    if isinstance(awg_cfg, str):
+        try:
+            awg_cfg = json.loads(awg_cfg)
+        except ValueError:
+            awg_cfg = None
+    if isinstance(awg_cfg, dict) and awg_cfg.get("server"):
+        outbound = dict(awg_cfg)
+        outbound.setdefault("tag", "r-amneziawg")
+        result.append(outbound)
+
+    anytls_port = int(server.get("anytls_port") or 0)
+    if anytls_port:
+        result.append({
+            "type": "anytls",
+            "tag": "r-anytls",
+            "server": host,
+            "server_port": anytls_port,
+            "password": _cfg_get(cfg, "ANYTLS_PASSWORD", ""),
+            "tls": {"enabled": True, "server_name": host},
+            "connect_timeout": "3s",
+        })
+
+    dnstt_domain = str(server.get("dnstt_domain") or "").strip()
+    dnstt_pubkey = str(server.get("dnstt_pubkey") or "").strip()
+    if dnstt_domain and dnstt_pubkey:
+        result.append({
+            "type": "dnstt",
+            "tag": "r-dnstt",
+            "server": host,
+            "server_port": 53,
+            "domain": dnstt_domain,
+            "public_key": dnstt_pubkey,
+            "connect_timeout": "5s",
+        })
+    return result
+
+
 def _extra_outbounds(cfg: Any) -> list[dict]:
     raw = _cfg_get(cfg, "EXTRA_SINGBOX_OUTBOUNDS", "")
     if not raw:
@@ -387,6 +490,7 @@ def build_smart_subscription(
     excluded: set[str] | None = None,
     cloud_host: str = "",
     ranked_servers: list[dict] | None = None,
+    server: dict | None = None,
 ) -> str:
     """Собрать JSON sing-box с auto-select и reserve-manual.
 
@@ -396,6 +500,7 @@ def build_smart_subscription(
     cfg = cfg or config
     excluded = excluded or set()
     android = platform == "android"
+    windows = platform == "windows"
     outbounds: list[dict] = []
 
     primary_tags: list[str] = []
@@ -446,6 +551,12 @@ def build_smart_subscription(
     for extra in _extra_outbounds(cfg):
         outbounds.append(extra)
         reserve_tags.append(str(extra["tag"]))
+    node = server or (ranked_servers[0] if ranked_servers else None)
+    for extra in _server_reserve_outbounds(node, cfg):
+        if any(item.get("tag") == extra["tag"] for item in outbounds):
+            continue
+        outbounds.append(extra)
+        reserve_tags.append(str(extra["tag"]))
 
     # reserve-manual: все дополнительные методы; direct — чтобы группа была всегда.
     outbounds.append(
@@ -471,6 +582,7 @@ def build_smart_subscription(
             "url": _test_url(cfg),
             "interval": "45s",
             "tolerance": 50,
+            "idle_timeout": URLTEST_IDLE_TIMEOUT,
             "interrupt_exist_connections": True,
         },
     )
@@ -507,6 +619,7 @@ def build_smart_subscription(
         rule_sets.append({"tag": tag, "type": "remote", "format": "binary", "url": url})
 
     route_rules.extend([
+        {"domain_suffix": OS_CONNECTIVITY_DOMAINS, "outbound": "direct"},
         {"rule_set": "geosite-ads", "action": "reject"},
         {"rule_set": "geosite-ru", "outbound": "direct"},
         {"rule_set": "geoip-ru", "outbound": "direct"},
@@ -570,9 +683,34 @@ def build_smart_subscription(
     else:
         dns_rules.append({"geosite": "geosite-category-ru", "server": "dns-direct"})
     dns_rules.append({"domain_suffix": [".ru", ".рф", ".su"], "server": "dns-direct"})
+    dns_rules.append({"domain_suffix": OS_CONNECTIVITY_DOMAINS, "server": "dns-direct"})
     if custom:
         dns_rules.append({"domain_suffix": custom, "server": "dns-direct"})
     dns_rules.append({"server": "dns-remote"})
+
+    inbounds: list[dict] = [
+        {
+            "type": "tun",
+            "tag": "tun-in",
+            "address": ["172.19.0.1/30"],
+            "mtu": 1320,
+            "auto_route": True,
+            "strict_route": True,
+            "stack": "mixed",
+        }
+    ]
+    if windows:
+        # TUN требует прав администратора; mixed-in даёт системный прокси
+        # без них и перехватывает DNS Windows — утечек нет в обоих режимах.
+        inbounds.append(
+            {
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "127.0.0.1",
+                "listen_port": 2080,
+                "set_system_proxy": True,
+            }
+        )
 
     profile = {
         "log": {"level": "warn"},
@@ -583,17 +721,7 @@ def build_smart_subscription(
             "independent_cache": True,
             "final": "dns-remote",
         },
-        "inbounds": [
-            {
-                "type": "tun",
-                "tag": "tun-in",
-                "address": ["172.19.0.1/30"],
-                "mtu": 1320,
-                "auto_route": True,
-                "strict_route": True,
-                "stack": "mixed",
-            }
-        ],
+        "inbounds": inbounds,
         "outbounds": outbounds,
         "route": {
             "rules": route_rules,
@@ -718,12 +846,41 @@ class SubGenerator:
             except Exception:
                 balancer = None
         cache_key = f"sub:{token}:{platform}" + (f":{country}" if country else "")
+        # Последний запрос подписки — для диагностической карточки фидбэка.
+        if self.redis is not None and user and user.get("telegram_id"):
+            try:
+                await self.redis.set(
+                    f"sub:last:{int(user['telegram_id'])}",
+                    json.dumps({
+                        "ts": int(time.time()),
+                        "platform": platform,
+                        "token": token,
+                    }),
+                    ex=7 * 86400,
+                )
+            except Exception as exc:
+                log.debug("sub:last не записан: %s", exc)
         if self.redis is not None:
             cached = await self.redis.get(cache_key)
             if cached:
                 return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
         excluded = await self.disabled_protocols()
         cloud_host = await self.resolve_cloud_host(user)
+        if user and not str(user.get("aivpn_uri") or "").strip():
+            try:
+                from app.services.aivpn import ensure_aivpn_uri
+
+                user = await ensure_aivpn_uri(user)
+            except Exception:
+                log.warning("aivpn: ленивый провижининг не удался для tg %s", user.get("telegram_id"), exc_info=True)
+        server_row = None
+        if user and user.get("server_id"):
+            try:
+                from app.db.database import get_server
+
+                server_row = await get_server(int(user["server_id"]))
+            except Exception:
+                server_row = None
         ranked_servers = None
         if balancer is not None and client_ip:
             try:
@@ -732,7 +889,7 @@ class SubGenerator:
                 ranked_servers = None
         body = build_smart_subscription(
             platform, config.BRAND_NAME, user=user, excluded=excluded,
-            cloud_host=cloud_host, ranked_servers=ranked_servers,
+            cloud_host=cloud_host, ranked_servers=ranked_servers, server=server_row,
         )
         if await asyncio.to_thread(validate_config, body) and self.redis is not None:
             await self.redis.set(cache_key, body, ex=SUB_CACHE_TTL)

@@ -7,9 +7,15 @@ FastAPI-сервере (порт 8080). Текстового чат-бота (`a
 ## Возможности
 
 - **Mini App / PWA**: 4 вкладки — Главная, Тарифы, Бонусы и Семья, Помощь; установка
-  на домашний экран, Dark Bento + Glassmorphism, тактильный отклик Telegram.
-- **Умная подписка `/s/{token}`**: sing-box-конфиг под Android (Rawline) и iOS
-  (Happ/sing-box), `auto-select` (urltest) + `reserve-manual` (selector), кэш 10 минут.
+  на домашний экран, Dark Bento + Glassmorphism (`#090D16`, карточки 20px, blur 14px),
+  тактильный отклик Telegram, кнопка «🔔 Экстренные уведомления» с подсказкой для iOS Safari.
+- **Умная подписка `/s/{token}`**: sing-box-конфиг под Android (Rawline), iOS
+  (Happ/sing-box) и Windows (Hiddify, `mixed-in` + `set_system_proxy`),
+  `auto-select` (urltest) + `reserve-manual` (selector), кэш 10 минут.
+- **Windows без установки**: `connect.ps1` скачивает ядро, подставляет конфиг и
+  поднимает локальный прокси `127.0.0.1:2080`; реестр системного прокси
+  сохраняется и восстанавливается по `Ctrl+C`. Готовая команда — `windows_ps_command`
+  в `/api/v1/me`.
 - **Протоколы**: VLESS Reality, Hysteria2, VLESS XHTTP/HTTP, WS, OpenFlux,
   TrustTunnel, S3 Bypass, AmneziaWG, AnyTLS, MRTT/FreeTurn, DNSTT.
 - **Маршрутизация РФ**: `.ru/.рф/.su`, Ozon, Wildberries, Госуслуги, Сбербанк и
@@ -24,8 +30,9 @@ FastAPI-сервере (порт 8080). Текстового чат-бота (`a
 - **Безопасность**: Fernet-шифрование чувствительных полей, Redis circuit breaker,
   anti-abuse на перебор токенов, лимит устройств по `x-hwid`/UA+подсеть,
   Anti-Trial Farming, OTP-вход по email.
-- **Админка**: 10 протоколов + релей, health-check и перепроверка, загрузка APK,
-  выручка/конверсия/Android-iOS/UTM-ROI, промокоды, компенсации, авто-деплой ноды.
+- **Админка**: 10 протоколов + релей, health-check и перепроверка, загрузка APK/EXE/ZIP,
+  выручка/конверсия/Android-iOS-Windows/UTM-ROI, промокоды, компенсации,
+  авто-деплой ноды с прогресс-баром (`provision-status/{task_id}`).
 - **Воркеры**: зеркало `.srs`, ротация доменов, health-check 60 с, GC ключей >7 дней,
   зашифрованные бэкапы каждые 12 ч, напоминания 24 ч/2 ч, Win-back через 3 дня,
   автопродление раз в час.
@@ -104,8 +111,13 @@ VAPID-ключи для Web Push генерируются командой `pyth
 | GET | `/connect/{token}` | редирект в Rawline/sing-box |
 | GET | `/download` | APK и инструкции |
 | GET | `/sos` | лёгкая аварийная оплата по токену (<15 КБ) |
+| GET | `/terms`, `/privacy` | оферта и политика конфиденциальности |
+| GET | `/static/downloads/connect.ps1` | PowerShell-клиент с активным доменом |
 | GET | `/api/v1/status` | статус клиента и сети |
 | POST | `/api/v1/{pause,resume,promise,repair,devices/reset}` | режимы подписки |
+| POST | `/api/v1/settings/{low-data,expert,custom-direct}` | экономный режим, режим эксперта, свои сайты |
+| POST | `/api/v1/terms/accept` | фиксация согласия (`agreed_to_terms_at`) |
+| POST | `/api/v1/subscription/upgrade-devices` | докупка устройств (addon, срок не меняется) |
 | GET/POST | `/api/v1/family` | семейные ссылки |
 | POST | `/api/v1/auth/email/otp/{send,verify}` | вход по email |
 | POST | `/api/v1/public/extend-by-token` | продление по токену |
@@ -113,7 +125,8 @@ VAPID-ключи для Web Push генерируются командой `pyth
 | GET | `/api/v1/admin/protocols-health` | матрица 10 протоколов + релей |
 | POST | `/api/v1/admin/protocols/{toggle,recheck}` | управление протоколами |
 | POST | `/api/v1/admin/upload-apk` | загрузка Rawline.apk |
-| POST | `/api/v1/admin/nodes/provision` | авто-деплой ноды по SSH |
+| POST | `/api/v1/admin/nodes/provision` | авто-деплой ноды по SSH (`async_mode` → `task_id`) |
+| GET | `/api/v1/admin/nodes/provision-status/{task_id}` | прогресс деплоя ноды |
 | GET | `/api/v1/push/vapid-public-key` | публичный VAPID-ключ для PWA |
 | POST | `/api/v1/push/subscribe` | подписка устройства на Web Push |
 | POST | `/api/v1/admin/push-emergency-config` | аварийная рассылка домена/ключа |
@@ -124,9 +137,10 @@ VAPID-ключи для Web Push генерируются командой `pyth
 python -m pytest -v
 ```
 
-Покрыты: шифрование и миграции, генерация конфигов Android/iOS и `sing-box check`,
+Покрыты: шифрование и миграции, генерация конфигов Android/iOS/Windows и `sing-box check`,
 лимитер устройств и семейные слоты, Anti-Trial/Anti-Abuse, пауза, обещанный платёж,
-промокоды, OTP, идемпотентность вебхука ЮKassa, PWA и админ-API.
+промокоды, OTP, идемпотентность вебхука ЮKassa, PWA, `/sos`, `/terms`, `/privacy`,
+PowerShell-клиент, апгрейд устройств и прогресс авто-деплоя нод.
 
 `sing-box check` выполняется только если бинарник `sing-box` есть в `PATH`
 (в Docker он ставится в `deploy/Dockerfile`).

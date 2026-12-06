@@ -42,6 +42,19 @@ from db import (
 
 log = logging.getLogger("webapp")
 
+
+def _json_list(value) -> list:
+    """custom_direct_domains в SQLite хранится строкой JSON."""
+    if isinstance(value, list):
+        return value
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
 STATIC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "static"))
 
 # ---------- auth ----------
@@ -106,7 +119,21 @@ async def api_me(request: web.Request) -> web.Response:
         "bot_username": (getattr(config, "TELEGRAM_BOT_USERNAME", "") or "").strip(),
         "sub_url": "",
         "connect_url": "",
+        "windows_ps_command": "",
         "openflux_uri": "",
+        "aivpn_uri": (customer.get("aivpn_uri") or "") if customer else "",
+        "vapid_public_key": (getattr(config, "VAPID_PUBLIC_KEY", "") or "").strip(),
+        "is_vip": bool(customer.get("is_vip")) if customer else False,
+        "is_paused": bool(customer.get("is_paused")) if customer else False,
+        "paused_at": int(customer.get("paused_at") or 0) if customer else 0,
+        "low_data_mode": bool(customer.get("low_data_mode")) if customer else False,
+        "expert_mode": bool(customer.get("expert_mode")) if customer else False,
+        "agreed_to_terms_at": int(customer.get("agreed_to_terms_at") or 0) if customer else 0,
+        "custom_direct_domains": _json_list(customer.get("custom_direct_domains")) if customer else [],
+        "push_enabled": bool(
+            (getattr(config, "VAPID_PUBLIC_KEY", "") or "").strip()
+            and (getattr(config, "VAPID_PRIVATE_KEY", "") or "").strip()
+        ),
     }
     if customer and customer.get("wdtt_password"):
         exp = int(customer.get("expires_at") or 0)
@@ -143,6 +170,9 @@ async def api_me(request: web.Request) -> web.Response:
         if token and base:
             result["sub_url"] = f"{base}/s/{token}"
             result["connect_url"] = f"{base}/connect/{token}"
+            from app.web.routes.api_v1 import windows_ps_command
+
+            result["windows_ps_command"] = windows_ps_command(result["sub_url"])
         result["bot_username"] = (getattr(config, "TELEGRAM_BOT_USERNAME", "") or "").strip()
         # Ссылки для блока «информация о подписке»: сайт (продление), мини-апп в TG
         site_url = (getattr(config, "SITE_URL", "") or "").strip()

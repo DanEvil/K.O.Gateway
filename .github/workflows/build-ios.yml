@@ -1,0 +1,72 @@
+name: Build iOS (unsigned IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - "ios_client/**"
+      - ".github/workflows/build-ios.yml"
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 15.4
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.1"
+
+      - name: Cache sing-box checkout
+        uses: actions/cache@v4
+        with:
+          path: ios_client/build/libbox
+          key: libbox-${{ runner.os }}-v1.12.8
+
+      - name: Build Libbox.xcframework
+        run: bash ios_client/scripts/build_libbox.sh
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios_client
+        run: xcodegen generate
+
+      - name: Build archive (no signing)
+        working-directory: ios_client
+        run: |
+          xcodebuild \
+            -project RawlineIOS.xcodeproj \
+            -scheme RawlineIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath build/RawlineIOS.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Package unsigned IPA
+        working-directory: ios_client
+        run: |
+          rm -rf build/Payload build/RawlineIOS-unsigned.ipa
+          mkdir -p build/Payload
+          cp -R build/RawlineIOS.xcarchive/Products/Applications/RawlineIOS.app build/Payload/
+          cd build
+          zip -qry RawlineIOS-unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: RawlineIOS-unsigned
+          path: ios_client/build/RawlineIOS-unsigned.ipa
+          retention-days: 14

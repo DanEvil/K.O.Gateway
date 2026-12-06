@@ -5,7 +5,7 @@ import pytest
 from aiohttp import web
 
 import api
-import web_app
+from app.web.routes import subscriptions as web_app
 
 
 class _Req:

@@ -380,7 +380,7 @@ async def test_payments_iso():
 
 async def test_bot_imports():
     import bot  # noqa: F401 — регистрация хендлеров должна проходить без ошибок
-    import webhook
+    from app.web.routes import webhooks as webhook
 
     app = webhook.make_webhook_app("/yookassa", None)
     assert any(r.resource.canonical == "/yookassa" for r in app.router.routes())
@@ -520,7 +520,7 @@ async def test_bot_flow(panel_base_url):
 async def test_webhook_e2e():
     import httpx
     from aiohttp import web
-    import webhook
+    from app.web.routes import webhooks as webhook
 
     loop = asyncio.get_running_loop()
     got: list[str] = []

@@ -237,8 +237,113 @@ if [ "$WARP" = "1" ]; then
   warp-cli --accept-tos connect || true
 fi
 
+log "AIVPN (резервный движок, порт ${AIVPN_PORT:-8443})"
+if [ "${AIVPN_ENABLED:-0}" = "1" ]; then
+  docker rm -f aivpn-server >/dev/null 2>&1 || true
+  docker run -d --name aivpn-server --restart unless-stopped \
+    -p "${AIVPN_PORT:-8443}:/8443" \
+    -p "${AIVPN_RELAY_PORT:-8001}:/8001" \
+    -v /etc/ssl/vpn:/certs:ro \
+    "${AIVPN_IMAGE:-ghcr.io/ildarmaga/aivpn-server:latest}" \
+    --listen 0.0.0.0:8443 --relay 0.0.0.0:8001 \
+    --cert "/certs/${DOMAIN}.crt" --key "/certs/${DOMAIN}.key" \
+    || err "AIVPN не запустился (продолжаем)"
+fi
+
+log "Watchdog: 443 + nginx 127.0.0.1:8443 + docker (каждые 30 секунд)"
+cat >/usr/local/bin/vpn-watchdog.sh <<'WATCHDOG'
+#!/usr/bin/env bash
+# vpn-watchdog.sh — сторож ноды: слушает ли 443, жив ли локальный nginx
+# на 127.0.0.1:8443, не упали ли docker-контейнеры с restart=always/unless-stopped.
+set -uo pipefail
+
+TAG="vpn-watchdog"
+log() { logger -t "$TAG" "$*" 2>/dev/null || true; }
+
+# 1. Порт 443: xray (TCP) и/или hysteria2 (UDP).
+if ! ss -H -lntu 2>/dev/null | awk '{print $5}' | grep -qE '(^|:)443$'; then
+  log "port 443 is not listening -> restart xray + hysteria-server"
+  systemctl restart xray >/dev/null 2>&1 || log "xray restart failed"
+  systemctl restart hysteria-server >/dev/null 2>&1 || log "hysteria restart failed"
+fi
+
+# 2. Self-steal / fallback: nginx на 127.0.0.1:8443.
+if ! curl -ksSf --max-time 5 -o /dev/null https://127.0.0.1:8443/; then
+  log "nginx 127.0.0.1:8443 is not answering -> restart nginx"
+  if nginx -t >/dev/null 2>&1; then
+    systemctl restart nginx >/dev/null 2>&1 || log "nginx restart failed"
+  else
+    log "nginx config test failed, restart skipped"
+  fi
+fi
+
+# 3. Docker: поднять контейнеры с политикой always/unless-stopped, ушедшие в exited.
+if command -v docker >/dev/null 2>&1; then
+  while read -r cid; do
+    [ -n "$cid" ] || continue
+    policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$cid" 2>/dev/null || echo none)"
+    case "$policy" in
+      always|unless-stopped)
+        name="$(docker inspect -f '{{.Name}}' "$cid" 2>/dev/null || echo "$cid")"
+        log "container ${name} is down (policy=${policy}) -> restart"
+        docker restart "$cid" >/dev/null 2>&1 || log "docker restart failed: ${name}"
+        ;;
+    esac
+  done < <(docker ps -a --filter "status=exited" --format '{{.ID}}' 2>/dev/null)
+fi
+WATCHDOG
+chmod 0755 /usr/local/bin/vpn-watchdog.sh
+
+cat >/etc/systemd/system/vpn-watchdog.service <<'UNIT'
+[Unit]
+Description=VPN node watchdog (443, nginx 8443, docker)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vpn-watchdog.sh
+Nice=10
+IOSchedulingClass=idle
+UNIT
+
+cat >/etc/systemd/system/vpn-watchdog.timer <<'UNIT'
+[Unit]
+Description=Run vpn-watchdog every 30 seconds
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=vpn-watchdog.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now vpn-watchdog.timer >/dev/null 2>&1 || err "vpn-watchdog.timer не включился"
+systemctl start vpn-watchdog.service >/dev/null 2>&1 || true
+
 log "Итоговые параметры ноды (сохраните в админке):"
 cat /root/vpn-node.env
+
+PROVISION_RESULT_JSON="$(jq -n \
+  --arg uuid "${NODE_UUID}" \
+  --arg pbk "${REALITY_PUBLIC_KEY}" \
+  --arg sid "${REALITY_SHORT_ID}" \
+  --arg hy "${HYSTERIA_PASSWORD}" \
+  --arg hyobfs "${HYSTERIA_OBFS_PASSWORD}" \
+  --arg domain "${DOMAIN}" \
+  --arg relay_host "${RELAY_HOST}" \
+  --arg relay_port "${RELAY_PORT}" \
+  --arg aivpn_port "${AIVPN_PORT:-8443}" \
+  --arg aivpn_relay_port "${AIVPN_RELAY_PORT:-8001}" \
+  '{uuid:$uuid, reality_pbk:$pbk, reality_sid:$sid, reality_sni:$domain,
+    hysteria2_password:$hy, hysteria2_obfs:$hyobfs, relay_host:$relay_host,
+    relay_port:($relay_port|tonumber), aivpn_port:($aivpn_port|tonumber),
+    aivpn_relay_port:($aivpn_relay_port|tonumber)}')"
+echo "PROVISION_RESULT_JSON=${PROVISION_RESULT_JSON}"
 
 log "Firewall"
 ufw allow 22/tcp || true

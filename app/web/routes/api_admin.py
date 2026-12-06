@@ -11,17 +11,19 @@ import hashlib
 import hmac
 import json
 import logging
+import secrets
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlparse
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
 
 from app.core import config
 from app.core.events import list_events, push_event
 from app.db import database as db_repo
-from app.db.database import conn
+from app.db.database import conn, list_server_rents, set_server_rent
 from app.workers.health_checker import PROTOCOLS
 from app.services.device_limiter import DeviceLimiter
 from app.services.node_provisioner import NodeProvisioner
@@ -32,8 +34,17 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
 MAX_INIT_DATA_AGE_SECONDS = 7 * 24 * 60 * 60
-APK_PATH = Path(__file__).resolve().parent.parent / "static" / "downloads" / "Rawline.apk"
+DOWNLOADS_DIR = Path(__file__).resolve().parent.parent / "static" / "downloads"
+APK_PATH = DOWNLOADS_DIR / "Rawline.apk"
 MAX_APK_BYTES = 200 * 1024 * 1024
+
+# Куда кладём файлы клиентов: target -> (путь, ожидаемое расширение, лимит).
+UPLOAD_TARGETS: dict[str, tuple[Path, str, int]] = {
+    "android": (APK_PATH, ".apk", MAX_APK_BYTES),
+    "windows": (DOWNLOADS_DIR / "Hiddify-Windows-Setup.exe", ".exe", 250 * 1024 * 1024),
+    "aivpn": (DOWNLOADS_DIR / "aivpn-windows.zip", ".zip", 250 * 1024 * 1024),
+    "singbox": (DOWNLOADS_DIR / "sing-box-windows.zip", ".zip", 250 * 1024 * 1024),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +168,142 @@ class NodeProvisionRequest(BaseModel):
     warp: bool = False
     cloud_gateway_host: str | None = None
     country_code: str | None = None
+    async_mode: bool = False
+
+
+class ServerRentRequest(BaseModel):
+    """Аренда VPS: дата оплаты (YYYY-MM-DD / ISO-8601) и стоимость в рублях."""
+
+    paid_until: str | None = Field(default=None, max_length=64)
+    monthly_cost_rub: float = Field(default=0.0, ge=0, le=1_000_000)
+
+
+# Фолбэк, если Redis недоступен: прогресс живёт в памяти процесса.
+PROVISION_MEMORY: dict[str, dict] = {}
+PROVISION_TTL = 60 * 60
+
+
+def _provision_key(task_id: str) -> str:
+    return f"node:provision:{task_id}"
+
+
+async def _store_provision(request: Request, task_id: str, data: dict) -> None:
+    PROVISION_MEMORY[task_id] = data
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        return
+    try:
+        await redis_client.setex(_provision_key(task_id), PROVISION_TTL, json.dumps(data, ensure_ascii=False))
+    except Exception as exc:
+        log.warning("provision status: redis write failed: %s", exc)
+
+
+async def _read_provision(request: Request, task_id: str) -> dict | None:
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is not None:
+        try:
+            raw = await redis_client.get(_provision_key(task_id))
+            if raw:
+                return json.loads(raw)
+        except Exception as exc:
+            log.warning("provision status: redis read failed: %s", exc)
+    return PROVISION_MEMORY.get(task_id)
+
+
+def _parse_rent_date(value: object) -> datetime | None:
+    """Разобрать дату аренды: YYYY-MM-DD, ISO-8601, dd.mm.yyyy или datetime."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip().replace("Z", "+00:00")
+        if not text:
+            return None
+        parsed = None
+        for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+async def _install_node_row(payload: NodeProvisionRequest) -> None:
+    if not payload.name:
+        return
+    try:
+        async with conn() as db:
+            await db.execute(
+                "INSERT INTO servers (name, base_url, username, password, verify_ssl, created_at, cloud_gateway_host, country_code) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                (
+                    payload.name,
+                    payload.base_url or f"https://{payload.host}:2860/wdtt",
+                    payload.username,
+                    "",
+                    int(time.time()),
+                    payload.cloud_gateway_host or "",
+                    (payload.country_code or "").upper(),
+                ),
+            )
+    except Exception as exc:
+        log.warning("provision: node installed but DB insert failed: %s", exc)
+
+
+async def _run_provision_task(request: Request, task_id: str, payload: NodeProvisionRequest) -> None:
+    state: dict = {
+        "task_id": task_id,
+        "status": "running",
+        "percent": 0,
+        "stage": "queued",
+        "host": payload.host,
+        "started_at": int(time.time()),
+    }
+    await _store_provision(request, task_id, state)
+
+    async def progress(percent: int, stage: str) -> None:
+        state.update(percent=percent, stage=stage, updated_at=int(time.time()))
+        await _store_provision(request, task_id, state)
+
+    try:
+        result = await NodeProvisioner().provision(
+            payload.host,
+            port=payload.port,
+            username=payload.username,
+            password=payload.password,
+            private_key=payload.private_key,
+            domain=payload.domain,
+            warp=payload.warp,
+            progress=progress,
+        )
+        if result.ok:
+            await _install_node_row(payload)
+        state.update(
+            status="done" if result.ok else "failed",
+            percent=100,
+            stage="done" if result.ok else "failed",
+            finished_at=int(time.time()),
+            result=result.as_dict(),
+        )
+    except Exception as exc:  # задача не должна умирать молча
+        log.exception("provision task %s crashed", task_id)
+        state.update(
+            status="failed",
+            percent=100,
+            stage="failed",
+            finished_at=int(time.time()),
+            error=str(exc),
+        )
+    await _store_provision(request, task_id, state)
 
 
 # ---------------------------------------------------------------------------
@@ -193,8 +340,19 @@ async def get_stats(request: Request, admin_id: int = Depends(require_admin)) ->
             "WHERE p.telegram_id = customers.telegram_id AND p.status = 'paid')), 0) AS revenue "
             "FROM customers GROUP BY source ORDER BY revenue DESC"
         )).fetchall()
+        expenses_row = await (await db.execute(
+            "SELECT COALESCE(SUM(CAST(monthly_cost_rub AS REAL)), 0) AS monthly FROM servers"
+        )).fetchone()
+        revenue30_row = await (await db.execute(
+            "SELECT COALESCE(SUM(CAST(amount AS REAL)), 0) AS revenue FROM payments "
+            "WHERE status IN ('paid', 'fulfilled') AND COALESCE(paid_at, created_at) >= ?",
+            (now - 30 * 24 * 60 * 60,),
+        )).fetchone()
 
     revenue = float(revenue_row["revenue"] or 0)
+    server_expenses_monthly = round(float(expenses_row["monthly"] or 0), 2)
+    revenue_30d = round(float(revenue30_row["revenue"] or 0), 2)
+    net_profit_30d = round(revenue_30d - server_expenses_monthly, 2)
     total_payments = int(payments_row["total"] or 0)
     paid_payments = int(payments_row["paid"] or 0)
     trial_total = int(trial_row["total"] or 0)
@@ -219,6 +377,9 @@ async def get_stats(request: Request, admin_id: int = Depends(require_admin)) ->
 
     return {
         "revenue": round(revenue, 2),
+        "revenue_30d": revenue_30d,
+        "server_expenses_monthly": server_expenses_monthly,
+        "net_profit_30d": net_profit_30d,
         "currency": "RUB",
         "payments": {
             "total": total_payments,
@@ -394,11 +555,25 @@ async def reset_user_devices(
 @router.post("/upload-apk")
 async def upload_apk(
     file: UploadFile = File(...),
+    target: str = Form("android"),
     admin_id: int = Depends(require_admin),
 ) -> dict:
-    APK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    """Загрузить клиент: android (Rawline.apk), windows (Hiddify) или aivpn (zip)."""
+    key = (target or "android").strip().lower()
+    if key not in UPLOAD_TARGETS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"target must be one of: {', '.join(sorted(UPLOAD_TARGETS))}",
+        )
+    dest, suffix, max_bytes = UPLOAD_TARGETS[key]
+    if key == "android":
+        dest = APK_PATH  # читаем модульную константу: тесты подменяют путь
+    filename = (file.filename or "").lower()
+    if not filename.endswith(suffix):
+        raise HTTPException(status_code=400, detail=f"expected {suffix} file")
+    dest.parent.mkdir(parents=True, exist_ok=True)
     size = 0
-    temp_path = APK_PATH.with_suffix(".apk.part")
+    temp_path = dest.with_name(dest.name + ".part")
     try:
         with temp_path.open("wb") as handle:
             while True:
@@ -406,14 +581,14 @@ async def upload_apk(
                 if not chunk:
                     break
                 size += len(chunk)
-                if size > MAX_APK_BYTES:
-                    raise HTTPException(status_code=413, detail="APK is too large")
+                if size > max_bytes:
+                    raise HTTPException(status_code=413, detail="File is too large")
                 handle.write(chunk)
-        temp_path.replace(APK_PATH)
+        temp_path.replace(dest)
     finally:
         temp_path.unlink(missing_ok=True)
-    log.info("admin %s uploaded APK (%s bytes)", admin_id, size)
-    return {"ok": True, "path": str(APK_PATH), "size": size}
+    log.info("admin %s uploaded %s (%s bytes)", admin_id, key, size)
+    return {"ok": True, "target": key, "path": str(dest), "size": size}
 
 
 # ---------------------------------------------------------------------------
@@ -423,10 +598,20 @@ async def upload_apk(
 @router.post("/nodes/provision")
 async def provision_node(
     payload: NodeProvisionRequest,
+    request: Request,
     admin_id: int = Depends(require_admin),
 ) -> dict:
-    provisioner = NodeProvisioner()
-    result = await provisioner.provision(
+    if payload.async_mode:
+        task_id = secrets.token_urlsafe(16)
+        asyncio.create_task(_run_provision_task(request, task_id, payload))
+        return {
+            "task_id": task_id,
+            "status": "running",
+            "percent": 0,
+            "stage": "queued",
+            "poll_url": f"/api/v1/admin/nodes/provision-status/{task_id}",
+        }
+    result = await NodeProvisioner().provision(
         payload.host,
         port=payload.port,
         username=payload.username,
@@ -435,25 +620,143 @@ async def provision_node(
         domain=payload.domain,
         warp=payload.warp,
     )
-    if result.ok and payload.name:
-        try:
-            async with conn() as db:
-                await db.execute(
-                    "INSERT INTO servers (name, base_url, username, password, verify_ssl, created_at, cloud_gateway_host, country_code) "
-                    "VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
-                    (
-                        payload.name,
-                        payload.base_url or f"https://{payload.host}:2860/wdtt",
-                        payload.username,
-                        "",
-                        int(time.time()),
-                        payload.cloud_gateway_host or "",
-                        (payload.country_code or "").upper(),
-                    ),
-                )
-        except Exception as exc:
-            log.warning("provision: node installed but DB insert failed: %s", exc)
+    if result.ok:
+        await _install_node_row(payload)
     return result.as_dict()
+
+
+@router.get("/nodes/provision-status/{task_id}")
+async def provision_status(
+    task_id: str,
+    request: Request,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    """Прогресс авто-деплоя ноды для админского прогресс-бара."""
+    state = await _read_provision(request, task_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    return state
+
+
+@router.get("/nodes/rent")
+async def list_node_rent(admin_id: int = Depends(require_admin)) -> dict:
+    """Сроки оплаты VPS и месячные расходы по всем нодам."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    servers: list[dict] = []
+    total = 0.0
+    for row in await list_server_rents():
+        paid_until = _parse_rent_date(row.get("paid_until"))
+        days_left = None
+        if paid_until is not None:
+            days_left = round((paid_until - now).total_seconds() / 86400, 1)
+        cost = round(float(row.get("monthly_cost_rub") or 0), 2)
+        total += cost
+        servers.append(
+            {
+                "id": int(row["id"]),
+                "name": row.get("name") or f"#{row['id']}",
+                "base_url": row.get("base_url"),
+                "paid_until": paid_until.date().isoformat() if paid_until else None,
+                "days_left": days_left,
+                "monthly_cost_rub": cost,
+                "rent_notified_5d": bool(row.get("rent_notified_5d")),
+                "rent_notified_1d": bool(row.get("rent_notified_1d")),
+            }
+        )
+    return {"servers": servers, "server_expenses_monthly": round(total, 2)}
+
+
+@router.post("/nodes/{server_id}/rent")
+async def update_node_rent(
+    server_id: int,
+    payload: ServerRentRequest,
+    request: Request,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    """Записать дату оплаты VPS и стоимость; сбрасывает флаги напоминаний."""
+    paid_until = None
+    if payload.paid_until:
+        parsed = _parse_rent_date(payload.paid_until)
+        if parsed is None:
+            raise HTTPException(
+                status_code=422,
+                detail="paid_until: ожидается YYYY-MM-DD или ISO-8601",
+            )
+        paid_until = parsed.isoformat(sep=" ")
+    updated = await set_server_rent(server_id, paid_until, payload.monthly_cost_rub)
+    if not updated:
+        raise HTTPException(status_code=404, detail="server not found")
+    await push_event(
+        getattr(request.app.state, "redis", None),
+        "info",
+        f"Аренда ноды #{server_id}: оплачено до {paid_until or '—'}, "
+        f"{payload.monthly_cost_rub:.0f} ₽/мес",
+        server_id=server_id,
+        admin_id=admin_id,
+    )
+    return {
+        "ok": True,
+        "server_id": server_id,
+        "paid_until": paid_until,
+        "monthly_cost_rub": round(float(payload.monthly_cost_rub), 2),
+    }
+
+
+@router.post("/nodes/{source_id}/migrate/{target_id}")
+async def migrate_node_subscriptions(
+    source_id: int,
+    target_id: int,
+    request: Request,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    """Бесшовно перенести активные подписки с ноды source_id на target_id.
+
+    Меняется только привязка customers.server_id; пароли, сроки и рефералы
+    остаются прежними. Кэш подписок в Redis сбрасывается, клиенты получают
+    новый конфиг при следующем запросе /s/{token}.
+    """
+    if source_id == target_id:
+        raise HTTPException(status_code=400, detail="source and target must differ")
+    source = await db_repo.get_server(source_id)
+    target = await db_repo.get_server(target_id)
+    if source is None or target is None:
+        raise HTTPException(status_code=404, detail="node not found")
+
+    rows = await db_repo.migrate_customers_server(source_id, target_id)
+    redis_client = _redis(request)
+    invalidated = 0
+    if redis_client is not None and rows:
+        from app.services.sub_generator import SubGenerator
+
+        generator = SubGenerator(redis_client)
+        for row in rows:
+            token = str(row.get("sub_token") or row.get("sub_id") or "")
+            if not token:
+                continue
+            await generator.invalidate(token)
+            invalidated += 1
+
+    await push_event(
+        redis_client,
+        "info",
+        f"Миграция нод {source.get('name') or source_id} → {target.get('name') or target_id}: "
+        f"перенесено подписок {len(rows)}",
+        source_id=source_id,
+        target_id=target_id,
+        migrated=len(rows),
+        admin_id=admin_id,
+    )
+    log.info(
+        "admin %s: миграция нод %s → %s, подписок %s, кэшей сброшено %s",
+        admin_id, source_id, target_id, len(rows), invalidated,
+    )
+    return {
+        "ok": True,
+        "source_id": source_id,
+        "target_id": target_id,
+        "migrated": len(rows),
+        "invalidated": invalidated,
+    }
 
 
 # ---------------------------------------------------------------------------

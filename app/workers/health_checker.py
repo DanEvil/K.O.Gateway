@@ -34,6 +34,7 @@ PROTOCOLS = [
     "amneziawg",
     "anytls",
     "dnstt",
+    "aivpn",
 ]
 HEALTH_CHECK_URL = "https://gstatic.com"
 CHECK_INTERVAL = 60
@@ -195,6 +196,8 @@ class HealthChecker:
             return "", int(getattr(config, "AMNEZIAWG_PORT", 51820) or 51820), "udp"
         if protocol == "dnstt":
             return "", int(getattr(config, "DNSTT_PORT", 53) or 53), "udp"
+        if protocol == "aivpn":
+            return "", int(getattr(config, "AIVPN_PORT", 8443) or 8443), "tcp"
         return "", 443, "tcp"
 
     async def _tcp_probe(self, host: str, port: int) -> int:
@@ -242,6 +245,8 @@ class HealthChecker:
             return bool(getattr(config, "CDN_HOST", "") or getattr(config, "VLESS_HOST", ""))
         if protocol == "openflux":
             return bool(getattr(config, "OPENFLUX_URL", "") or getattr(config, "OPENFLUX_BASE_LINK", ""))
+        if protocol == "aivpn":
+            return bool(getattr(config, "AIVPN_ENABLED", False))
         raw = str(getattr(config, "EXTRA_SINGBOX_OUTBOUNDS", "") or "").lower()
         aliases = {
             "hysteria2": ("hysteria2", "hy2"),
@@ -435,6 +440,10 @@ class HealthChecker:
     async def run_periodic(self) -> None:
         while True:
             await asyncio.sleep(CHECK_INTERVAL)
+            try:
+                await self.check_sub_domains()
+            except Exception as exc:
+                log.error("health: проверка SUB_DOMAINS не удалась: %s", exc)
             try:
                 await self.check_all_protocols()
             except Exception as exc:

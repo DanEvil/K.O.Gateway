@@ -119,8 +119,11 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     i_tags = [o["tag"] for o in i["outbounds"] if o["type"] == "vless"]
     assert "3-vless-xhttp-front" in a_tags and "2-vless-xhttp-front" in i_tags
     # кэш раздельный по платформе, TTL 600
-    assert set(sub_env.values) == {"sub:token-1:android", "sub:token-1:ios"}
-    assert all(t == 600 for t in sub_env.ttls.values())
+    cached = {k: t for k, t in sub_env.ttls.items() if k.startswith("sub:token-1:")}
+    assert set(cached) == {"sub:token-1:android", "sub:token-1:ios"}
+    assert all(t == 600 for t in cached.values())
+    # метка последнего запроса подписки для диагностики фидбэка
+    assert "sub:last:42" in set(sub_env.values)
     # заголовки подписки
     assert android.headers["profile-title"] == base64.b64encode(b"K.O. Gateway").decode()
     assert android.headers["profile-update-interval"] == "6"

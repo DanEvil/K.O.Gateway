@@ -226,7 +226,7 @@ def _subscription_headers(brand: str, expires_at: int) -> dict[str, str]:
 @app.get("/s/{token}", include_in_schema=False)
 async def smart_subscription(token: str, request: Request):
     requested = (request.query_params.get("platform") or "").lower()
-    platform = requested if requested in ("android", "ios") else detect_platform(
+    platform = requested if requested in ("android", "ios", "windows") else detect_platform(
         request.headers.get("user-agent")
     )
     cache = getattr(bot, "redis_client", None)
