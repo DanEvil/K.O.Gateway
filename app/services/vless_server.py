@@ -16,6 +16,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 
 from app.core import config
 from server_setup import ssh_run
@@ -209,9 +210,9 @@ async def add_user(uuid: str, email: str) -> bool:
     except Exception as exc:  # noqa: BLE001
         log.warning("cannot add VLESS user %s: %s", email, exc)
         return False
-    if "Added 1 user(s)" in out:
+    if re.search(r"Added [1-9]\d* user\(s\)", out):
         log.info("VLESS user %s added", email)
-    elif "already exists" in out.lower() or "Added 0 user(s)" in out:
+    elif "already exist" in out.lower() or "Added 0 user(s)" in out:
         log.info("VLESS user %s already present", email)
     else:
         log.warning("xray api adu (%s): %s", email, (out or err)[:300])
