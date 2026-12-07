@@ -206,3 +206,92 @@ async def test_miniapp_api_me_survives_without_device_limiter(monkeypatch):
     assert payload["device_limit"] == 3
     assert payload["links"] is None
     assert payload["traffic"] is None
+
+
+def _configure_vless(monkeypatch):
+    monkeypatch.setattr(main.config, "VLESS_ENABLED", True)
+    monkeypatch.setattr(main.config, "VLESS_PER_USER", False)
+    monkeypatch.setattr(main.config, "VLESS_UUID", "00000000-0000-4000-8000-000000000001")
+    monkeypatch.setattr(main.config, "VLESS_SERVER", "vpn.example.test")
+    monkeypatch.setattr(main.config, "VLESS_PORT", 444)
+    monkeypatch.setattr(main.config, "VLESS_SECURITY", "reality")
+    monkeypatch.setattr(main.config, "VLESS_PROTOCOL", "tcp")
+    monkeypatch.setattr(main.config, "VLESS_FLOW", "xtls-rprx-vision")
+    monkeypatch.setattr(main.config, "VLESS_SNI", "ya.ru")
+    monkeypatch.setattr(main.config, "VLESS_PUBLIC_KEY", "pub-key")
+    monkeypatch.setattr(main.config, "VLESS_SHORT_ID", "8a9eea9a38c41c52")
+    monkeypatch.setattr(main.config, "VLESS_REMARK", "K.O. Gateway VLESS")
+    monkeypatch.setattr(main.config, "VLESS_REALITY_XHTTP_PORT", 20443)
+    monkeypatch.setattr(main.config, "VLESS_REALITY_XHTTP_HOST", "vpn.example.test")
+    monkeypatch.setattr(main.config, "VLESS_REALITY_XHTTP_PATH", "/xhttp")
+    monkeypatch.setattr(main.config, "VLESS_XHTTP_ENABLED", True)
+    monkeypatch.setattr(main.config, "VLESS_XHTTP_HOST", "sub.example.test")
+    monkeypatch.setattr(main.config, "VLESS_XHTTP_PORT", 443)
+    monkeypatch.setattr(main.config, "VLESS_XHTTP_PATH", "/xhttp")
+    monkeypatch.setattr(main.config, "VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway")
+    monkeypatch.setattr(main.config, "VLESS_XHTTP_OF_UUID", "")
+    monkeypatch.setattr(main.config, "BRAND_NAME", "K.O. Gateway")
+
+
+async def test_happ_subscription_returns_base64_vless_list(monkeypatch):
+    """/s/{token} должен отдавать Happ base64-список vless://, а не sing-box JSON."""
+    _configure_vless(monkeypatch)
+
+    async def get_customer(_token):
+        return {
+            "telegram_id": 777,
+            "wdtt_password": "panel-user",
+            "server_id": 1,
+            "expires_at": int(time.time()) + 3600,
+        }
+
+    async def passthrough(customer):
+        return customer
+
+    monkeypatch.setattr(main, "get_customer_by_subscription_token", get_customer)
+    monkeypatch.setattr(main, "ensure_customer_profiles", passthrough)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/s/token-1", headers={"User-Agent": "Happ/1.9 iPhone"})
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/plain")
+    decoded = base64.b64decode(response.text).decode()
+    links = [line for line in decoded.splitlines() if line.startswith("vless://")]
+    assert len(links) == 3
+    assert any("type=xhttp" in link and "security=tls" in link for link in links)
+    assert any("type=xhttp" in link and "security=reality" in link for link in links)
+    assert any("type=tcp" in link and "security=reality" in link for link in links)
+    assert all("00000000-0000-4000-8000-000000000001" in link for link in links)
+    assert response.headers["subscription-userinfo"].startswith("upload=0; download=0")
+
+
+async def test_legacy_vless_sub_endpoint_returns_base64(monkeypatch):
+    """Старые импорты /vless-sub?u=<uuid> должны продолжать работать."""
+    _configure_vless(monkeypatch)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            "/vless-sub", params={"u": "11111111-2222-4333-8444-555555555555"}
+        )
+
+    assert response.status_code == 200, response.text
+    decoded = base64.b64decode(response.text).decode()
+    assert decoded.count("vless://") == 3
+    assert "11111111-2222-4333-8444-555555555555" in decoded
+    assert response.headers["content-disposition"].startswith("attachment")
+
+
+async def test_vless_links_require_configuration(monkeypatch):
+    monkeypatch.setattr(main.config, "VLESS_ENABLED", False)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/vless-sub")
+
+    assert response.status_code == 404

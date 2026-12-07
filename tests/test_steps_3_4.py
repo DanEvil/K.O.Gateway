@@ -108,16 +108,20 @@ def sub_env(monkeypatch):
 async def test_s_endpoint_android_vs_ios(sub_env):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
         android = await client.get("/s/token-1", headers={"User-Agent": "Rawline Android 1.0"})
-        ios = await client.get("/s/token-1", headers={"User-Agent": "Happ iPhone Darwin"})
+        happ = await client.get("/s/token-1", headers={"User-Agent": "Happ iPhone Darwin"})
         platform_ios = await client.get("/s/token-1?platform=ios")
-    assert android.status_code == ios.status_code == platform_ios.status_code == 200
+    assert android.status_code == happ.status_code == platform_ios.status_code == 200
     a = json.loads(android.text)
-    i = json.loads(ios.text)
+    i = json.loads(platform_ios.text)
     assert next(o for o in a["outbounds"] if o["type"] == "urltest")["url"] == "https://gstatic.com"
     assert "2-openflux" not in [o["tag"] for o in a["outbounds"]] or True  # openflux выкл (нет base link)
     a_tags = [o["tag"] for o in a["outbounds"] if o["type"] == "vless"]
     i_tags = [o["tag"] for o in i["outbounds"] if o["type"] == "vless"]
     assert "3-vless-xhttp-front" in a_tags and "2-vless-xhttp-front" in i_tags
+    # Happ — Xray-клиент: получает base64-список vless://, не sing-box JSON
+    assert happ.headers["content-type"].startswith("text/plain")
+    happ_links = base64.b64decode(happ.text).decode().splitlines()
+    assert happ_links and all(link.startswith("vless://") for link in happ_links)
     # кэш раздельный по платформе, TTL 600
     cached = {k: t for k, t in sub_env.ttls.items() if k.startswith("sub:token-1:")}
     assert set(cached) == {"sub:token-1:android", "sub:token-1:ios"}

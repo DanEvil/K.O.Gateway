@@ -27,6 +27,7 @@ from app.services import yookassa_service
 from app.services.device_limiter import DeviceLimiter
 from app.services.sub_generator import detect_platform
 from app.services.subscription import ensure_customer_profiles
+from app.services import vless_links
 from app.services.tg_notifier import TelegramNotifier
 from app.web.legacy_adapter import dispatch_aiohttp
 from app.web.middlewares.anti_abuse import AntiAbuseMiddleware
@@ -235,6 +236,17 @@ async def smart_subscription(token: str, request: Request):
     if not customer:
         raise HTTPException(status_code=404, detail="Subscription not found")
     customer = await ensure_customer_profiles(customer)
+
+    user_agent = request.headers.get("user-agent")
+    if vless_links.wants_vless_links(user_agent, request.query_params.get("format")):
+        uuid_value = await vless_links.ensure_user_uuid(int(customer.get("telegram_id") or 0))
+        body = vless_links.build_subscription(uuid_value)
+        if body:
+            return PlainTextResponse(
+                body,
+                headers=_subscription_headers(config.BRAND_NAME, customer.get("expires_at", 0)),
+            )
+
     from app.services.sub_generator import SubGenerator
     from app.services.geo_balancer import client_ip_from_request
 
@@ -249,6 +261,28 @@ async def smart_subscription(token: str, request: Request):
         body,
         media_type="application/json",
         headers=_subscription_headers(config.BRAND_NAME, customer.get("expires_at", 0)),
+    )
+
+
+@app.get("/vless-sub", include_in_schema=False)
+async def vless_sub_legacy(request: Request):
+    """Legacy base64 vless:// subscription: /vless-sub?u=<uuid>."""
+    uuid_value = (
+        request.query_params.get("u")
+        or request.query_params.get("uuid")
+        or config.VLESS_UUID
+        or ""
+    ).strip()
+    body = vless_links.build_subscription(uuid_value) if uuid_value else ""
+    if not body:
+        raise HTTPException(status_code=404, detail="vless is not configured")
+    return PlainTextResponse(
+        body,
+        headers={
+            "Content-Disposition": "attachment; filename=sub.txt",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+        },
     )
 
 

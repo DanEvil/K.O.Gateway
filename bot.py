@@ -9,9 +9,42 @@ from __future__ import annotations
 
 import config
 from app.db.database import get_server
+from app.services import vless_server
+from app.services import vless_links
 from app.services.node_manager import WdttClient
 
 bot_username = config.settings.BOT_USERNAME
+
+
+# ---------------------------------------------------------------------------
+# VLESS helpers (legacy call sites in api_v1/site keep importing them here)
+# ---------------------------------------------------------------------------
+
+
+async def _ensure_vless_user(telegram_id: int) -> str | None:
+    return await vless_links.ensure_user_uuid(int(telegram_id))
+
+
+def _build_vless_url(remark: str | None = None, vless_uuid: str | None = None) -> str | None:
+    return vless_links.build_reality_link(vless_uuid=vless_uuid, remark=remark)
+
+
+def _build_vless_xhttp_url(
+    remark: str | None = None,
+    vless_uuid: str | None = None,
+    path: str | None = None,
+) -> str | None:
+    return vless_links.build_xhttp_link(vless_uuid=vless_uuid, remark=remark, path=path)
+
+
+def _build_vless_reality_xhttp_url(
+    remark: str | None = None, vless_uuid: str | None = None
+) -> str | None:
+    return vless_links.build_reality_xhttp_link(vless_uuid=vless_uuid, remark=remark)
+
+
+def get_vless_only_links() -> dict[str, str | None]:
+    return {"vless": vless_links.build_reality_link()}
 
 # Redis-клиент выставляется из app.main (для /s/{token} и фоновых задач).
 redis_client = None
