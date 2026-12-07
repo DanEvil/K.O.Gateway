@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import time
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -160,3 +161,48 @@ async def test_existing_subscription_and_payment_survive_schema_migration(tmp_pa
     assert customer["expires_at"] == 2_000_000_000
     assert payment["status"] == "paid"
     assert payment["amount"] == "249.00"
+
+
+async def test_miniapp_api_me_survives_without_device_limiter(monkeypatch):
+    """Регресс: /api/me не должен падать, если limiter недоступен в app.state."""
+    import bot as botmod
+    from app.web.routes import api_miniapp
+    from app.web.routes.api_v1 import make_session
+
+    async def fake_customer(uid):
+        return {
+            "telegram_id": uid,
+            "wdtt_password": "panel-key",
+            "expires_at": int(time.time()) + 86400,
+            "plan_id": "month",
+            "server_id": 1,
+        }
+
+    async def fake_plan(_plan_id):
+        return {"id": "month", "max_devices": 3, "traffic_gb": 0}
+
+    async def no_panel(_server_id):
+        raise RuntimeError("panel offline")
+
+    monkeypatch.setattr(api_miniapp, "get_customer", fake_customer)
+    monkeypatch.setattr(api_miniapp, "has_used_trial", AsyncMock(return_value=False))
+    monkeypatch.setattr(api_miniapp, "get_plan", fake_plan)
+    monkeypatch.setattr(botmod, "get_client", no_panel)
+    monkeypatch.setattr(app.state, "device_limiter", None, raising=False)
+
+    token = make_session(555, main.config.TELEGRAM_TOKEN)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        response = await client.get(
+            "/api/me", headers={"Authorization": f"Bearer {token}"}
+        )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["has_subscription"] is True
+    assert payload["device_count"] == 0
+    assert payload["device_limit"] == 3
+    assert payload["links"] is None
+    assert payload["traffic"] is None

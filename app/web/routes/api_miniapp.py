@@ -80,6 +80,16 @@ async def _json_body(request: web.Request) -> dict:
         return {}
 
 
+def _device_limiter():
+    """Limiter живёт в FastAPI app.state; legacy aiohttp-адаптер его не видит."""
+    try:
+        from app.main import app as unified_app
+
+        return getattr(unified_app.state, "device_limiter", None)
+    except Exception:
+        return None
+
+
 # ---------- API handlers ----------
 
 async def api_auth(request: web.Request) -> web.Response:
@@ -155,8 +165,14 @@ async def api_me(request: web.Request) -> web.Response:
             "sub_id": customer.get("sub_id"),
 
         })
-        # Device info
-        device_count = await device_limiter.get_device_count(uid)
+        # Device info (limiter живёт в app.state; без Redis считаем 0)
+        device_count = 0
+        limiter = _device_limiter()
+        if limiter is not None:
+            try:
+                device_count = await limiter.get_device_count(uid)
+            except Exception:
+                device_count = 0
         plan_max_devices = plan.get("max_devices", 1)
         result.update({
             "device_count": device_count,
