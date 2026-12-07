@@ -155,6 +155,7 @@ class WdttClient:
             "limit_ip": max_devices + 1 if limit_ip is None else limit_ip,
             "expires_at": int(expires_at),
             "total_gb": int(total_gb),
+            "max_devices": int(max_devices),
             "vk_hash": vk_hash,
             "limitIp": max_devices + 1 if limit_ip is None else limit_ip,
         }

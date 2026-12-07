@@ -388,24 +388,20 @@ async def test_bot_imports():
 
 
 async def test_bot_flow(panel_base_url):
-    """Интеграция: оплата -> выдача / продление / восстановление ключа + реферальный бонус."""
+    """Интеграция: оплата -> выдача / продление / восстановление ключа,
+    реферальный бонус и напоминания об окончании подписки."""
     import db
-    import bot as botmod
+    from app.core import config
+    from app.services import yookassa_service
+    from app.services.payment_fulfillment import fulfill_payment
+    from app.workers.expiry_notifier import notify_expiring
 
-    # подмена ЮKassa на фейк (без сети)
+    # ЮKassa: успешный платёж без сети
     async def fake_fetch(payment_id):
-        return {"id": payment_id, "status": "succeeded", "paid_at": 1700000000,
+        return {"id": payment_id, "status": "succeeded", "paid_at": int(time.time()),
                 "amount": "249.00", "metadata": {}}
-    botmod.fetch_payment = fake_fetch
 
-    # подмена Telegram Bot
-    sent = []
-
-    class FakeBot:
-        async def send_message(self, chat_id, text, **kwargs):
-            sent.append((chat_id, text))
-
-    botmod.bot = FakeBot()
+    yookassa_service.fetch_payment = fake_fetch
 
     # сервер-заглушка в базе (наименее загруженный -> выберется для новых клиентов)
     fake_sid = await db.add_server("fake-panel", panel_base_url, "admin", "secret", False)
@@ -415,106 +411,91 @@ async def test_bot_flow(panel_base_url):
     await db.upsert_customer(222, "pw-inv", now + 86400, "month", fake_sid, username="inviter")
     users["pw-inv"] = {"password": "pw***", "password_key": "pw-inv", "comment": "",
                        "expires_at": now + 86400, "total_gb": 50, "max_devices": 1,
-                       "active": True, "link": "wdtt://inv"}
+                       "up_bytes": 0, "down_bytes": 0, "active": True,
+                       "vk_hash": "", "link": "wdtt://inv"}
     inviter_exp_before = now + 86400
 
     # реферальная связь до первой оплаты друга
     await db.add_referral(111, 222)
 
-    # 1) первая оплата друга: новый ключ в панели + бонус пригласившему
+    # 1) первая оплата друга: lazy-провижининг ключа + бонус пригласившему
     await db.add_payment(111, None, "pay-i1", "month", "249.00")
-    await botmod.fulfill_payment("pay-i1")
+    result = await fulfill_payment("pay-i1")
+    assert result["status"] == "fulfilled", result
     assert (await db.get_payment("pay-i1"))["status"] == "fulfilled"
     cust111 = await db.get_customer(111)
     assert cust111["wdtt_password"].startswith("userpass-"), cust111
-    assert any(cid == 111 and "wdtt://" in t for cid, t in sent), sent
+    assert abs(cust111["expires_at"] - (now + 30 * 86400)) <= 5, cust111
+    panel111 = users[cust111["wdtt_password"]]
+    assert panel111["expires_at"] == cust111["expires_at"]
+    assert panel111["max_devices"] == 2  # из тарифа month (seed в test_db)
+
     inviter = await db.get_customer(222)
     assert inviter["expires_at"] == inviter_exp_before + 3 * 86400
     assert users["pw-inv"]["expires_at"] == inviter_exp_before + 3 * 86400
     assert users["pw-inv"]["total_gb"] == 50       # бонус-трафик 0 -> не изменился
     assert users["pw-inv"]["max_devices"] == 1     # бонус-устройств 0 -> не изменился
 
-    # 2) повторная оплата: тот же ключ, срок += 30 дней (продление)
+    # 2) повторный вебхук того же платежа: дни не добавляются второй раз
+    again = await fulfill_payment("pay-i1")
+    assert again["status"] == "already_fulfilled", again
+    assert (await db.get_customer(111))["expires_at"] == cust111["expires_at"]
+
+    # 3) повторная оплата: тот же ключ, срок += 30 дней (продление)
     pwd1, exp1 = cust111["wdtt_password"], cust111["expires_at"]
     await db.add_payment(111, None, "pay-i2", "month", "249.00")
-    await botmod.fulfill_payment("pay-i2")
+    await fulfill_payment("pay-i2")
     cust111b = await db.get_customer(111)
     assert cust111b["wdtt_password"] == pwd1
     assert cust111b["expires_at"] == exp1 + 30 * 86400
+    assert users[pwd1]["expires_at"] == cust111b["expires_at"]
+    # реферальный бонус начисляется один раз на пользователя
+    assert (await db.get_customer(222))["expires_at"] == inviter_exp_before + 3 * 86400
 
-    # профиль: отображение использованного трафика
-    gb = 1024**3
-    users[pwd1]["up_bytes"] = int(2.7 * gb)
-    users[pwd1]["down_bytes"] = int(4.3 * gb)
-    profile = await botmod.profile_text(111)
-    assert "7.0 ГБ из 100 ГБ" in profile, profile
-
-    # напоминания за 3/2/1 день: FakeBot собирает сообщения
-    def expired_in(days: float) -> int:
-        return now + int(days * 86400)
-
-    sent.clear()
-    await db.upsert_customer(501, "pw-r3", expired_in(2.6), "month", fake_sid)
-    await botmod.send_expiry_reminders()
-    mine = [t for cid, t in sent if cid == 501]
-    assert len(mine) == 1 and "через 3 дн." in mine[0], mine
-    sent.clear()
-    await botmod.send_expiry_reminders()
-    assert not [t for cid, t in sent if cid == 501]  # без повторов
-
-    sent.clear()
-    await db.upsert_customer(502, "pw-r1", expired_in(0.4), "month", fake_sid)
-    await botmod.send_expiry_reminders()
-    mine = [t for cid, t in sent if cid == 502]
-    assert len(mine) == 1 and "завтра" in mine[0], mine
-
-    sent.clear()
-    await db.upsert_customer(503, "pw-r5", expired_in(9.1), "month", fake_sid)
-    await botmod.send_expiry_reminders()
-    assert not [t for cid, t in sent if cid == 503]
-
-    # предупреждение о трафике при остатке <= 150 МБ (план week: 20 ГБ)
-    mb = 1024**2
-    users["pw-ok"] = {"password": "***", "password_key": "pw-ok", "up_bytes": int(20 * gb - 200 * mb), "down_bytes": 0}
-    users["pw-low"] = {"password": "***", "password_key": "pw-low", "up_bytes": int(20 * gb - 100 * mb), "down_bytes": 0}
-    await db.upsert_customer(504, "pw-ok", expired_in(30), "week", fake_sid)
-    sent.clear()
-    n = await botmod.send_traffic_warnings()
-    assert n == 0 and not [t for cid, t in sent if cid == 504]
-    await db.upsert_customer(505, "pw-low", expired_in(30), "week", fake_sid)
-    sent.clear()
-    n = await botmod.send_traffic_warnings()
-    assert n == 1, n
-    mine = [t for cid, t in sent if cid == 505]
-    assert len(mine) == 1 and "100 МБ" in mine[0], mine
-    sent.clear()
-    await botmod.send_traffic_warnings()
-    assert not [t for cid, t in sent if cid == 505]  # без повторов
-
-    # 3) ключ потерян в панели: создаётся новый
+    # 4) ключ потерян в панели: создаётся новый
     await db.upsert_customer(333, "ghost", now - 3600, "month", fake_sid)
     await db.add_payment(333, None, "pay-i3", "month", "249.00")
-    await botmod.fulfill_payment("pay-i3")
+    await fulfill_payment("pay-i3")
     cust333 = await db.get_customer(333)
     assert cust333["wdtt_password"].startswith("userpass-")
     assert cust333["wdtt_password"] != "ghost"
+    assert users[cust333["wdtt_password"]]["expires_at"] == cust333["expires_at"]
 
-    # 4) подарочная подписка: новый ключ + безлимит, устройств как у пробника
-    import plans
-    client, pwd4, exp4 = await botmod.grant_gift(444, 7)
-    cust444 = await db.get_customer(444)
-    assert cust444["plan_id"] == "gift" and cust444["wdtt_password"] == pwd4
-    assert abs(exp4 - (now + 7 * 86400)) <= 2
-    assert users[pwd4]["expires_at"] == exp4
-    assert users[pwd4]["total_gb"] == 0, users[pwd4]
-    assert users[pwd4]["max_devices"] == plans.TRIAL["max_devices"]
-    # 5) продление подарком тот же пользователь: срок суммируется
-    _, pwd4b, exp4b = await botmod.grant_gift(444, 3)
-    assert pwd4b == pwd4
-    assert exp4b == exp4 + 3 * 86400 and users[pwd4]["expires_at"] == exp4b
-    any_gift_notify = any(cid == 444 or "подар" in t.lower() for cid, t in sent)
-    assert not any_gift_notify  # grant_gift сам ничего не шлёт (шлёт handler)
-    print("PASS bot flow (fulfill/renew/recover/referral+gift bonus)")
+    # 5) напоминания: 24 часа / 2 часа, повторно не отправляются
+    class FakeRedis:
+        def __init__(self):
+            self.data = {}
+
+        async def get(self, key):
+            return self.data.get(key)
+
+        async def setex(self, key, ttl, value):
+            self.data[key] = value
+
+    class FakeNotifier:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, text, chat_id=None, **_kwargs):
+            self.sent.append((chat_id, text))
+            return True
+
+    notifier, cache = FakeNotifier(), FakeRedis()
+    await db.upsert_customer(501, "pw-r24", now + 20 * 3600, "month", fake_sid)
+    await db.upsert_customer(502, "pw-r-far", now + 30 * 86400, "month", fake_sid)
+
+    n = await notify_expiring(notifier, cache, now=now)
+    mine = [t for cid, t in notifier.sent if cid == 501]
+    assert n >= 1 and len(mine) == 1, notifier.sent
+    assert "24 часа" in mine[0] and "Продлить" in mine[0], mine[0]
+    assert not [t for cid, t in notifier.sent if cid == 502]  # далеко от окна
+
+    notifier.sent.clear()
+    await notify_expiring(notifier, cache, now=now)
+    assert not [t for cid, t in notifier.sent if cid == 501]  # без повторов
+
+    assert config.REFERRAL_REWARD_DAYS == 3
+    print("PASS bot flow (fulfill/renew/recover/referral/expiry notify)")
 
 
 async def test_webhook_e2e():

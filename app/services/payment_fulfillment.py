@@ -26,21 +26,50 @@ async def _plan(plan_id: str) -> dict:
     }
 
 
-async def _update_panel(customer: dict, expires_at: int, max_devices: int) -> None:
-    """Best-effort обновление срока в панели WDTT (не блокирует выдачу)."""
+async def _update_panel(customer: dict, expires_at: int, max_devices: int,
+                        total_gb: int | None = None) -> None:
+    """Best-effort обновление срока в панели WDTT (не блокирует выдачу).
+
+    Панель пересобирает запись целиком из запроса, поэтому лимит трафика и
+    VK-хеши обязательно переносим из текущей записи — иначе update обнулит их.
+    Если ключ потерян в панели (панель сброшена) — создаём новый и сохраняем в БД.
+    """
     try:
+        from app.db.database import update_customer_fields
         from bot import get_client
 
+        telegram_id = int(customer.get("telegram_id") or 0)
         server_id = customer.get("server_id")
         password = (customer.get("wdtt_password") or "").strip()
         if not server_id or not password:
             return
         client = await get_client(int(server_id))
         try:
+            info = await client.get_user_info(password)
+            if info is None:
+                # Ключ потерян в панели: выпускаем новый, чтобы клиент не
+                # остался без доступа после оплаты.
+                new_password = await client.add_user(
+                    comment=f"tg{telegram_id}",
+                    expires_at=int(expires_at),
+                    total_gb=int(total_gb or 0),
+                    max_devices=int(max_devices),
+                )
+                if new_password:
+                    await update_customer_fields(telegram_id, wdtt_password=new_password)
+                    try:
+                        from bot import _ensure_vk_hash
+
+                        await _ensure_vk_hash(client, new_password, server_id=int(server_id))
+                    except Exception:
+                        log.warning("fulfillment: VK-хеши не созданы для tg %s", telegram_id)
+                return
             await client.update_user(
                 old_password=password,
                 expires_at=int(expires_at),
+                total_gb=int(info.get("total_gb") or 0),
                 max_devices=int(max_devices),
+                vk_hash=str(info.get("vk_hash") or ""),
             )
         finally:
             close = getattr(client, "close", None)
@@ -72,6 +101,8 @@ async def _reward_referrer(telegram_id: int) -> None:
     new_expires = max(int(referrer.get("expires_at") or 0), int(time.time())) + bonus_seconds
     await update_customer_fields(int(referrer_id), expires_at=new_expires)
     await mark_referral_rewarded(telegram_id)
+    # Панель: продлеваем ключ пригласившего (иначе бонус виден только в БД).
+    await _update_panel(referrer, new_expires, int(referrer.get("max_devices") or 1))
 
 
 async def fulfill_payment(payment_id: str) -> dict[str, Any]:
@@ -106,11 +137,23 @@ async def fulfill_payment(payment_id: str) -> dict[str, Any]:
     plan = await _plan(plan_id)
     bonus_days = int(metadata.get("bonus_days") or 0)
 
+    now = int(time.time())
     customer = await get_customer(telegram_id)
+    if not customer:
+        # Первая покупка: клиента в БД ещё нет. Заводим строку с нулевым
+        # сроком (target ниже = now + дни тарифа); ensure_customer_profiles
+        # далее создаст аккаунт в панели (lazy provisioning) с этим сроком.
+        from app.db.database import upsert_customer
+        from server_select import pick_least_loaded_server_id
+
+        server_id = await pick_least_loaded_server_id()
+        await upsert_customer(
+            telegram_id, "", 0, plan_id, int(server_id) if server_id else None
+        )
+        customer = await get_customer(telegram_id)
     if not customer:
         raise RuntimeError(f"Клиент tg {telegram_id} не найден")
 
-    now = int(time.time())
     base = max(int(customer.get("expires_at") or 0), now)
     target = base + (int(plan.get("days") or 30) + bonus_days) * 86400
 
@@ -129,6 +172,11 @@ async def fulfill_payment(payment_id: str) -> dict[str, Any]:
         is_paused=False,
         paused_at=0,
     )
+    # Ленивый провижининг панели: если у клиента ещё нет аккаунта WDTT
+    # (первая покупка), ensure_customer_profiles создаст его с target-сроком.
+    from app.services.subscription import ensure_customer_profiles
+
+    customer = await ensure_customer_profiles(await get_customer(telegram_id) or customer)
     await _update_panel(customer, target, int(plan.get("max_devices") or 1))
     await finish_fulfillment(payment_id, True)
     await set_payment_status(
