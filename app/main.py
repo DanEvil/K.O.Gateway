@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -216,9 +215,10 @@ bot.redis_client = redis_client
 
 
 def _subscription_headers(brand: str, expires_at: int) -> dict[str, str]:
-    title = base64.b64encode((brand or "K.O. Gateway").encode("utf-8")).decode("ascii")
+    # Happ/v2ray-style clients show this header as the profile name. It must be
+    # plain UTF-8: a bare base64 string is displayed literally as a "key".
     return {
-        "Profile-Title": title,
+        "Profile-Title": brand or "K.O. Gateway",
         "Profile-Update-Interval": "6",
         "Subscription-Userinfo": f"upload=0; download=0; total=0; expire={int(expires_at or 0)}",
         "Cache-Control": "no-store",

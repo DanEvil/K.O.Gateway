@@ -99,7 +99,7 @@ async def test_public_subscription_endpoint_caches_the_generated_text(monkeypatc
     assert customer_lookups == 3
     assert set(redis.values) == {"sub:token-1:android", "sub:token-1:ios"}
     assert all(ttl == 600 for ttl in redis.ttls.values())
-    assert first.headers["profile-title"] == base64.b64encode(b"K.O. Gateway").decode()
+    assert first.headers["profile-title"] == "K.O. Gateway"
     assert first.headers["profile-update-interval"] == "6"
     assert first.headers["subscription-userinfo"].startswith("upload=0; download=0; total=0; expire=")
 
@@ -258,6 +258,7 @@ async def test_happ_subscription_returns_base64_vless_list(monkeypatch):
 
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["profile-title"] == "K.O. Gateway"
     decoded = base64.b64decode(response.text).decode()
     links = [line for line in decoded.splitlines() if line.startswith("vless://")]
     assert len(links) == 3

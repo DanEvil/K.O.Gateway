@@ -129,7 +129,7 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     # метка последнего запроса подписки для диагностики фидбэка
     assert "sub:last:42" in set(sub_env.values)
     # заголовки подписки
-    assert android.headers["profile-title"] == base64.b64encode(b"K.O. Gateway").decode()
+    assert android.headers["profile-title"] == "K.O. Gateway"
     assert android.headers["profile-update-interval"] == "6"
     assert android.headers["subscription-userinfo"].startswith("upload=0; download=0; total=0; expire=")
 
