@@ -268,6 +268,13 @@ VLESS_XHTTP_SC_MAX = _as_int("VLESS_XHTTP_SC_MAX", 4194304)
 VLESS_XHTTP_SC_MIN_MS = _as_int("VLESS_XHTTP_SC_MIN_MS", 0)
 VLESS_XHTTP_INBOUND_TAG = os.getenv("VLESS_XHTTP_INBOUND_TAG", "vless-xhttp-in").strip()
 VLESS_XHTTP_INBOUND_PORT = _as_int("VLESS_XHTTP_INBOUND_PORT", 20500)
+VLESS_XHTTP_OF_INBOUND_TAG = os.getenv(
+    "VLESS_XHTTP_OF_INBOUND_TAG", "vless-xhttp-of-in"
+).strip()
+VLESS_XHTTP_OF_INBOUND_PORT = _as_int("VLESS_XHTTP_OF_INBOUND_PORT", 20501)
+VLESS_REALITY_XHTTP_INBOUND_TAG = os.getenv(
+    "VLESS_REALITY_XHTTP_INBOUND_TAG", "vless-xhttp-reality-in"
+).strip()
 VLESS_XHTTP_REMARK = os.getenv("VLESS_XHTTP_REMARK", "K.O. Gateway").strip()
 VLESS_XHTTP_SUB_PATHS = os.getenv("VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (OpenFlux)").strip()
 VLESS_XHTTP_OF_UUID = os.getenv("VLESS_XHTTP_OF_UUID", "").strip()

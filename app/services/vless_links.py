@@ -197,8 +197,8 @@ def subscription_links(vless_uuid: str | None = None) -> list[str]:
             continue
         path, _, remark = pair.partition(":")
         link_uuid = uuid_value
-        if path.strip() == "/xhttp-of" and config.VLESS_XHTTP_OF_UUID:
-            link_uuid = config.VLESS_XHTTP_OF_UUID
+        if not link_uuid and path.strip() == "/xhttp-of":
+            link_uuid = (config.VLESS_XHTTP_OF_UUID or "").strip()
         url = build_xhttp_link(
             vless_uuid=link_uuid or None,
             remark=remark.strip() or None,
@@ -248,16 +248,13 @@ async def ensure_user_uuid(telegram_id: int) -> str | None:
     email = vless_server.email_for(int(telegram_id))
     existing = (customer.get("vless_uuid") or "").strip()
     if existing:
+        # ``adu`` is idempotent per inbound: it adds the user where missing and
+        # reports "already exist" elsewhere. This backfills transports added
+        # after the UUID was first issued.
         try:
-            emails = await vless_server.list_emails()
+            await vless_server.add_user(existing, email)
         except Exception:  # noqa: BLE001 - node may be restarting
-            emails = []
-        if emails and email not in emails:
-            try:
-                if await vless_server.add_user(existing, email):
-                    log.info("VLESS access restored for tg %s", telegram_id)
-            except Exception:  # noqa: BLE001
-                log.warning("cannot restore VLESS access for tg %s", telegram_id, exc_info=True)
+            log.warning("cannot sync VLESS access for tg %s", telegram_id, exc_info=True)
         return existing
 
     new_uuid = str(uuid_module.uuid4())

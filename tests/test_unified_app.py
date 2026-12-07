@@ -296,3 +296,57 @@ async def test_vless_links_require_configuration(monkeypatch):
         response = await client.get("/vless-sub")
 
     assert response.status_code == 404
+
+
+def test_personal_uuid_is_used_on_every_transport(monkeypatch):
+    """Per-user UUID должен подставляться во все ссылки, включая OpenFlux."""
+    from app.services import vless_links
+
+    _configure_vless(monkeypatch)
+    monkeypatch.setattr(
+        main.config,
+        "VLESS_XHTTP_SUB_PATHS",
+        "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (OpenFlux)",
+    )
+    monkeypatch.setattr(
+        main.config, "VLESS_XHTTP_OF_UUID", "00000000-0000-4000-8000-000000000099"
+    )
+
+    body = vless_links.build_subscription("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+    links = base64.b64decode(body).decode().splitlines()
+
+    assert len(links) == 4
+    assert all(
+        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" in link for link in links
+    )
+
+
+def test_vless_server_payload_covers_all_inbounds(monkeypatch):
+    """adu должен добавлять клиента во все транспорты, flow — только в TCP."""
+    import json as json_module
+
+    from app.services import vless_server
+
+    _configure_vless(monkeypatch)
+    monkeypatch.setattr(vless_server.config, "VLESS_XHTTP_ENABLED", True)
+    monkeypatch.setattr(
+        vless_server.config, "VLESS_REALITY_XHTTP_INBOUND_TAG", "vless-xhttp-reality-in"
+    )
+
+    payload = json_module.loads(
+        vless_server._all_inbounds_json(
+            [{"id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "email": "tg1", "flow": "xtls-rprx-vision"}]
+        )
+    )
+    by_tag = {inbound["tag"]: inbound for inbound in payload["inbounds"]}
+
+    assert set(by_tag) == {
+        "vless-in",
+        "vless-xhttp-in",
+        "vless-xhttp-of-in",
+        "vless-xhttp-reality-in",
+    }
+    assert by_tag["vless-in"]["settings"]["clients"][0]["flow"] == "xtls-rprx-vision"
+    assert "flow" not in by_tag["vless-xhttp-in"]["settings"]["clients"][0]
+    assert "flow" not in by_tag["vless-xhttp-of-in"]["settings"]["clients"][0]
+    assert "flow" not in by_tag["vless-xhttp-reality-in"]["settings"]["clients"][0]

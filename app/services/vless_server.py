@@ -96,32 +96,57 @@ def _inbound_json(clients: list[dict], tag: str | None = None, port: int | None 
     )
 
 
-def _all_inbounds_json(clients: list[dict]) -> str:
-    """Inbound payload covering REALITY and, when enabled, XHTTP."""
-    inbounds = [
-        {
-            "tag": config.VLESS_INBOUND_TAG,
-            "listen": "0.0.0.0",
-            "port": config.VLESS_INBOUND_PORT,
-            "protocol": "vless",
-            "settings": {"clients": clients, "decryption": "none"},
-        }
+def _inbound_clients(clients: list[dict], with_flow: bool) -> list[dict]:
+    if with_flow:
+        return clients
+    return [{k: v for k, v in c.items() if k != "flow"} for c in clients]
+
+
+def _inbound_specs() -> list[tuple[str, int, bool]]:
+    """Every inbound that must carry the same user list.
+
+    Returns ``(tag, port, with_flow)``. Flow belongs to REALITY/tcp only;
+    XHTTP inbounds reject it.
+    """
+    specs: list[tuple[str, int, bool]] = [
+        (config.VLESS_INBOUND_TAG, config.VLESS_INBOUND_PORT, True),
     ]
     if config.VLESS_XHTTP_ENABLED:
-        inbounds.append(
-            {
-                "tag": config.VLESS_XHTTP_INBOUND_TAG,
-                "listen": "0.0.0.0",
-                "port": config.VLESS_XHTTP_INBOUND_PORT,
-                "protocol": "vless",
-                "settings": {
-                    "clients": [
-                        {k: v for k, v in c.items() if k != "flow"} for c in clients
-                    ],
-                    "decryption": "none",
-                },
-            }
+        specs.append(
+            (config.VLESS_XHTTP_INBOUND_TAG, config.VLESS_XHTTP_INBOUND_PORT, False)
         )
+        specs.append(
+            (
+                config.VLESS_XHTTP_OF_INBOUND_TAG,
+                config.VLESS_XHTTP_OF_INBOUND_PORT,
+                False,
+            )
+        )
+        specs.append(
+            (
+                config.VLESS_REALITY_XHTTP_INBOUND_TAG,
+                config.VLESS_REALITY_XHTTP_PORT,
+                False,
+            )
+        )
+    return specs
+
+
+def _all_inbounds_json(clients: list[dict]) -> str:
+    """Inbound payload covering every transport the node exposes."""
+    inbounds = [
+        {
+            "tag": tag,
+            "listen": "0.0.0.0",
+            "port": port,
+            "protocol": "vless",
+            "settings": {
+                "clients": _inbound_clients(clients, with_flow),
+                "decryption": "none",
+            },
+        }
+        for tag, port, with_flow in _inbound_specs()
+    ]
     return json.dumps({"inbounds": inbounds}, ensure_ascii=False)
 
 
@@ -228,22 +253,18 @@ async def add_user(uuid: str, email: str) -> bool:
 async def remove_user(email: str) -> bool:
     if not enabled():
         return False
-    command = (
+    removals = [
         f"{config.VLESS_XRAY_BIN} api rmu --server={config.VLESS_API_SERVER} "
-        f"-tag={config.VLESS_INBOUND_TAG} '{email}' 2>&1; "
-        + (
-            f"{config.VLESS_XRAY_BIN} api rmu --server={config.VLESS_API_SERVER} "
-            f"-tag={config.VLESS_XHTTP_INBOUND_TAG} '{email}' 2>&1"
-            if config.VLESS_XHTTP_ENABLED
-            else "true"
-        )
-    )
+        f"-tag={tag} '{email}' 2>&1"
+        for tag, _, _ in _inbound_specs()
+    ]
+    command = "; ".join(removals)
     try:
         _, out, err = await _ssh_retry(command)
     except Exception as exc:  # noqa: BLE001
         log.warning("cannot remove VLESS user %s: %s", email, exc)
         return False
-    if "Removed 1 user(s)" not in out and "not found" not in out.lower():
+    if "Removed" not in out and "not found" not in out.lower():
         log.warning("xray api rmu (%s): %s", email, (out or err)[:300])
         return False
 
