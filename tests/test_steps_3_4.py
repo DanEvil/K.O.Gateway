@@ -185,3 +185,43 @@ async def test_api_v1_me_has_connect_fields(monkeypatch):
     assert payload["sub_url"] == "https://sub.example.com/s/tok123"
     assert payload["connect_url"] == "https://sub.example.com/connect/tok123"
     assert payload["openflux_uri"] == "openflux://v1/xyz"
+
+
+async def test_status_payload_builds_openflux_link_when_profile_is_empty(monkeypatch):
+    """Mini App должен показывать OpenFlux-ссылку даже без сохранённого профиля."""
+    from app.services import link_converter
+    from app.web.routes import api_v1
+
+    base = link_converter.encode_openflux(
+        {
+            "name": "exit",
+            "transports": [{"type": "direct", "host": "78.17.16.23", "port": 56004}],
+        }
+    )
+
+    async def fake_customer(uid):
+        return {
+            "wdtt_password": "p",
+            "expires_at": int(datetime.now().timestamp()) + 100,
+            "plan_id": "m",
+            "server_id": 1,
+            "sub_token": "tok123",
+            "openflux_profile": "",
+        }
+
+    async def no_panel(_sid):
+        raise RuntimeError("panel offline")
+
+    monkeypatch.setattr(api_v1.config, "OPENFLUX_BASE_LINK", base)
+    monkeypatch.setattr(api_v1, "is_admin_uid", lambda uid: False)
+    import db as dbmod
+    monkeypatch.setattr(dbmod, "get_customer", fake_customer)
+    monkeypatch.setattr(dbmod, "get_plan", AsyncMock(return_value=None))
+    monkeypatch.setattr(dbmod, "has_used_trial", AsyncMock(return_value=False))
+    import bot as bmod
+    monkeypatch.setattr(bmod, "get_client", no_panel)
+
+    payload = await api_v1.status_payload(42)
+    link = payload["openflux_uri"]
+    assert link.startswith("openflux://v1/")
+    assert link_converter.decode_openflux(link)["name"] == "tg42"

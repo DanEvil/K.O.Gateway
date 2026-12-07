@@ -350,6 +350,13 @@ async def status_payload(uid: int) -> dict:
         result["miniapp_url"] = miniapp_url
         result["bot_url"] = f"https://t.me/{result['bot_username']}" if result["bot_username"] else ""
         of = (customer.get("openflux_profile") or "").strip()
+        if not of and config.OPENFLUX_BASE_LINK:
+            try:
+                from link_converter import personalize_link
+
+                of = personalize_link(config.OPENFLUX_BASE_LINK, name=f"tg{uid}")
+            except Exception:
+                log.warning("openflux link personalization failed for tg %s", uid, exc_info=True)
         if of:
             result["openflux_uri"] = of
         try:
