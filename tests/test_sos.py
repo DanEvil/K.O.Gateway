@@ -21,7 +21,7 @@ async def test_sos_page_is_light_and_self_contained():
     body = response.text
     assert len(body.encode("utf-8")) < 15 * 1024
     assert "abcDEF12345_-xyz" in body
-    assert "/static/downloads/Rawline.apk" in body
+    assert "/static/downloads/KOGateway-arm64-v8a.apk" in body
     assert "/api/v1/public/pay-by-token" in body
     assert "http://" not in body and "https://" not in body
     assert "<link" not in body and "<img" not in body

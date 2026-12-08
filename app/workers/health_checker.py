@@ -197,7 +197,7 @@ class HealthChecker:
         if protocol == "dnstt":
             return "", int(getattr(config, "DNSTT_PORT", 53) or 53), "udp"
         if protocol == "aivpn":
-            return "", int(getattr(config, "AIVPN_PORT", 8443) or 8443), "tcp"
+            return "", int(getattr(config, "AIVPN_PORT", 8443) or 8443), "udp"
         return "", 443, "tcp"
 
     async def _tcp_probe(self, host: str, port: int) -> int:

@@ -77,6 +77,8 @@ nft 'add chain inet vpn_egress out { type filter hook output priority 0; policy 
 nft add rule inet vpn_egress out oif lo accept
 # SMTP и приватные сети — запрет
 nft add rule inet vpn_egress out tcp dport '{ 25, 465, 587 }' reject
+# Внутренняя сеть AIVPN (10.0.0.0/24): ответы сервера уходят в TUN, их не режем.
+nft add rule inet vpn_egress out ip daddr 10.0.0.0/24 accept
 nft add rule inet vpn_egress out ip daddr '{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16 }' reject
 # Торрент-порты (типовые) — запрет исходящих
 nft add rule inet vpn_egress out tcp dport '{ 6881-6999, 51413 }' reject
@@ -247,17 +249,17 @@ if [ "$WARP" = "1" ]; then
   warp-cli --accept-tos connect || true
 fi
 
-log "AIVPN (резервный движок, порт ${AIVPN_PORT:-8443})"
+log "AIVPN (резервный движок, UDP ${AIVPN_PORT:-8443})"
 if [ "${AIVPN_ENABLED:-0}" = "1" ]; then
-  docker rm -f aivpn-server >/dev/null 2>&1 || true
-  docker run -d --name aivpn-server --restart unless-stopped \
-    -p "${AIVPN_PORT:-8443}:/8443" \
-    -p "${AIVPN_RELAY_PORT:-8001}:/8001" \
-    -v /etc/ssl/vpn:/certs:ro \
-    "${AIVPN_IMAGE:-ghcr.io/ildarmaga/aivpn-server:latest}" \
-    --listen 0.0.0.0:8443 --relay 0.0.0.0:8001 \
-    --cert "/certs/${DOMAIN}.crt" --key "/certs/${DOMAIN}.key" \
-    || err "AIVPN не запустился (продолжаем)"
+  # Отдельный скрипт: его же можно безопасно запускать на живой ноде,
+  # не перегенерируя NODE_UUID и не трогая Xray/nginx.
+  AIVPN_SCRIPT="$(cd "$(dirname "$0")" && pwd)/aivpn_setup.sh"
+  if [ -f "$AIVPN_SCRIPT" ]; then
+    AIVPN_ENABLED=1 AIVPN_PORT="${AIVPN_PORT:-8443}" bash "$AIVPN_SCRIPT" \
+      || err "AIVPN не установился (продолжаем)"
+  else
+    err "AIVPN: рядом нет aivpn_setup.sh — пропускаем"
+  fi
 fi
 
 log "Watchdog: 443 + nginx 127.0.0.1:8444 + docker (каждые 30 секунд)"
@@ -361,8 +363,9 @@ ufw allow 443/tcp || true
 ufw allow 443/udp || true
 ufw allow "${RELAY_PORT}/tcp" || true
 if [ "${AIVPN_ENABLED:-0}" = "1" ]; then
-  ufw allow "${AIVPN_PORT:-8443}/tcp" || true
-  ufw allow "${AIVPN_RELAY_PORT:-8001}/tcp" || true
+  ufw allow "${AIVPN_PORT:-8443}/udp" || true
+  # Форвардинг клиентов AIVPN (внутренняя сеть 10.0.0.0/24 -> интернет).
+  ufw route allow from 10.0.0.0/24 || true
 fi
 ufw --force enable || true
 

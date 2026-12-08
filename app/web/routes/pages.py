@@ -20,6 +20,10 @@ router = APIRouter(tags=["pages"])
 
 SOS_PATH = Path(__file__).resolve().parent.parent / "static" / "sos.html"
 PS_CONNECT_PATH = Path(__file__).resolve().parent.parent / "static" / "downloads" / "connect.ps1"
+APK_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "static" / "downloads" / "KOGateway-arm64-v8a.apk"
+)
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _REF_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 MAX_SOS_BYTES = 15 * 1024
@@ -137,13 +141,15 @@ p{color:#8b8b95;margin:0 0 14px;font-size:13.5px}
 a.btn{display:block;text-align:center;padding:14px 18px;border:1px solid transparent;border-radius:14px;background:linear-gradient(180deg,#ef2434,#c2141f);color:#fff;text-decoration:none;font-size:14.5px;font-weight:650;margin-bottom:10px;box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}
 a.ghost{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.12);color:#f5f5f7;font-weight:600;box-shadow:none}
 code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospace,"SF Mono",Consolas,monospace}
+.apk-meta{color:#8b8b95;font-size:11.5px;margin:-2px 0 12px;text-align:center}
 .tag{display:inline-block;padding:3px 9px;border-radius:999px;background:rgba(224,30,43,.14);color:#ff7a84;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px}
 </style></head><body><div class="wrap">
 <div class="brand"><i>K.O.</i>K.O. Gateway</div>
 <div class="card"><span class="tag">Доступ</span><h1>Доступ без Telegram</h1>
 <p>Ключ: <code>__TOKEN__</code></p>
 <a class="btn" href="/connect/__TOKEN__">Подключить в приложении</a>
-<a class="btn ghost" href="/static/downloads/Rawline.apk" download>Скачать Rawline (Android)</a>
+<a class="btn ghost" href="/static/downloads/KOGateway-arm64-v8a.apk" download>Скачать K.O. Gateway (.apk)</a>
+<p class="apk-meta">__APK_META__</p>
 <a class="btn ghost" href="/sos?token=__TOKEN__">Оплатить или продлить</a>
 </div>
 <div class="card"><h1>iPhone</h1>
@@ -160,6 +166,20 @@ __AIVPN_BLOCK__
 <div class="card"><h1>Linux</h1>
 <p>Импортируйте ссылку подписки в sing-box или Hiddify из менеджера пакетов.</p></div>
 </div></body></html>"""
+
+
+def _apk_meta() -> str:
+    """Размер APK и короткая инструкция; честно сообщает, если файл ещё не залит."""
+    try:
+        size = APK_PATH.stat().st_size
+    except OSError:
+        return "APK ещё не загружен на сервер — загрузите его через админку."
+    if size <= 0:
+        return "APK ещё не загружен на сервер — загрузите его через админку."
+    return (
+        f"{size / (1024 * 1024):.1f} МиБ · установка: скачать → "
+        "разрешить установку из этого источника → открыть"
+    )
 
 
 @router.get("/download", include_in_schema=False)
@@ -192,6 +212,7 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         )
     body = (
         DOWNLOAD_TEMPLATE
+        .replace("__APK_META__", html.escape(_apk_meta()))
         .replace("__AIVPN_BLOCK__", aivpn_block)
         .replace("__TOKEN__", html.escape(safe_token, quote=True))
     )

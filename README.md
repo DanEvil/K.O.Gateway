@@ -49,7 +49,7 @@ app/
   workers/     health_checker, ruleset_updater, backup_worker, gc_worker,
                expiry_notifier, winback_notifier, autorenew_worker
   main.py
-deploy/        Dockerfile, docker-compose.yml, nginx.conf, update.sh, node_setup.sh
+deploy/        Dockerfile, docker-compose.yml, nginx.conf, update.sh, node_setup.sh, aivpn_setup.sh
 legacy_archive/  старые Android/iOS/панель — в образ не попадает
 tests/         pytest
 ```

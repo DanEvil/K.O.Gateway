@@ -16,7 +16,6 @@ import binascii
 import json
 import logging
 import re
-import secrets
 import shlex
 import time
 from typing import Any
@@ -234,7 +233,7 @@ async def provision_aivpn_uri(
     *,
     port: int | None = None,
 ) -> str | None:
-    """Создать клиента в контейнере AIVPN и вернуть его настоящий ключ."""
+    """Создать клиента на ноде (native aivpn-server, Docker — legacy) и вернуть ключ."""
     if not getattr(config, "AIVPN_ENABLED", False):
         return None
     if not int(server.get("aivpn_enabled") or 0):
@@ -247,16 +246,19 @@ async def provision_aivpn_uri(
     label = f"tg{telegram_id}"
     host = _server_host(server)
     endpoint = f"{host}:{listen_port}"
-    client_id = secrets.token_hex(8)
+    key_file = shlex.quote("/etc/aivpn/server.key")
+    clients_db = shlex.quote("/etc/aivpn/clients.json")
+    common = (
+        f"--key-file {key_file} --clients-db {clients_db} "
+        f"--server-ip {shlex.quote(endpoint)}"
+    )
+    # Upstream aivpn-server prints the connection key for --add-client/--show-client.
+    # Native install first (deploy/aivpn_setup.sh), Docker container as legacy fallback.
     commands = [
-        # Upstream aivpn-server CLI: key is printed after the client is added.
-        f"docker exec {AIVPN_CONTAINER} aivpn-server --add-client {shlex.quote(label)} "
-        f"--server-ip {shlex.quote(endpoint)}",
-        f"docker exec {AIVPN_CONTAINER} aivpn-server --show-client {shlex.quote(label)} "
-        f"--server-ip {shlex.quote(endpoint)}",
-        # Fork used by the node image: JSON response with the key or its parts.
-        f"docker exec {AIVPN_CONTAINER} aivpn-server --add-client --id {shlex.quote(client_id)} "
-        f"--label {shlex.quote(label)} --json",
+        f"aivpn-server --show-client {shlex.quote(label)} {common}",
+        f"aivpn-server --add-client {shlex.quote(label)} {common}",
+        f"docker exec {AIVPN_CONTAINER} aivpn-server --show-client {shlex.quote(label)} {common}",
+        f"docker exec {AIVPN_CONTAINER} aivpn-server --add-client {shlex.quote(label)} {common}",
     ]
     for command in commands:
         try:
