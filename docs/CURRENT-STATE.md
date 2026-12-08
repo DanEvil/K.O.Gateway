@@ -12,6 +12,7 @@
 | RU entry | Yandex Cloud (план) | Вход из белого списка: VLESS Reality на 443, RU-домены напрямую, остальное через WireGuard в NL. Код и скрипты готовы, не развёрнуто. |
 | YC Serverless Container | Yandex Cloud (план) | Резервный whitelisted-вход TLS→XHTTP на NL без VM. |
 | Android-клиент | `KOGateway-Client` | K.O. Gateway 1.0.0, пакет `ru.kogateway.client`, release-подпись, sideload. |
+| Windows-клиент | `KOGateway-Client/windows` | K.O. Gateway 1.0.0 (Rust + egui), транспорт AIVPN, Wintun, portable zip, ключ `aivpn://`. |
 | iOS-клиент | `WDTT-Telegram-bot-main/ios_client` | XcodeGen + sing-box/Libbox, набор VLESS. Сборка требует macOS/Xcode и подписи. |
 
 ## 2. Как клиент получает конфиг
@@ -49,10 +50,10 @@
 ## 4. Клиент Android
 
 - Нативные транспорты в `RawlineCore.aar`: qWDTT, WDTT Plus, CSQTT (+compat), MRTT, OpenFlux/OpenFlux Key, SSTP, AIVPN + S3 Bypass (Xray-fedarisha), DNS-движки (dnstt, VayDNS, Slipstream, MasterDNS, CottenDNS, Soar), secure SOCKS.
-- Не входят в этот билд: qWDTT 1.4.5, FreeTurn, olcRTC — их профили помечаются «Нет в этой сборке» и не подключаются (проверка `libfreeturn.so`/`libolcrtc.so`/маркера 1.4.5 в `nativeLibraryDir`).
+- Не входят в этот билд: qWDTT 1.4.5, FreeTurn, olcRTC — их профили скрываются из списка по типу (проверка `libfreeturn.so`/`libolcrtc.so`/маркера 1.4.5 в `nativeLibraryDir`); в CI с полным набором транспортов остаются видимыми.
 - Импорт: URL подписки, `wdtt://` (colon и base64-JSON), `openflux://v1/...`, остальные схемы Rawline; deep link `kogateway://` плюс внутренний `rawline://`; `install-config?url=&name=` (браузер и Telegram Mini App) обрабатывается как подписка; `kogateway://import?url=...` принимает и подписку, и одиночный ключ (`aivpn://`, `openflux://`).
-- Подпись: `keystore.properties` в корне или env `KEYSTORE_FILE`/`KEYSTORE_PASSWORD`/`KEY_ALIAS`/`KEY_PASSWORD`, в CI — `SIGNING_*`; без ключа — debug-подпись. Сертификат текущего релиза SHA-256 `39:9D:FF:E5:76:78:1E:0A:DE:8D:AA:D5:D1:F1:09:1D:15:99:EC:0E:41:3F:DE:C2:82:A0:80:F8:FB:32:13:A7`.
-- Артефакты (release, R8 + shrink): `dist/KOGateway-1.0.0-arm64-v8a.apk` 127,9 MiB, `dist/KOGateway-1.0.0-universal.apk` 370,1 MiB; debug-сборки были 155,7/434,7 MiB.
+- Подпись: env `KEYSTORE_FILE`/`KEYSTORE_PASSWORD`/`KEY_ALIAS`/`KEY_PASSWORD` (в CI workflow передаёт их из `ANDROID_KEYSTORE_*`) или `keystore.properties` в корне; без ключа — debug-подпись. Сертификат текущего релиза SHA-256 `39:9D:FF:E5:76:78:1E:0A:DE:8D:AA:D5:D1:F1:09:1D:15:99:EC:0E:41:3F:DE:C2:82:A0:80:F8:FB:32:13:A7`.
+- Артефакты (release, minify/shrink выключены): `dist/KOGateway-arm64-v8a.apk` 134,6 MiB (141 119 317 байт), `-PrawlineAbis` по умолчанию только `arm64-v8a`, universal и другие ABI не собираются; в CI с полным набором нативных транспортов APK ~148 МБ.
 - Гейты: G1–G6 автоматические пройдены; G7 (установка/трафик на телефоне) и G8 (российская SIM, белый список) — вручную, не выполнены.
 
 ## 5. iOS
@@ -67,9 +68,10 @@
 
 ## 6. Состояние кода и деплоя
 
-- Бот: правки BS entry, RU exit, WDTT/OpenFlux/AIVPN в подписке, per-user UUID на RU-ноде, вынос AIVPN-провижининга из горячего пути, семафор `sing-box check`, прунинг нативных типов для валидации, тест на 100 клиентов, автообновление Android, короткие реферальные ссылки, платформенная маршрутизация Android/iOS — **не закоммичены**, на прод не выкатывались. Полный прогон: 272 passed, 2 skipped.
+- Бот: правки BS entry, RU exit, WDTT/OpenFlux/AIVPN в подписке, per-user UUID на RU-ноде, вынос AIVPN-провижининга из горячего пути, семафор `sing-box check`, прунинг нативных типов для валидации, тест на 100 клиентов, автообновление Android, короткие реферальные ссылки, платформенная маршрутизация Android/iOS — **не закоммичены**, на прод не выкатывались. Полный прогон: 292 passed, 2 skipped.
 - Клиент: все правки и release-APK — **не закоммичены** (ветка `dev`), ничего не пушилось.
-- `deploy/update.sh`: перед обновлением снимает архив тома `wdtt-bot_bot-data` в `./backups` (хранит 14 дней), останавливает контейнеры на время архива, затем пересобирает; `BS_ENTRY_ENABLED` и `RU_EXIT_ENABLED` принудительно ставит в `false` до G8.
+- `deploy/update.sh`: порядок — бэкап `.env` и тома `wdtt-bot_bot-data` в `~/backups/<дата_время>/` (архивы старше 14 дней удаляются) → `git fetch` + `reset --hard origin/<branch>` → `docker compose build` → `up -d` без `-v` → `alembic upgrade head` → `curl -fsS http://127.0.0.1:8080/health` с ретраями; `BS_ENTRY_ENABLED` и `RU_EXIT_ENABLED` принудительно ставит в `false` до G8.
+- `GET /health` проверяет БД (`SELECT 1`): 200 `{"status":"ok","database":"ok"}` или 503 `{"status":"degraded","database":"error"}`; этим же пользуются Docker `HEALTHCHECK` и `update.sh`.
 - Флаги `BS_ENTRY_ENABLED` и `RU_EXIT_ENABLED` по умолчанию `false`; пока их не включить, подписка работает по-старому.
 - Данные клиентов не трогались: SQLite и том `wdtt-bot_bot-data` на месте.
 
@@ -78,8 +80,8 @@
 - OpenFlux в подписке — нативный outbound `openflux` (fallback `openfluxkey`), а не SOCKS-заглушка.
 - AIVPN: канонический формат `aivpn://` + Base64URL JSON без padding; старый VLESS-style ключ и мёртвые ключи отбрасываются.
 - RU entry: per-user UUID в `customers.vless_uuid`, синхронизация через Xray API (order remove → add → запись зеркала), loopback `dokodemo-door` API-inbound.
-- Release-подпись Android: цепочка `keystore.properties` → env → CI, фолбэк только без ключа; ключи в `.gitignore`.
-- R8/shrink включены, JNI/native keep-правила добавлены; arm64 APK уменьшился 155,7 → 127,9 MiB без потери транспортов.
+- Release-подпись Android: `keystore.properties` → env → CI, фолбэк только без ключа; ключи и APK в `.gitignore`.
+- Android release: `arm64-v8a` только, `minifyEnabled=false` (JNI-транспорты не вырезаются), подписанный `KOGateway-arm64-v8a.apk` 141 119 317 байт, SHA-256 `ec13452414936b9f038255f26731e14aefbf0d5eeec0c406ea183873e2ecf51b`; workflow `build-android-release.yml` проверяет подпись, пишет `downloads/version.json` и атомарно выгружает APK на `2.56.120.156`.
 - Deep link `rawline://install-config` (и `kogateway://`) открывает подписку; `kogateway://import?url=...` импортирует подписку или ключ AIVPN; схемы и host в манифесте проверены на релизном APK.
 - `/connect/{token}` на Android автоматически открывает `kogateway://import?url=...`, рядом кнопки «Открыть в K.O. Gateway» и «Скачать приложение (.apk)»; значения экранированы.
 - `/download` отдаёт `KOGateway-arm64-v8a.apk` с версией, размером и инструкцией в 3 шага; `/api/v1/admin/upload-apk` принимает target `kogateway` (загрузка APK из браузера), файл лежит в bind-mount `./downloads` и переживает пересборку; nginx отдаёт файл напрямую без буферизации и с кэшем на сутки.
@@ -94,14 +96,16 @@
 - Платформенная маршрутизация: Android — K.O. Gateway (`APP_ANDROID_URL=/static/downloads/KOGateway-arm64-v8a.apk`) + AIVPN; iOS — Happ (основной), OpenFlux (резерв), WDTT в K.O. Gateway для iOS. `APP_IOS_KOGATEWAY_URL` задаёт ссылку на iOS-сборку, пусто = по приглашению.
 - `/connect/{token}` для iOS больше не редиректит в Happ автоматически: показывает Happ, OpenFlux и кнопку WDTT; `GET /connect/{token}/links` отдаёт `wdtt_ios`, `wdtt_android`, `openflux`, `apk`, `ios_kogateway`.
 - iOS WDTT: `ios_client/wdtt` (Go, gomobile `WdttCore.xcframework`), `build_wdtt.sh`, `project.yml`, запуск/остановка в `PacketTunnelProvider`, ключ из `X-WDTT-Link`, переключатель в приложении; CI `macos-15` использует Go 1.25.x и собирает оба xcframework.
-- Недоступные транспорты (qWDTT 1.4.5, FreeTurn, olcRTC) помечаются на карточке, тап по ним не запускает подключение.
-- `update.sh` делает архив тома перед выкаткой и держит новые входы выключенными.
+- Недоступные транспорты (qWDTT 1.4.5, FreeTurn, olcRTC) скрываются из списка по типу, если их `.so` нет в текущей сборке; в релизном CI с полным набором транспортов профили остаются видимыми.
+- Windows-клиент: отдельный Rust-workspace `KOGateway-Client/windows` (ветка AIVPN, MIT): GUI на egui, полный туннель через Wintun, трей, split по приложениям, русский по умолчанию. Сборка `scripts/build-windows.ps1` → `dist/KOGateway-Windows.zip` (exe + wintun.dll + лицензии); ключ `aivpn://` вставляется в разделе «Ключи подключения». На боте архив лежит как `/static/downloads/KOGateway-Windows.zip`, admin target `aivpn`.
+  - Собрано 08.12.2026: `KOGateway-Windows.zip` 20 254 693 байт (19,3 МиБ), SHA-256 `df3da1000bbd48d951c0dcb90ee7db199f005075d9a26e67283af814bd6d378e`, exe 56 912 777 байт, версия 1.0.0. `cargo test` — 83 passed, `KOGateway.exe --version` из распакованного архива — exit 0. Сборка шла из ASCII-зеркала `C:\kogateway-build-windows`; для MinGW добавлен алиас `x86_64-w64-mingw32-windres.exe` (в тулчейне был только `windres.exe`). Готовый архив скопирован в `./downloads` и `app/web/static/downloads`.
+- `update.sh` архивирует `.env` и том перед выкаткой, проверяет `/health` и держит новые входы выключенными.
 
 ## 8. Ограничения
 
 - iOS WDTT-движок собирается только на macOS/Xcode + gomobile и не проверен на устройстве в этой сессии; Happ/OpenFlux этот канал не понимают.
 - BS entry и RU exit не развёрнуты на инфраструктуре; YC-контейнер — план.
-- FreeTurn/olcRTC/qWDTT 1.4.5 не входят в билд — профили помечены недоступными.
+- FreeTurn/olcRTC/qWDTT 1.4.5 отсутствуют в локальной slim-сборке; профили скрываются, релизный CI собирает полный набор транспортов.
 - G7/G8 не подтверждены на реальном устройстве и SIM.
 - `CarrierProcessTest` (8 тестов) проверяет POSIX-права и на Windows падает; в CI (ubuntu-latest) проходит.
 

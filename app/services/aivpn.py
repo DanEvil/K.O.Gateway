@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import ipaddress
 import json
 import logging
 import re
@@ -30,6 +31,24 @@ AIVPN_SSH_TIMEOUT = 25
 AIVPN_PREFIX = "aivpn://"
 AIVPN_KEY_RE = re.compile(r"aivpn://[A-Za-z0-9_\-+/]+={0,2}")
 AIVPN_RETRY_SECONDS = 600
+# Маски, которые принимает Aivpn.MASKS в RawlineCore.aar. Порядок и состав
+# обязаны совпадать с клиентом: неизвестную маску профиль не импортируется.
+AIVPN_CLIENT_MASKS = (
+    "auto",
+    "webrtc_zoom_v3",
+    "quic_https_v2",
+    "webrtc_yandex_telemost_v1",
+    "webrtc_vk_teams_v1",
+    "webrtc_sberjazz_v1",
+    "telegram_calls_v1",
+    "whatsapp_voip_v1",
+    "vk_video_v1",
+    "sber_salute_v1",
+    "avito_api_v1",
+)
+# `auto` — сервер сам выбирает шаблон; две фиксированные маски дают
+# запасные профили, если DPI прижал конкретный шаблон.
+AIVPN_DEFAULT_MASKS = ("auto", "webrtc_yandex_telemost_v1", "telegram_calls_v1")
 _aivpn_inflight: set[int] = set()
 _aivpn_last_attempt: dict[int, float] = {}
 
@@ -65,9 +84,34 @@ def aivpn_link_payload(link: str) -> dict | None:
     return payload
 
 
+def _valid_ipv4(value: str) -> bool:
+    try:
+        ipaddress.IPv4Address(str(value or "").strip())
+        return True
+    except ValueError:
+        return False
+
+
+def aivpn_client_ip(payload: dict) -> str:
+    """VPN-IP клиента: `n.client_ip` (приоритет), затем `i`. Пусто — мёртвый ключ."""
+    network = payload.get("n")
+    if isinstance(network, dict):
+        candidate = str(network.get("client_ip") or "").strip()
+        if _valid_ipv4(candidate):
+            return candidate
+    candidate = str(payload.get("i") or "").strip()
+    return candidate if _valid_ipv4(candidate) else ""
+
+
 def is_valid_aivpn_uri(link: str) -> bool:
-    """Клиент поднимает только ключ с `s` и `k`; остальное — мёртвая ссылка."""
-    return aivpn_link_payload(link) is not None
+    """Ключ, который реально поднимает движок RawlineCore.
+
+    `Aivpn.keyPayload` требует `s` и `k`, а нативный клиент дополнительно
+    назначает TUN-адрес из `i`/`n.client_ip`. Без валидного IPv4 ключ
+    импортируется, но туннель не поднимается — такой ключ не выпускаем.
+    """
+    payload = aivpn_link_payload(link)
+    return payload is not None and bool(aivpn_client_ip(payload))
 
 
 def build_aivpn_uri(
@@ -78,23 +122,51 @@ def build_aivpn_uri(
     psk: str = "",
     client_ip: str = "",
     network: dict | None = None,
+    server_signing_key: str = "",
+    mask_operator_pubkey: str = "",
 ) -> str:
-    """Собрать ключ в формате aivpn-client: base64url(JSON {s,k,p,i,n})."""
+    """Собрать ключ ровно так, как его пишет aivpn-server.
+
+    Wire-формат: base64url без padding от `{"s","k","p","i","n"}`, плюс
+    необязательные `sk`/`mop` (ed25519-ключи проверки подписи). `i` обязан
+    быть назначаемым IPv4-адресом: движок строит из него TUN, а без него
+    профиль импортируется и молча не поднимается.
+    """
     host = (host or "").strip()
     if not host:
         raise ValueError("aivpn: пустой host")
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
+    try:
+        port_value = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("aivpn: некорректный порт") from exc
+    if not 1 <= port_value <= 65535:
+        raise ValueError("aivpn: порт вне диапазона 1..65535")
     key = (server_key or "").strip()
     if not key:
         raise ValueError("aivpn: пустой server key")
-    payload: dict[str, Any] = {"s": f"{host}:{int(port)}", "k": key}
+    net = dict(network) if isinstance(network, dict) and network else None
+    ip_value = (client_ip or "").strip()
+    if not ip_value and net:
+        ip_value = str(net.get("client_ip") or "").strip()
+    if ip_value and not _valid_ipv4(ip_value):
+        raise ValueError("aivpn: client_ip должен быть IPv4")
+    if net is not None and ip_value:
+        net.setdefault("client_ip", ip_value)
+    payload: dict[str, Any] = {"s": f"{host}:{port_value}", "k": key}
     if psk.strip():
         payload["p"] = psk.strip()
-    if client_ip.strip():
-        payload["i"] = client_ip.strip()
-    if isinstance(network, dict) and network:
-        payload["n"] = network
+    if ip_value:
+        payload["i"] = ip_value
+    if net:
+        payload["n"] = net
+    signing = (server_signing_key or "").strip()
+    if signing:
+        payload["sk"] = signing
+    operator = (mask_operator_pubkey or "").strip()
+    if operator:
+        payload["mop"] = operator
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     body = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     return AIVPN_PREFIX + body
@@ -186,19 +258,41 @@ def _key_from_mapping(data: dict) -> str:
         default_port = int(config.AIVPN_PORT)
     host, port = _split_host_port(server, default_port)
     psk = str(data.get("p") or data.get("psk") or data.get("client_psk") or "").strip()
-    client_ip = str(data.get("i") or data.get("vpn_ip") or data.get("client_ip") or "").strip()
     network = data.get("n") or data.get("network") or data.get("network_config")
+    network = network if isinstance(network, dict) else None
+    client_ip = str(
+        data.get("i")
+        or data.get("vpn_ip")
+        or data.get("client_ip")
+        or (network or {}).get("client_ip")
+        or ""
+    ).strip()
+    signing = str(
+        data.get("sk")
+        or data.get("server_signing_key")
+        or data.get("server_signing_pubkey")
+        or ""
+    ).strip()
+    operator = str(
+        data.get("mop")
+        or data.get("mask_operator_pubkey")
+        or data.get("mask_operator_key")
+        or ""
+    ).strip()
     try:
-        return build_aivpn_uri(
+        key = build_aivpn_uri(
             host,
             port,
             server_key,
             psk=psk,
             client_ip=client_ip,
-            network=network if isinstance(network, dict) else None,
+            network=network,
+            server_signing_key=signing,
+            mask_operator_pubkey=operator,
         )
     except ValueError:
         return ""
+    return key if is_valid_aivpn_uri(key) else ""
 
 
 def extract_aivpn_uri(output: str) -> str:

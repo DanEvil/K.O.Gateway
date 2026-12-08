@@ -206,6 +206,7 @@ async def root():
     return await _index_response()
 
 
+
 APP_VERSION = os.getenv("KOGATEWAY_APP_VERSION", "1.0.0")
 ANDROID_APK_NAME = "KOGateway-arm64-v8a.apk"
 DOWNLOADS_DIR = Path(__file__).resolve().parent / "web" / "static" / "downloads"

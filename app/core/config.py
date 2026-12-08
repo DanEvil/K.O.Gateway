@@ -91,6 +91,13 @@ RELAY_PORT = _as_int("RELAY_PORT", DEFAULT_RELAY_PORT)
 AIVPN_ENABLED = _as_bool("AIVPN_ENABLED", False)
 AIVPN_PORT = _as_int("AIVPN_PORT", 8443)
 AIVPN_RELAY_PORT = _as_int("AIVPN_RELAY_PORT", 8001)
+# Маски, которые бэкенд кладёт в outbound `aivpn` для Android.
+# `auto` — сервер выбирает сам; фиксированные маски дают запасной профиль,
+# если DPI прижал конкретный шаблон. Список обязан совпадать с Aivpn.MASKS
+# в RawlineCore.aar, иначе клиент отклонит профиль.
+AIVPN_MASKS = os.getenv(
+    "AIVPN_MASKS", "auto,webrtc_yandex_telemost_v1,telegram_calls_v1"
+).strip()
 
 # Email OTP (вход на сайте без Telegram)
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
@@ -283,11 +290,26 @@ VLESS_REALITY_XHTTP_INBOUND_TAG = os.getenv(
 VLESS_XHTTP_REMARK = os.getenv("VLESS_XHTTP_REMARK", "K.O. Gateway").strip()
 VLESS_XHTTP_SUB_PATHS = os.getenv("VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (OpenFlux)").strip()
 VLESS_XHTTP_OF_UUID = os.getenv("VLESS_XHTTP_OF_UUID", "").strip()
-OPENFLUX_SOCKS_PORT = _as_int("OPENFLUX_SOCKS_PORT", 10808)
 OPENFLUX_INSTALL_URL = os.getenv("OPENFLUX_INSTALL_URL", "").strip()
 # Облачный шлюз из белых списков (Yandex Cloud API Gateway / VK Cloud).
 CLOUD_GATEWAY_HOST = os.getenv("CLOUD_GATEWAY_HOST", "").strip()
 CLOUD_GATEWAY_IP = os.getenv("CLOUD_GATEWAY_IP", "").strip()
+
+# Yandex Cloud Serverless: контейнер-ретранслятор Xray.
+# Балансировщик Яндекса терминирует TLS на *.containers.yandexcloud.net,
+# контейнер снимает VLESS XHTTP (packet-up) и уходит на NL Reality.
+# Пустой YC_SERVERLESS_HOST выключает ветку — подписка работает как раньше.
+# deploy/yc-serverless/ поднимает контейнер, health-checker его прогревает.
+YC_SERVERLESS_HOST = (
+    os.getenv("YC_SERVERLESS_HOST", "")
+    .strip()
+    .removeprefix("https://")
+    .removeprefix("http://")
+    .rstrip("/")
+)
+YC_SERVERLESS_PATH = os.getenv("YC_SERVERLESS_PATH", "/api/v1/sync").strip() or "/api/v1/sync"
+YC_SERVERLESS_UUID = os.getenv("YC_SERVERLESS_UUID", "").strip()
+YC_WARMUP_ENABLED = _as_bool("YC_WARMUP_ENABLED", True)
 # Статические IP для hosts-резолвера: домен подписки и произвольные пары JSON.
 SUBSCRIPTION_HOST_IP = os.getenv("SUBSCRIPTION_HOST_IP", "").strip()
 DNS_STATIC_HOSTS = os.getenv("DNS_STATIC_HOSTS", "").strip()

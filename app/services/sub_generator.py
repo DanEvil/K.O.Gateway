@@ -395,21 +395,57 @@ def _openflux_outbound(cfg: Any, link: str = "") -> dict | None:
     return outbound
 
 
-def _aivpn_outbound(link: str) -> dict | None:
-    """AIVPN-ключ в том виде, в котором его ждёт `Aivpn.parseFromJson`."""
+def _aivpn_mask_list(cfg: Any) -> list[str]:
+    """Маски для outbound `aivpn`, отфильтрованные по списку клиента.
+
+    `Aivpn.MASKS` в RawlineCore.aar — единственный источник истины:
+    неизвестная маска делает профиль невалидным (`Aivpn.valid()`), поэтому
+    мусор из env не попадает в подписку.
+    """
+    from app.services.aivpn import AIVPN_CLIENT_MASKS, AIVPN_DEFAULT_MASKS
+
+    raw = _cfg_get(cfg, "AIVPN_MASKS", "")
+    if isinstance(raw, (list, tuple)):
+        values = [str(item).strip() for item in raw]
+    else:
+        values = [item.strip() for item in str(raw or "").split(",")]
+    values = [item for item in values if item]
+    if not values:
+        values = list(AIVPN_DEFAULT_MASKS)
+    allowed = set(AIVPN_CLIENT_MASKS)
+    masks: list[str] = []
+    for item in values:
+        if item in allowed and item not in masks:
+            masks.append(item)
+    return masks or ["auto"]
+
+
+def _aivpn_outbounds(cfg: Any, link: str) -> list[dict]:
+    """AIVPN-ключ в том виде, в котором его ждёт `Aivpn.parseFromJson`.
+
+    Один ключ, несколько профилей: `auto` отдаёт выбор серверу, а
+    фиксированные маски (`webrtc_yandex_telemost_v1`, `telegram_calls_v1`)
+    дают запасной путь, когда DPI прижал конкретный шаблон.
+    """
     link = (link or "").strip()
     if not link:
-        return None
+        return []
     from app.services.aivpn import is_valid_aivpn_uri
 
     if not is_valid_aivpn_uri(link):
-        return None
-    return {
-        "type": "aivpn",
-        "tag": "r-aivpn",
-        "key": link,
-        "mask": "auto",
-    }
+        return []
+    outbounds: list[dict] = []
+    for index, mask in enumerate(_aivpn_mask_list(cfg)):
+        outbounds.append(
+            {
+                "type": "aivpn",
+                "tag": "r-aivpn" if index == 0 else f"r-aivpn-{index + 1}",
+                "key": link,
+                "mask": mask,
+                "name": "AIVPN" if mask == "auto" else f"AIVPN {mask}",
+            }
+        )
+    return outbounds
 
 
 def _port_or(value: str, fallback: int) -> int:
@@ -552,6 +588,42 @@ def _hysteria2_outbound(cfg: Any) -> dict | None:
     if obfs:
         outbound["obfs"] = {"type": obfs, "password": _cfg_get(cfg, "HYSTERIA2_OBFS_PASSWORD", "")}
     return outbound
+
+
+def _yc_serverless_outbound(cfg: Any) -> dict | None:
+    """VLESS XHTTP через Yandex Serverless Container (вход из белых списков).
+
+    TLS заканчивается на балансировщике Яндекса, поэтому клиент идёт по TLS
+    с SNI домена контейнера. Reality, fragment и multiplex здесь запрещены:
+    фрагментация ломает HTTP/2 на балансировщике, а reality уже отработала
+    на стороне NL-ноды. Транспорт — XHTTP packet-up, как у контейнера Xray.
+    """
+    host = str(_cfg_get(cfg, "YC_SERVERLESS_HOST", "")).strip()
+    if host.startswith(("http://", "https://")):
+        host = urlsplit(host).hostname or ""
+    host = host.rstrip("/")
+    uuid_value = str(_cfg_get(cfg, "YC_SERVERLESS_UUID", "")).strip()
+    if not host or not uuid_value:
+        return None
+    path = str(_cfg_get(cfg, "YC_SERVERLESS_PATH", "/api/v1/sync")).strip() or "/api/v1/sync"
+    return {
+        "type": "vless",
+        "tag": "0-yc-serverless",
+        "server": host,
+        "server_port": 443,
+        "uuid": uuid_value,
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": host,
+            "utls": {"enabled": True, "fingerprint": "chrome"},
+        },
+        "transport": {
+            "type": "xhttp",
+            "path": path,
+            "mode": "packet-up",
+        },
+    }
 
 
 def _cloud_gateway_outbound(cfg: Any, host: str) -> dict | None:
@@ -764,6 +836,14 @@ def build_smart_subscription(
     personal_uuid = str((user or {}).get("vless_uuid") or "").strip()
 
     primary_tags: list[str] = []
+    # Yandex Serverless — первый приоритет для всех платформ: его домен
+    # *.containers.yandexcloud.net входит в белые списки операторов, поэтому
+    # под БС urltest должен пробовать его раньше прямых NL-входов.
+    yc_serverless = _yc_serverless_outbound(cfg)
+    if yc_serverless and "yc_serverless" not in excluded:
+        outbounds.append(yc_serverless)
+        primary_tags.append("0-yc-serverless")
+
     bs_entry = _bs_entry_outbound(cfg, personal_uuid)
     if bs_entry and "bs_entry" in excluded:
         bs_entry = None
@@ -831,12 +911,10 @@ def build_smart_subscription(
     reserve_tags: list[str] = []
     if ru_exit:
         reserve_tags.append("4-ru-exit")
-    aivpn = None
     if android and "aivpn" not in excluded:
-        aivpn = _aivpn_outbound(str((user or {}).get("aivpn_uri") or ""))
-    if aivpn:
-        outbounds.append(aivpn)
-        reserve_tags.append(str(aivpn["tag"]))
+        for aivpn in _aivpn_outbounds(cfg, str((user or {}).get("aivpn_uri") or "")):
+            outbounds.append(aivpn)
+            reserve_tags.append(str(aivpn["tag"]))
     ws = None if "vless_ws" in excluded else _vless_ws("r-vless-ws", cfg)
     if ws:
         outbounds.append(ws)
@@ -1078,6 +1156,18 @@ def _stock_outbound_text(text: str) -> str:
         otype = str(outbound.get("type") or "").strip()
         tag = str(outbound.get("tag") or "")
         if otype and otype not in STOCK_OUTBOUND_TYPES:
+            if tag:
+                dropped.add(tag)
+            continue
+        # Stock sing-box (включая 1.14) не знает XHTTP-транспорт, хотя Xray-
+        # клиенты (Happ, Xray-core) его понимают. Для проверки остального
+        # профиля вырезаем только этот outbound, как и нативные типы выше.
+        transport = outbound.get("transport")
+        if (
+            otype == "vless"
+            and isinstance(transport, dict)
+            and str(transport.get("type") or "").strip() == "xhttp"
+        ):
             if tag:
                 dropped.add(tag)
             continue

@@ -24,6 +24,10 @@ APK_PATH = (
     Path(__file__).resolve().parent.parent
     / "static" / "downloads" / "KOGateway-arm64-v8a.apk"
 )
+WINDOWS_ZIP_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "static" / "downloads" / "KOGateway-Windows.zip"
+)
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _REF_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 MAX_SOS_BYTES = 15 * 1024
@@ -155,17 +159,33 @@ code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospac
 <div class="card"><h1>iPhone</h1>
 <p>Установите Happ или sing-box из App Store, затем нажмите «Подключить в приложении».</p></div>
 <div class="card"><h1>🪟 Windows</h1>
-<p>Hiddify подхватывает подписку сам: TUN-режим с правами администратора или системный прокси без них. DNS Windows перехватывается в обоих режимах — утечек нет.</p>
-<a class="btn" href="/connect/__TOKEN__">Подключить в 1 клик</a>
-<a class="btn ghost" href="/static/downloads/Hiddify-Windows-Setup.exe" download>Скачать Hiddify для Windows (.exe)</a>
-<details style="margin-top:12px">
-<summary style="cursor:pointer;font-size:13px;color:#ff7a84">Резервный ключ AIVPN и портативный клиент</summary>
+<p>K.O. Gateway для Windows — тот же AIVPN-туннель: скачайте архив, распакуйте и вставьте ключ подключения в приложение.</p>
 __AIVPN_BLOCK__
-<a class="btn ghost" href="/static/downloads/aivpn-windows.zip" download>Скачать aivpn-windows.zip (портативный)</a>
+<a class="btn" href="/static/downloads/KOGateway-Windows.zip" download>Скачать K.O. Gateway для Windows (.zip)</a>
+<p class="apk-meta">__ZIP_META__</p>
+<details style="margin-top:12px">
+<summary style="cursor:pointer;font-size:13px;color:#ff7a84">Подписка через Hiddify (все протоколы)</summary>
+<p>Hiddify подхватывает подписку сам: TUN-режим с правами администратора или системный прокси без них. DNS Windows перехватывается в обоих режимах — утечек нет.</p>
+<a class="btn ghost" href="/connect/__TOKEN__">Подключить в 1 клик</a>
+<a class="btn ghost" href="/static/downloads/Hiddify-Windows-Setup.exe" download>Скачать Hiddify для Windows (.exe)</a>
 </details></div>
 <div class="card"><h1>Linux</h1>
 <p>Импортируйте ссылку подписки в sing-box или Hiddify из менеджера пакетов.</p></div>
 </div></body></html>"""
+
+
+def _zip_meta() -> str:
+    """Размер архива Windows-клиента; честно сообщает, если файл ещё не залит."""
+    try:
+        size = WINDOWS_ZIP_PATH.stat().st_size
+    except OSError:
+        return "Архив ещё не загружен на сервер — загрузите его через админку."
+    if size <= 0:
+        return "Архив ещё не загружен на сервер — загрузите его через админку."
+    return (
+        f"{size / (1024 * 1024):.1f} МиБ · распакуйте архив → "
+        "запустите KOGateway.exe → вставьте ключ"
+    )
 
 
 def _apk_meta() -> str:
@@ -213,6 +233,7 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
     body = (
         DOWNLOAD_TEMPLATE
         .replace("__APK_META__", html.escape(_apk_meta()))
+        .replace("__ZIP_META__", html.escape(_zip_meta()))
         .replace("__AIVPN_BLOCK__", aivpn_block)
         .replace("__TOKEN__", html.escape(safe_token, quote=True))
     )

@@ -55,6 +55,14 @@ ios_client/*.xcodeproj/
 app/web/static/downloads/*.apk
 app/web/static/downloads/*.exe
 app/web/static/downloads/*.zip
+app/web/static/downloads/*.sha256
 /downloads/*.apk
+/downloads/*.exe
+/downloads/*.zip
+/downloads/*.sha256
 /downloads/*.tmp
+*.apk
+*.jks
+*.keystore
+keystore.properties
 .unlazy/

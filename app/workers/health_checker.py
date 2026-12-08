@@ -41,6 +41,9 @@ CHECK_INTERVAL = 60
 MAX_FAILURES = 3
 TIMEOUT = 10
 BANDWIDTH_LIMIT_PERCENT = 75
+# Yandex Serverless усыпляет контейнер без входящего трафика; лёгкий GET
+# раз в 4 минуты держит его горячим и убирает холодный старт на подключении.
+YC_WARMUP_INTERVAL = 240
 
 
 class HealthChecker:
@@ -48,6 +51,7 @@ class HealthChecker:
         self.redis = redis_client
         self.tg_notifier = tg_notifier
         self.session: aiohttp.ClientSession | None = None
+        self._last_yc_warmup = 0.0
 
     async def start(self) -> None:
         self.session = aiohttp.ClientSession(
@@ -95,6 +99,41 @@ class HealthChecker:
                 log.warning("health: домен %s недоступен: %s", domain, exc)
         log.error("health: ни один SUB_DOMAIN не отвечает")
         return None
+
+    # ---------- Yandex Serverless ----------
+
+    async def warm_yc_container(self, force: bool = False) -> None:
+        """Держать контейнер Yandex Serverless горячим.
+
+        Усыпление контейнера даёт холодный старт в момент подключения клиента,
+        поэтому воркер раз в 4 минуты делает лёгкий GET на корень домена.
+        """
+        if not getattr(config, "YC_WARMUP_ENABLED", False):
+            return
+        host = str(getattr(config, "YC_SERVERLESS_HOST", "") or "").strip()
+        if not host:
+            return
+        now = time.time()
+        if not force and now - self._last_yc_warmup < YC_WARMUP_INTERVAL:
+            return
+        self._last_yc_warmup = now
+        if host.startswith(("http://", "https://")):
+            host = urlsplit(host).hostname or ""
+        host = host.rstrip("/")
+        if not host:
+            return
+        if self.session is None:
+            await self.start()
+        session = self.session
+        assert session is not None
+        try:
+            async with session.get(
+                f"https://{host}/", timeout=aiohttp.ClientTimeout(total=10)
+            ) as response:
+                await response.read()
+            log.debug("health: YC warmup %s -> %s", host, response.status)
+        except Exception as exc:
+            log.warning("health: YC warmup %s не удался: %s", host, exc)
 
     # ---------- релей ----------
 
@@ -439,6 +478,7 @@ class HealthChecker:
 
     async def run_periodic(self) -> None:
         while True:
+            await self.warm_yc_container()
             await asyncio.sleep(CHECK_INTERVAL)
             try:
                 await self.check_sub_domains()

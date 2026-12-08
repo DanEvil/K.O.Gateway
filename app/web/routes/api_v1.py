@@ -730,8 +730,14 @@ async def h_claim_trial(request: web.Request) -> web.Response:
 
 
 async def h_connections(request: web.Request) -> web.Response:
-    """GET /api/v1/connections — ссылки подключения по аккаунту пользователя."""
+    """GET /api/v1/connections — ссылки подключения по аккаунту пользователя.
+
+    `?platform=ios` скрывает AIVPN: у iOS нет нативного движка, ключ там
+    бесполезен. Для Android/Windows ключ выдаётся из кэша и при отсутствии
+    ставится в фоновую очередь на провижининг.
+    """
     uid = user_id_from_request(request)
+    platform = (request.query.get("platform") or "").strip().lower()
     from db import get_customer, get_user_connections, init_db
     await init_db()
     customer = await get_customer(uid)
@@ -755,10 +761,15 @@ async def h_connections(request: web.Request) -> web.Response:
 
     # AIVPN: отдаём только настоящий ключ с s/k; старые VLESS-подобные
     # значения не показываем, чтобы телефон не получил мёртвую ссылку.
-    from app.services.aivpn import is_valid_aivpn_uri
+    from app.services.aivpn import is_valid_aivpn_uri, schedule_aivpn_provisioning
 
+    schedule_aivpn_provisioning(customer)
     stored_aivpn = str((customer or {}).get("aivpn_uri") or "").strip()
-    out["aivpn"] = stored_aivpn if is_valid_aivpn_uri(stored_aivpn) else ""
+    out["aivpn"] = (
+        stored_aivpn
+        if platform != "ios" and is_valid_aivpn_uri(stored_aivpn)
+        else ""
+    )
 
     # OpenFlux: отдаём только некритичные параметры транспорта.
     # URL документа-транспорта и секрет шифрования пользователям НЕ выдаются

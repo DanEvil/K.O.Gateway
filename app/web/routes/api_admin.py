@@ -44,7 +44,7 @@ UPLOAD_TARGETS: dict[str, tuple[Path, str, int]] = {
     "android": (APK_PATH, ".apk", MAX_APK_BYTES),
     "kogateway": (KOGATEWAY_APK_PATH, ".apk", MAX_APK_BYTES),
     "windows": (DOWNLOADS_DIR / "Hiddify-Windows-Setup.exe", ".exe", 250 * 1024 * 1024),
-    "aivpn": (DOWNLOADS_DIR / "aivpn-windows.zip", ".zip", 250 * 1024 * 1024),
+    "aivpn": (DOWNLOADS_DIR / "KOGateway-Windows.zip", ".zip", 250 * 1024 * 1024),
     "singbox": (DOWNLOADS_DIR / "sing-box-windows.zip", ".zip", 250 * 1024 * 1024),
 }
 

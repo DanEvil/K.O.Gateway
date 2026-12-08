@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 import logging
 import uuid as uuid_module
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from app.core import config
 
@@ -147,6 +147,40 @@ def build_xhttp_link(
     )
 
 
+def build_yc_serverless_link(remark: str | None = None) -> str | None:
+    """VLESS + XHTTP (packet-up) через Yandex Serverless Container.
+
+    Клиент видит только домен контейнера: TLS терминирует балансировщик
+    Яндекса, контейнер снимает VLESS и уходит на NL Reality. Поэтому здесь
+    нет reality-полей и flow — только tls + xhttp.
+    """
+    host = (config.YC_SERVERLESS_HOST or "").strip().rstrip("/")
+    uuid_value = (config.YC_SERVERLESS_UUID or "").strip()
+    if not host or not uuid_value:
+        return None
+    if host.startswith(("http://", "https://")):
+        host = urlsplit(host).hostname or ""
+    if not host:
+        return None
+    path = (config.YC_SERVERLESS_PATH or "/api/v1/sync").strip() or "/api/v1/sync"
+    params: list[tuple[str, str]] = [
+        ("encryption", "none"),
+        ("security", "tls"),
+        ("sni", host),
+        ("type", "xhttp"),
+        ("host", host),
+        ("path", path),
+        ("mode", "packet-up"),
+    ]
+    return _link(
+        uuid_value,
+        host,
+        443,
+        params,
+        remark or "YC_WhiteList_Fast",
+    )
+
+
 def build_reality_xhttp_link(
     vless_uuid: str | None = None, remark: str | None = None
 ) -> str | None:
@@ -261,6 +295,12 @@ def subscription_links(vless_uuid: str | None = None) -> list[str]:
     """All transport links for one client, in display order."""
     links: list[str] = []
     uuid_value = (vless_uuid or config.VLESS_UUID or "").strip()
+
+    # Yandex Serverless — первым для всех Xray-клиентов: домен
+    # *.containers.yandexcloud.net проходит белые списки операторов.
+    yc_serverless = build_yc_serverless_link()
+    if yc_serverless:
+        links.append(yc_serverless)
 
     # Мобильный вход из белых списков — первым: именно его выбирают на
     # телефоне, когда прямой NL-узел заблокирован оператором.

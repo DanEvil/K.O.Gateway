@@ -336,7 +336,7 @@
         ${me.aivpn_uri
           ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(me.aivpn_uri)}</span><span class="copy" data-copy="${esc(me.aivpn_uri)}">копировать</span></div>`
           : '<p class="note" style="text-align:left;margin:10px 0 0">Ключ появится после первого запроса подписки на ноде с AIVPN.</p>'}
-        <button class="btn secondary" style="margin-top:10px" data-open="/static/downloads/aivpn-windows.zip">⬇️ Скачать aivpn-windows.zip (портативный)</button>
+        <button class="btn secondary" style="margin-top:10px" data-open="/static/downloads/KOGateway-Windows.zip">⬇️ Скачать K.O. Gateway для Windows (.zip)</button>
       </details>`;
       if (me.windows_ps_command) {
         btns += `<details class="win-reserve"><summary>💻 Запуск через PowerShell без установки программ</summary>
@@ -1416,7 +1416,7 @@
         <option value="kogateway">KOGateway-arm64-v8a.apk — Android (основной)</option>
         <option value="android">Rawline.apk — Android (legacy)</option>
         <option value="windows">Hiddify-Windows-Setup.exe — Windows</option>
-        <option value="aivpn">aivpn-windows.zip — портативный AIVPN</option>
+        <option value="aivpn">KOGateway-Windows.zip — K.O. Gateway для Windows</option>
         <option value="singbox">sing-box-windows.zip — ядро для PowerShell-клиента</option>
       </select>
       <input id="apk_file" type="file" accept=".apk,.exe,.zip" class="inp" style="margin-top:8px">

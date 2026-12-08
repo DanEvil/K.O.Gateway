@@ -124,9 +124,9 @@ async def test_download_page_windows_block_and_aivpn_spoiler():
     assert resp.status_code == 200
     body = resp.text
     assert "Hiddify-Windows-Setup.exe" in body
-    assert "aivpn-windows.zip" in body
+    assert "KOGateway-Windows.zip" in body
     assert "<details" in body
-    assert "aivpn-windows.zip" in body
+    assert "aivpn-windows.zip" not in body
 
 
 async def test_download_page_renders_stored_aivpn_key():
@@ -205,7 +205,7 @@ async def test_upload_kogateway_apk(monkeypatch, tmp_path):
 
 
 async def test_upload_rejects_wrong_extension_and_target(monkeypatch, tmp_path):
-    dest = tmp_path / "aivpn-windows.zip"
+    dest = tmp_path / "KOGateway-Windows.zip"
     monkeypatch.setitem(api_admin.UPLOAD_TARGETS, "aivpn", (dest, ".zip", 250 * 1024 * 1024))
     async with _client() as c:
         wrong_ext = await c.post(

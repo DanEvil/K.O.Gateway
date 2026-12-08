@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # update.sh — обновление WDTT-Telegram-bot на сервере.
-# Основной путь: Docker (git reset + бэкап тома + docker compose up -d --build).
+# Порядок: бэкап (.env + том с bot.db) → git → docker compose build → up -d (без -v) →
+#          миграции Alembic → проверка /health.
 # Запасной путь: venv + systemd-сервис (если Docker не найден).
 # Переменные: BRANCH (ветка), REPO_URL (первая привязка/смена репозитория),
 #             SERVICE (имя systemd-сервиса для fallback-режима, по умолчанию bot),
 #             BOT_DATA_VOLUME (том с bot.db, по умолчанию wdtt-bot_bot-data),
-#             BACKUP_DIR (куда класть архивы тома, по умолчанию ./backups).
+#             BACKUP_DIR (куда класть архивы, по умолчанию ~/backups),
+#             HEALTH_URL (проверка живости, по умолчанию http://127.0.0.1:8080/health).
 # Новые входы (BS_ENTRY_ENABLED/RU_EXIT_ENABLED) принудительно остаются false
 # до ручной проверки на SIM-карте (G8); включать их можно только вручную.
 set -euo pipefail
@@ -18,7 +20,8 @@ BRANCH="${BRANCH:-}"
 REPO_URL="${REPO_URL:-}"
 SERVICE="${SERVICE:-bot}"
 VOLUME="${BOT_DATA_VOLUME:-wdtt-bot_bot-data}"
-BACKUP_DIR="${BACKUP_DIR:-$PWD/backups}"
+BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8080/health}"
 
 # Новые входы не включаются обновлением: пока G8 не пройден, только false.
 ensure_flag_false() {
@@ -37,11 +40,52 @@ ensure_flag_false() {
     fi
 }
 
+wait_health() {
+    local attempts="${1:-30}" delay="${2:-2}"
+    command -v curl >/dev/null 2>&1 || { warn "curl не установлен — проверка /health пропущена"; return 0; }
+    local i
+    for i in $(seq 1 "$attempts"); do
+        if curl -fsS -m 5 "$HEALTH_URL" >/dev/null 2>&1; then
+            log "Сервис отвечает: $HEALTH_URL"
+            return 0
+        fi
+        sleep "$delay"
+    done
+    err "Сервис не ответил за $((attempts * delay)) с: $HEALTH_URL"
+    return 1
+}
+
 command -v git >/dev/null 2>&1 || { err "git не установлен (apt install git)"; exit 1; }
 
 cd "$(dirname "$(readlink -f "$0")")/.."
+COMPOSE=(docker compose --project-directory "$PWD" --file deploy/docker-compose.yml)
 
-# ---------- Git ----------
+STAMP=$(date +%F_%H%M)
+BACKUP_RUN="$BACKUP_DIR/$STAMP"
+mkdir -p "$BACKUP_RUN"
+
+# ---------- 1. Бэкап до любых изменений ----------
+if [ -f .env ]; then
+    cp -a .env "$BACKUP_RUN/env.bak"
+    log "Бэкап .env → $BACKUP_RUN/env.bak"
+else
+    warn ".env не найден — перед первым запуском заполните его по .env.example"
+fi
+
+if command -v docker >/dev/null 2>&1 && docker volume inspect "$VOLUME" >/dev/null 2>&1; then
+    mkdir -p "$BACKUP_DIR"
+    log "Бэкап тома $VOLUME → $BACKUP_RUN/bot-data.tar.gz"
+    docker run --rm \
+        -v "$VOLUME":/data:ro \
+        -v "$BACKUP_RUN":/backup \
+        alpine:3.20 sh -c "tar czf /backup/bot-data.tar.gz -C /data ."
+    log "Архив тома: $(du -h "$BACKUP_RUN/bot-data.tar.gz" | cut -f1)"
+    find "$BACKUP_DIR" -mindepth 2 -name 'bot-data.tar.gz' -mtime +14 -delete 2>/dev/null || true
+else
+    warn "Docker/том $VOLUME недоступны — архив тома пропущен (проверьте BOT_DATA_VOLUME)"
+fi
+
+# ---------- 2. Git ----------
 if [ ! -d .git ]; then
     if [ -z "$REPO_URL" ]; then
         err "Папка не является git-репозиторием и REPO_URL не задан."
@@ -69,6 +113,7 @@ if [ -z "$BRANCH" ]; then
     fi
 fi
 
+# fetch + reset = жёсткий pull; локальные правки на сервере перекрываются origin.
 log "Обновляем ветку $BRANCH из origin"
 git fetch --prune origin
 git reset --hard "origin/$BRANCH"
@@ -76,7 +121,7 @@ log "Обновлённый коммит: $(git log -1 --format='%h %s (%ci)')"
 
 # .env и база не отслеживаются (.gitignore) — reset --hard их не трогает.
 
-# ---------- Docker ----------
+# ---------- 3. Docker ----------
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     if [ ! -f .env ]; then
         err ".env не найден — заполните его по .env.example и повторите."
@@ -85,37 +130,21 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     ensure_flag_false BS_ENTRY_ENABLED
     ensure_flag_false RU_EXIT_ENABLED
 
-    log "Бэкап bot.db перед обновлением"
-    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T wdtt-bot \
-        sh -c 'cp /app/data/bot.db /app/data/bot.db.bak.$(date +%s)' || warn "контейнер ещё не запущен — бэкап пропущен"
-
-    if docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        log "Останавливаем бота для целостного архива тома"
-        docker compose --project-directory "$PWD" --file deploy/docker-compose.yml stop wdtt-bot vk-hash-service || true
-        mkdir -p "$BACKUP_DIR"
-        STAMP=$(date +%Y%m%d-%H%M%S)
-        log "Бэкап тома $VOLUME → $BACKUP_DIR/bot-data-$STAMP.tar.gz"
-        docker run --rm \
-            -v "$VOLUME":/data:ro \
-            -v "$BACKUP_DIR":/backup \
-            alpine:3.20 sh -c "tar czf /backup/bot-data-$STAMP.tar.gz -C /data ."
-        log "Архив тома: $(du -h "$BACKUP_DIR/bot-data-$STAMP.tar.gz" | cut -f1)"
-        find "$BACKUP_DIR" -name 'bot-data-*.tar.gz' -mtime +14 -delete 2>/dev/null || true
-    else
-        warn "Том $VOLUME не найден — архив тома пропущен (проверьте BOT_DATA_VOLUME)"
-    fi
-
-    log "Пересобираем и перезапускаем контейнер"
+    log "Пересобираем образ"
+    "${COMPOSE[@]}" build
+    log "Запускаем контейнеры (без -v: тома с данными сохраняются)"
     mkdir -p "$PWD/downloads"
-    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml up -d --build
+    "${COMPOSE[@]}" up -d
     # Bind-mount каталога downloads принадлежит root; контейнер работает под appuser.
-    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T --user root wdtt-bot \
+    "${COMPOSE[@]}" exec -T --user root wdtt-bot \
         chown -R appuser:app /app/app/web/static/downloads \
         || warn "не удалось выставить владельца downloads — загрузка APK через админку может не работать"
     log "Применяем миграции Alembic"
-    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T wdtt-bot \
+    "${COMPOSE[@]}" exec -T wdtt-bot \
         python -m alembic upgrade head || warn "Alembic не применился — проверьте логи"
-    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml ps
+    "${COMPOSE[@]}" ps
+    log "Проверяем здоровье сервиса"
+    wait_health 60 2 || warn "health-check не прошёл — смотрите логи: docker compose logs -f wdtt-bot"
     log "Новые входы выключены: BS_ENTRY_ENABLED=false, RU_EXIT_ENABLED=false (до G8)"
     log "Логи: docker compose --project-directory \"$PWD\" --file deploy/docker-compose.yml logs -f wdtt-bot"
     log "=== Обновление завершено ==="
@@ -161,6 +190,8 @@ if command -v systemctl >/dev/null 2>&1 && \
     sudo systemctl daemon-reload || true
     sudo systemctl restart "$SERVICE"
     sudo systemctl status "$SERVICE" --no-pager || true
+    log "Проверяем здоровье сервиса"
+    wait_health 15 2 || warn "health-check не прошёл — смотрите journalctl -u $SERVICE"
     log "Логи сервиса: journalctl -u $SERVICE -f"
 else
     warn "Systemd-служба '$SERVICE' не найдена. Запустите бота вручную:"
