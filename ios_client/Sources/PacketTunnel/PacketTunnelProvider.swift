@@ -25,7 +25,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             try startService(config: config)
         } catch {
             wdttQueue.async { [weak self] in
-                WdttCoreStop()
+                WdttStop()
                 self?.wdttActiveLink = nil
             }
             throw error
@@ -36,7 +36,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason) async {
         writeMessage("tunnel stopping, reason: \(reason.rawValue)")
         wdttQueue.async { [weak self] in
-            WdttCoreStop()
+            WdttStop()
             self?.wdttActiveLink = nil
         }
         lock.lock()
@@ -108,20 +108,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         wdttQueue.async { [weak self] in
             guard let self else { return }
             guard enabled, link.hasPrefix("wdtt://") else {
-                WdttCoreStop()
+                WdttStop()
                 self.wdttActiveLink = nil
                 return
             }
             if self.wdttActiveLink == link {
                 return
             }
-            WdttCoreStop()
-            if WdttCoreStart(link, AppConfig.wdttSocksAddr, configRoot) {
+            WdttStop()
+            if WdttStart(link, AppConfig.wdttSocksAddr, configRoot) {
                 self.wdttActiveLink = link
                 self.writeMessage("wdtt engine up on \(AppConfig.wdttSocksAddr)")
             } else {
                 self.wdttActiveLink = nil
-                self.writeMessage("wdtt engine failed: \(WdttCoreLastError())")
+                self.writeMessage("wdtt engine failed: \(WdttLastError())")
             }
         }
     }

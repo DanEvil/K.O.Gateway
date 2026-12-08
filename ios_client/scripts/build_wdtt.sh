@@ -25,7 +25,7 @@ fi
 cd "${MODULE_DIR}"
 go mod tidy
 go test ./...
-gomobile bind -target ios -prefix WdttCore -o "${FRAMEWORK_DIR}/WdttCore.xcframework" .
+gomobile bind -target ios -o "${FRAMEWORK_DIR}/WdttCore.xcframework" .
 
 if [ ! -d "${FRAMEWORK_DIR}/WdttCore.xcframework" ]; then
   echo "WdttCore.xcframework не появился после сборки" >&2

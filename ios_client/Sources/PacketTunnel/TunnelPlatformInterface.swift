@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Libbox
 import NetworkExtension
 
@@ -7,7 +8,7 @@ import NetworkExtension
 final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
     private let provider: PacketTunnelProvider
     private var networkSettings: NEPacketTunnelNetworkSettings?
-    private var pathMonitor: NWPathMonitor?
+    private var pathMonitor: Network.NWPathMonitor?
 
     init(provider: PacketTunnelProvider) {
         self.provider = provider
@@ -194,7 +195,7 @@ final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
 
     func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {
         guard let listener else { return }
-        let monitor = NWPathMonitor()
+        let monitor = Network.NWPathMonitor()
         pathMonitor = monitor
         let semaphore = DispatchSemaphore(value: 0)
         monitor.pathUpdateHandler = { [weak self] path in
@@ -210,7 +211,7 @@ final class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
 
     private func updateDefaultInterface(
         _ listener: LibboxInterfaceUpdateListenerProtocol,
-        _ path: NWPath
+        _ path: Network.NWPath
     ) {
         guard path.status != .unsatisfied,
               let defaultInterface = path.availableInterfaces.first else {
