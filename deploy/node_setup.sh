@@ -120,7 +120,7 @@ if ! command -v hysteria >/dev/null 2>&1; then
   bash -c "$(curl -fsSL https://get.hy2.sh/)"
 fi
 
-log "Self-steal: сертификат, nginx 8443, Xray Reality 443 + fallback"
+log "Self-steal: сертификат, nginx 8444, Xray Reality 443 + fallback"
 mkdir -p /etc/ssl/vpn /var/www/selfsteal /usr/local/etc/xray /etc/hysteria
 if [ ! -f "/etc/ssl/vpn/${DOMAIN}.crt" ]; then
   openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
@@ -135,7 +135,7 @@ EOF
 fi
 cat >/etc/nginx/sites-available/selfsteal <<EOF
 server {
-    listen 127.0.0.1:8443 ssl http2;
+    listen 127.0.0.1:8444 ssl http2;
     server_name ${DOMAIN};
     ssl_certificate     /etc/ssl/vpn/${DOMAIN}.crt;
     ssl_certificate_key /etc/ssl/vpn/${DOMAIN}.key;
@@ -196,7 +196,7 @@ cat >/usr/local/etc/xray/config.json <<EOF
       "security": "reality",
       "realitySettings": {
         "show": false,
-        "dest": "127.0.0.1:8443",
+        "dest": "127.0.0.1:8444",
         "xver": 1,
         "serverNames": ["${DOMAIN}"],
         "privateKey": "${REALITY_PRIVATE_KEY}",
@@ -226,7 +226,7 @@ tls:
 masquerade:
   type: proxy
   proxy:
-    url: https://127.0.0.1:8443
+    url: https://127.0.0.1:8444
     insecure: true
 EOF
 systemctl enable hysteria-server >/dev/null 2>&1 || true
@@ -260,11 +260,11 @@ if [ "${AIVPN_ENABLED:-0}" = "1" ]; then
     || err "AIVPN не запустился (продолжаем)"
 fi
 
-log "Watchdog: 443 + nginx 127.0.0.1:8443 + docker (каждые 30 секунд)"
+log "Watchdog: 443 + nginx 127.0.0.1:8444 + docker (каждые 30 секунд)"
 cat >/usr/local/bin/vpn-watchdog.sh <<'WATCHDOG'
 #!/usr/bin/env bash
 # vpn-watchdog.sh — сторож ноды: слушает ли 443, жив ли локальный nginx
-# на 127.0.0.1:8443, не упали ли docker-контейнеры с restart=always/unless-stopped.
+# на 127.0.0.1:8444, не упали ли docker-контейнеры с restart=always/unless-stopped.
 set -uo pipefail
 
 TAG="vpn-watchdog"
@@ -277,9 +277,9 @@ if ! ss -H -lntu 2>/dev/null | awk '{print $5}' | grep -qE '(^|:)443$'; then
   systemctl restart hysteria-server >/dev/null 2>&1 || log "hysteria restart failed"
 fi
 
-# 2. Self-steal / fallback: nginx на 127.0.0.1:8443.
-if ! curl -ksSf --max-time 5 -o /dev/null https://127.0.0.1:8443/; then
-  log "nginx 127.0.0.1:8443 is not answering -> restart nginx"
+# 2. Self-steal / fallback: nginx на 127.0.0.1:8444.
+if ! curl -ksSf --max-time 5 -o /dev/null https://127.0.0.1:8444/; then
+  log "nginx 127.0.0.1:8444 is not answering -> restart nginx"
   if nginx -t >/dev/null 2>&1; then
     systemctl restart nginx >/dev/null 2>&1 || log "nginx restart failed"
   else
@@ -306,7 +306,7 @@ chmod 0755 /usr/local/bin/vpn-watchdog.sh
 
 cat >/etc/systemd/system/vpn-watchdog.service <<'UNIT'
 [Unit]
-Description=VPN node watchdog (443, nginx 8443, docker)
+Description=VPN node watchdog (443, nginx 8444, docker)
 After=network-online.target docker.service
 Wants=network-online.target
 
@@ -360,6 +360,10 @@ ufw allow 22/tcp || true
 ufw allow 443/tcp || true
 ufw allow 443/udp || true
 ufw allow "${RELAY_PORT}/tcp" || true
+if [ "${AIVPN_ENABLED:-0}" = "1" ]; then
+  ufw allow "${AIVPN_PORT:-8443}/tcp" || true
+  ufw allow "${AIVPN_RELAY_PORT:-8001}/tcp" || true
+fi
 ufw --force enable || true
 
 log "готово: ${DOMAIN}, relay ${RELAY_HOST}:${RELAY_PORT}"

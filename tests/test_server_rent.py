@@ -151,7 +151,7 @@ def test_node_setup_watchdog_installed():
     assert "vpn-watchdog.service" in text
     assert "vpn-watchdog.timer" in text
     assert "OnUnitActiveSec=30s" in text
-    assert "127.0.0.1:8443" in text
+    assert "127.0.0.1:8444" in text
     assert "status=exited" in text
     assert "RestartPolicy.Name" in text
     assert "systemctl enable --now vpn-watchdog.timer" in text
