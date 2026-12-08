@@ -25,7 +25,7 @@ go install "github.com/sagernet/gomobile/cmd/gomobile@${GOMOBILE_VERSION}"
 go install "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_VERSION}"
 
 cd "${BUILD_DIR}/sing-box"
-go run ./cmd/internal/build_libbox -target ios
+go run ./cmd/internal/build_libbox -target apple -platform ios
 
 if [ ! -d "Libbox.xcframework" ]; then
   echo "Libbox.xcframework не появился после сборки" >&2
