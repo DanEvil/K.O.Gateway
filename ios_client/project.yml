@@ -56,6 +56,7 @@ targets:
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        OTHER_LDFLAGS: "$(inherited) -lresolv"
     dependencies:
       - framework: Frameworks/Libbox.xcframework
         embed: true
