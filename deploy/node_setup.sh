@@ -173,6 +173,16 @@ cat >/usr/local/etc/xray/config.json <<EOF
 {
   "log": {"loglevel": "warning"},
   "dns": {"servers": ["127.0.0.1"], "queryStrategy": "UseIP"},
+  "policy": {
+    "levels": {
+      "0": {
+        "handshake": 4,
+        "connIdle": 120,
+        "uplinkOnly": 2,
+        "downlinkOnly": 5
+      }
+    }
+  },
   "inbounds": [{
     "listen": "0.0.0.0",
     "port": 443,

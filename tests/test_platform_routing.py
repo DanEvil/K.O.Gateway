@@ -1,0 +1,182 @@
+"""Platform routing: Android -> own app + AIVPN, iOS -> Happ/OpenFlux/WDTT.
+
+Backend side only. The iOS WDTT engine lives in ios_client/wdtt and is covered
+by its own Go tests; here we pin the contract the clients consume.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+
+import httpx
+
+import app.main as main
+from app.main import app
+from app.services import sub_generator as sg
+
+
+CFG = {
+    "VLESS_ENABLED": True,
+    "VLESS_SERVER": "vpn.example.test",
+    "VLESS_PORT": 443,
+    "VLESS_UUID": "00000000-0000-4000-8000-000000000001",
+    "VLESS_SECURITY": "reality",
+    "VLESS_PROTOCOL": "tcp",
+    "VLESS_TLS": True,
+    "VLESS_SNI": "ya.ru",
+    "VLESS_FINGERPRINT": "chrome",
+    "VLESS_PUBLIC_KEY": "548I0GTHLzkd0NomvWWUKwIHTJPm3BIOi2gPjJRbS2A",
+    "VLESS_SHORT_ID": "deadbeef",
+    "VLESS_FLOW": "xtls-rprx-vision",
+    "VLESS_PER_USER": False,
+    "VLESS_XHTTP_ENABLED": False,
+    "OPENFLUX_BASE_LINK": "",
+    "EXTRA_SINGBOX_OUTBOUNDS": "",
+    "SUB_URLTEST_URL": "",
+    "BRAND_NAME": "K.O. Gateway",
+}
+
+
+class _Cfg:
+    def __getattr__(self, name):
+        return CFG.get(name, "")
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    async def get(self, key):
+        return self.values.get(key)
+
+    async def set(self, key, value, ex=0):
+        self.values[key] = value
+
+    async def smembers(self, key):
+        return set()
+
+    async def keys(self, pattern):
+        return []
+
+    async def delete(self, *keys):
+        return 0
+
+
+def _decode_header(value: str) -> str:
+    padded = value + "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(padded).decode("utf-8")
+
+
+def test_wdtt_link_header_roundtrips_cyrillic_fragment():
+    link = "wdtt://10.0.0.5:56000:56001:9000:pw:h1#Москва"
+    encoded = main._wdtt_link_header(link)
+    assert encoded.isascii() and "=" not in encoded
+    assert _decode_header(encoded) == link
+
+
+async def test_resolve_wdtt_link_picks_platform_entry(monkeypatch):
+    import bot as bot_mod
+
+    async def fake_get_client(_server_id):
+        return object()
+
+    calls = []
+
+    async def fake_links_json(_client, password):
+        calls.append(password)
+        return {
+            "ios": "wdtt://ios.example:56000:56001:9000:pw:h1",
+            "android": "wdtt://android.example:56000:56001:9000:pw:h1,h2",
+        }
+
+    monkeypatch.setattr(bot_mod, "get_client", fake_get_client)
+    monkeypatch.setattr(bot_mod, "links_json", fake_links_json)
+
+    generator = sg.SubGenerator(FakeRedis())
+    user = {"telegram_id": 7, "wdtt_password": "pw", "server_id": 2}
+    ios = await generator.resolve_wdtt_link(user, "ios")
+    android = await generator.resolve_wdtt_link(user, "android")
+    windows = await generator.resolve_wdtt_link(user, "windows")
+    assert ios == "wdtt://ios.example:56000:56001:9000:pw:h1"
+    assert android == "wdtt://android.example:56000:56001:9000:pw:h1,h2"
+    assert windows == ""
+    # Platform-specific cache keys: iOS must not overwrite the Android entry.
+    assert "wdtt:link:ios:pw" in generator.redis.values
+    assert "wdtt:link:android:pw" in generator.redis.values
+
+
+async def test_smart_subscription_sends_wdtt_header_for_ios(monkeypatch):
+    redis = FakeRedis()
+
+    async def customer_for(_token):
+        return {
+            "telegram_id": 11,
+            "wdtt_password": "pw",
+            "server_id": 1,
+            "expires_at": 4102444800,
+            "sub_token": "tok",
+        }
+
+    async def passthrough(customer):
+        return customer
+
+    async def no_server(_sid):
+        return None
+
+    async def fake_link(self, user, platform, server=None):
+        return "wdtt://9.9.9.9:56000:56001:9000:pw:h1#Тест"
+
+    monkeypatch.setattr(main, "get_customer_by_subscription_token", customer_for)
+    monkeypatch.setattr(main, "ensure_customer_profiles", passthrough)
+    monkeypatch.setattr(main.bot, "redis_client", redis)
+    for key, value in CFG.items():
+        monkeypatch.setattr(main.config, key, value)
+    monkeypatch.setattr(sg, "validate_config", lambda text: True)
+    monkeypatch.setattr("app.db.database.get_server", no_server)
+    monkeypatch.setattr(sg.SubGenerator, "resolve_wdtt_link", fake_link)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://t"
+    ) as client:
+        response = await client.get(
+            "/s/tok",
+            headers={"User-Agent": "RawlineIOS/1.0 (iPhone; iOS)"},
+        )
+
+    assert response.status_code == 200
+    header = response.headers.get("x-wdtt-link")
+    assert header and _decode_header(header) == "wdtt://9.9.9.9:56000:56001:9000:pw:h1#Тест"
+    profile = json.loads(response.text)
+    assert "socks" in [o["type"] for o in profile["outbounds"]]
+
+
+def test_ecosystem_android_points_at_own_apk(monkeypatch):
+    from app.web.routes import api_v1
+
+    monkeypatch.setattr(main.config, "APP_ANDROID_URL", "/static/downloads/KOGateway-arm64-v8a.apk")
+    monkeypatch.setattr(main.config, "SITE_URL", "https://site.example")
+    payload = api_v1.ecosystem_payload("https://win.example/pwdtt.exe")
+    assert payload["apps"]["android"] == "https://site.example/static/downloads/KOGateway-arm64-v8a.apk"
+    assert payload["apps"]["windows"] == "https://win.example/pwdtt.exe"
+    assert "ios_kogateway" in payload["apps"]
+
+
+def test_app_android_url_keeps_absolute_override(monkeypatch):
+    monkeypatch.setattr(main.config, "APP_ANDROID_URL", "https://cdn.example/KOGateway.apk")
+    monkeypatch.setattr(main.config, "SITE_URL", "https://site.example")
+    assert main.config.app_android_url() == "https://cdn.example/KOGateway.apk"
+
+
+def test_ios_instructions_mention_all_three_paths(monkeypatch):
+    import instructions as instr
+
+    monkeypatch.setattr(instr.config, "APP_IOS_KOGATEWAY_URL", "https://testflight.example/kog")
+    plats = instr.platforms_with_windows_app("https://win.example/pwdtt.exe")
+    labels = [label for _url, label in plats["ios"]["links"]]
+    assert any("Happ" in label for label in labels)
+    assert any("OpenFlux" in label for label in labels)
+    assert any("K.O. Gateway" in label for label in labels)
+    android_intro = plats["android"]["intro"]
+    assert "K.O. Gateway" in android_intro and "AIVPN" in android_intro

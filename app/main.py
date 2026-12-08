@@ -6,11 +6,15 @@
 
 from __future__ import annotations
 
+import base64
+import html
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import redis.asyncio as redis
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -34,7 +38,7 @@ from app.web.routes import api_admin, monitoring, pages
 from app.web.routes import api_client
 from app.web.routes import subscriptions as site_routes
 from app.workers.backup_worker import BackupWorker
-from app.workers.expiry_notifier import notify_expiring
+from app.workers.expiry_notifier import notify_expiring, weekly_report_job
 from app.workers.gc_worker import gc_expired_keys
 from app.workers.health_checker import HealthChecker
 from app.workers.ruleset_updater import update_rulesets
@@ -75,6 +79,14 @@ async def lifespan(app: FastAPI):
 
     async def _autorenew_job() -> int:
         return await run_autorenew(notifier, redis_client)
+
+    async def _weekly_job() -> int:
+        return await weekly_report_job(notifier, redis_client)
+
+    async def _ru_sync_job() -> list[dict]:
+        from app.services.ru_node_sync import sync_all
+
+        return await sync_all()
 
     scheduler = AsyncIOScheduler(timezone="UTC")
     scheduler.add_job(
@@ -127,11 +139,26 @@ async def lifespan(app: FastAPI):
         id="winback",
         replace_existing=True,
     )
+    # Недельная сводка: воскресенье 20:00 по Москве.
+    scheduler.add_job(
+        _weekly_job,
+        CronTrigger(day_of_week="sun", hour=20, minute=0, timezone=ZoneInfo("Europe/Moscow")),
+        id="weekly_admin_report",
+        replace_existing=True,
+    )
     scheduler.add_job(
         gc_expired_keys,
         CronTrigger(hour=3, minute=30),
         id="gc_expired_keys",
         replace_existing=True,
+    )
+    scheduler.add_job(
+        _ru_sync_job,
+        "interval",
+        minutes=max(1, int(getattr(config, "RU_NODE_SYNC_INTERVAL_MIN", 10) or 10)),
+        id="ru_node_sync",
+        replace_existing=True,
+        next_run_time=datetime.now(timezone.utc),
     )
     scheduler.start()
     app.state.scheduler = scheduler
@@ -179,9 +206,26 @@ async def root():
     return await _index_response()
 
 
+APP_VERSION = os.getenv("KOGATEWAY_APP_VERSION", "1.0.0")
+ANDROID_APK_NAME = "KOGateway-arm64-v8a.apk"
+DOWNLOADS_DIR = Path(__file__).resolve().parent / "web" / "static" / "downloads"
+
+
+def _android_apk_info() -> tuple[str, str]:
+    """Версия и размер текущего APK для страницы скачивания."""
+    path = DOWNLOADS_DIR / ANDROID_APK_NAME
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return APP_VERSION, "файл ещё не загружен администратором"
+    mib = size / (1024 * 1024)
+    return APP_VERSION, f"{mib:.1f} МиБ"
+
+
 @app.get("/download", include_in_schema=False)
 async def download_page():
-    brand = config.BRAND_NAME or "K.O. Gateway"
+    brand = html.escape(config.BRAND_NAME or "K.O. Gateway")
+    version, size = _android_apk_info()
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -191,13 +235,38 @@ async def download_page():
 body{{margin:0;background:#090D16;color:#e8eaf0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;box-sizing:border-box}}
 .card{{max-width:520px;margin:0 auto 16px;background:rgba(23,26,33,.72);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:20px}}
 h1{{font-size:22px;margin:0 0 8px}} h3{{margin:0 0 8px}} p{{color:#9aa3b2;font-size:14px;line-height:1.5}}
+.meta{{color:#8b8b95;font-size:12.5px;margin:0 0 4px}}
+ol,ul{{color:#9aa3b2;font-size:14px;line-height:1.65;margin:10px 0 0;padding-left:20px}}
+li{{margin-bottom:6px}}
 a.btn{{display:block;text-align:center;padding:13px;border-radius:12px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;margin-top:10px}}
 a.secondary{{background:#232833;border:1px solid #323947}}
 </style></head><body>
 <div class="card"><h1>{brand}</h1><p>Прямое скачивание приложения и инструкции — без Telegram.</p>
-<a class="btn" href="/static/downloads/Rawline.apk" download>📱 Скачать Rawline (.apk)</a>
+<p class="meta">Версия {html.escape(version)} · ARM64 · {html.escape(size)}</p>
+<a class="btn" href="/static/downloads/{ANDROID_APK_NAME}" download>📱 Скачать {brand} ({html.escape(size)})</a>
 <a class="btn secondary" href="/instruction">Инструкции для Android / iPhone</a></div>
-<div class="card"><h3>Android</h3><p>Скачайте APK, установите, откройте ссылку подписки из письма или личного кабинета.</p></div>
+<div class="card"><h3>Что нового в {html.escape(version)}</h3>
+<ul>
+<li><b>Прорыв белых списков:</b> связка WDTT Plus, OpenFlux и XHTTP сама переключается на резервный канал без обрыва связи.</li>
+<li><b>AIVPN:</b> высокоскоростной режим с маскировкой под голосовые и видеозвонки и защитой от потери пакетов.</li>
+<li><b>Split Tunneling:</b> банки (Сбер, Т-Банк, Альфа, ВТБ), Госуслуги, Ozon, Wildberries и Яндекс работают напрямую.</li>
+<li><b>Подключение в 1 клик:</b> импорт подписки из Telegram Mini App и браузера.</li>
+<li><b>Экономия заряда и трафика:</b> оптимизирована фоновая работа RawlineCore, добавлена блокировка рекламы.</li>
+</ul>
+<h3>Как обновиться без потери настроек</h3>
+<ol>
+<li>Нажмите кнопку «Скачать K.O. Gateway (.apk)» ниже.</li>
+<li>Откройте скачанный файл и подтвердите обновление поверх текущей версии.</li>
+<li>Подписки и настройки сохранятся автоматически.</li>
+</ol>
+<p class="meta">Если ранее стояла тестовая сборка, удалите её перед установкой релиза.</p>
+<a class="btn" href="/static/downloads/{ANDROID_APK_NAME}" download>📲 Скачать {brand} (.apk)</a></div>
+<div class="card"><h3>Android — 3 шага установки</h3>
+<ol>
+<li>Скачайте APK и разрешите установку из этого источника.</li>
+<li>Откройте приложение и добавьте ссылку подписки из кабинета.</li>
+<li>Нажмите «Подключить» — профили загрузятся автоматически.</li>
+</ol></div>
 <div class="card"><h3>iPhone</h3><p>Установите TestFlight и примите приглашение OpenFlux; ссылку подписки добавьте в Happ или sing-box.</p>
 <a class="btn secondary" href="https://testflight.apple.com/join/BwnAcdus" target="_blank" rel="noopener">Приглашение OpenFlux (TestFlight)</a></div>
 </body></html>"""
@@ -225,6 +294,16 @@ def _subscription_headers(brand: str, expires_at: int) -> dict[str, str]:
     }
 
 
+def _wdtt_link_header(link: str) -> str:
+    """`wdtt://` link as base64url without padding.
+
+    HTTP headers are latin-1, and the panel fragment can be a Cyrillic node
+    name, so the raw URI does not survive. The iOS extension decodes it back
+    to the exact panel string before handing it to the Go engine.
+    """
+    return base64.urlsafe_b64encode(link.encode("utf-8")).decode("ascii").rstrip("=")
+
+
 @app.get("/s/{token}", include_in_schema=False)
 async def smart_subscription(token: str, request: Request):
     requested = (request.query_params.get("platform") or "").lower()
@@ -250,17 +329,23 @@ async def smart_subscription(token: str, request: Request):
     from app.services.sub_generator import SubGenerator
     from app.services.geo_balancer import client_ip_from_request
 
+    meta: dict = {}
     body = await SubGenerator(cache).generate(
         token,
         request.headers.get("user-agent"),
         customer,
         client_ip=client_ip_from_request(request),
         platform_override=platform,
+        meta=meta,
     )
+    headers = _subscription_headers(config.BRAND_NAME, customer.get("expires_at", 0))
+    wdtt_link = str(meta.get("wdtt_link") or "").strip()
+    if wdtt_link.startswith("wdtt://"):
+        headers["X-WDTT-Link"] = _wdtt_link_header(wdtt_link)
     return Response(
         body,
         media_type="application/json",
-        headers=_subscription_headers(config.BRAND_NAME, customer.get("expires_at", 0)),
+        headers=headers,
     )
 
 

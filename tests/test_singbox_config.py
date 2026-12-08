@@ -8,6 +8,7 @@ import pytest
 
 from app.core import config
 from app.services import sub_generator as sg
+from app.services import vless_links
 
 # Валидный Reality public key (32 байта base64url) — не секрет, тестовая пара.
 TEST_PUBLIC_KEY = "548I0GTHLzkd0NomvWWUKwIHTJPm3BIOi2gPjJRbS2A"
@@ -121,6 +122,133 @@ def test_rf_split_tunneling_and_per_app():
 def test_relay_defaults():
     assert config.RELAY_HOST == "168.80.1.143"
     assert config.RELAY_PORT == 8000
+
+
+def test_ru_exit_disabled_keeps_direct_route():
+    profile = _profile("android")
+    assert not any(item.get("tag") == "4-ru-exit" for item in profile["outbounds"])
+    assert all(rule.get("outbound") != "4-ru-exit" for rule in profile["route"]["rules"])
+
+
+def test_ru_exit_enabled_is_manual_location_and_routes_ru():
+    cfg = dict(
+        CFG,
+        RU_EXIT_ENABLED=True,
+        RU_EXIT_HOST="ru.example.test",
+        RU_EXIT_PORT=443,
+        RU_EXIT_UUID="00000000-0000-4000-8000-000000000002",
+        RU_EXIT_PUBLIC_KEY=TEST_PUBLIC_KEY,
+        RU_EXIT_SHORT_ID="cafebabe",
+        RU_EXIT_SNI="ya.ru",
+        RU_EXIT_FLOW="xtls-rprx-vision",
+    )
+    profile = json.loads(
+        sg.build_smart_subscription("android", "K.O.", cfg=type("C", (), {k: v for k, v in cfg.items()})())
+    )
+    outbounds = profile["outbounds"]
+    ru = next(item for item in outbounds if item.get("tag") == "4-ru-exit")
+    assert ru["server"] == "ru.example.test"
+    assert ru["uuid"] == cfg["RU_EXIT_UUID"]
+    assert ru["flow"] == "xtls-rprx-vision"
+    assert ru["tls"]["reality"]["public_key"] == TEST_PUBLIC_KEY
+    assert ru["tls"]["reality"]["short_id"] == "cafebabe"
+    auto = next(item for item in outbounds if item["tag"] == "auto-select")
+    assert "4-ru-exit" not in auto["outbounds"], "RU-нода не должна попадать в авто-выбор"
+    reserve = next(item for item in outbounds if item["tag"] == "reserve-manual")
+    assert "4-ru-exit" in reserve["outbounds"]
+    for rule in profile["route"]["rules"]:
+        if rule.get("rule_set") in ("geosite-ru", "geoip-ru"):
+            assert rule["outbound"] == "4-ru-exit"
+
+
+def test_ru_exit_route_can_stay_direct():
+    cfg = dict(
+        CFG,
+        RU_EXIT_ENABLED=True,
+        RU_EXIT_HOST="ru.example.test",
+        RU_EXIT_UUID="00000000-0000-4000-8000-000000000002",
+        RU_EXIT_PUBLIC_KEY=TEST_PUBLIC_KEY,
+        RU_EXIT_ROUTE="direct",
+    )
+    profile = json.loads(
+        sg.build_smart_subscription("android", "K.O.", cfg=type("C", (), {k: v for k, v in cfg.items()})())
+    )
+    rule = next(rule for rule in profile["route"]["rules"] if rule.get("rule_set") == "geosite-ru")
+    assert rule["outbound"] == "direct"
+    assert any(item.get("tag") == "4-ru-exit" for item in profile["outbounds"])
+
+
+BS_CFG = dict(
+    CFG,
+    BS_ENTRY_ENABLED=True,
+    BS_ENTRY_HOST="ru.example.test",
+    BS_ENTRY_PORT=443,
+    BS_ENTRY_UUID="00000000-0000-4000-8000-000000000003",
+    BS_ENTRY_PUBLIC_KEY=TEST_PUBLIC_KEY,
+    BS_ENTRY_SHORT_ID="cafebabe",
+    BS_ENTRY_SNI="ya.ru",
+    BS_ENTRY_FLOW="xtls-rprx-vision",
+    BS_ENTRY_SUB_URL="https://m.example.test",
+)
+
+
+def _bs_profile(platform: str = "android") -> dict:
+    cfg = type("C", (), {k: v for k, v in BS_CFG.items()})()
+    return json.loads(sg.build_smart_subscription(platform, "K.O.", cfg=cfg))
+
+
+def test_bs_entry_disabled_keeps_old_route():
+    profile = _profile("android")
+    assert not any(item.get("tag") == "0-bs-entry" for item in profile["outbounds"])
+    for rule in profile["route"]["rules"]:
+        if rule.get("rule_set") in ("geosite-ru", "geoip-ru"):
+            assert rule["outbound"] == "direct"
+
+
+def test_bs_entry_enabled_is_first_and_routes_ru():
+    for platform in ("android", "ios"):
+        profile = _bs_profile(platform)
+        outbounds = profile["outbounds"]
+        entry = next(item for item in outbounds if item.get("tag") == "0-bs-entry")
+        assert entry["server"] == "ru.example.test"
+        assert entry["uuid"] == BS_CFG["BS_ENTRY_UUID"]
+        assert entry["flow"] == "xtls-rprx-vision"
+        assert entry["tls"]["reality"]["public_key"] == TEST_PUBLIC_KEY
+        assert entry["tls"]["reality"]["short_id"] == "cafebabe"
+        auto = next(item for item in outbounds if item["tag"] == "auto-select")
+        assert auto["outbounds"][0] == "0-bs-entry"
+        entry_index = outbounds.index(entry)
+        assert entry_index == 1, "BS entry must be the first real outbound"
+        for rule in profile["route"]["rules"]:
+            if rule.get("rule_set") in ("geosite-ru", "geoip-ru"):
+                assert rule["outbound"] == "0-bs-entry"
+        assert not any(item.get("tag") == "4-ru-exit" for item in outbounds)
+        ruleset_urls = [
+            server.get("url", "")
+            for server in profile["route"]["rule_set"]
+            if server.get("type") == "remote"
+        ]
+        assert ruleset_urls and all("m.example.test" in url for url in ruleset_urls)
+
+
+def test_bs_entry_link(monkeypatch):
+    monkeypatch.setattr(config, "BS_ENTRY_ENABLED", True)
+    monkeypatch.setattr(config, "BS_ENTRY_HOST", "ru.example.test")
+    monkeypatch.setattr(config, "BS_ENTRY_PORT", 443)
+    monkeypatch.setattr(config, "BS_ENTRY_UUID", BS_CFG["BS_ENTRY_UUID"])
+    monkeypatch.setattr(config, "BS_ENTRY_PUBLIC_KEY", TEST_PUBLIC_KEY)
+    monkeypatch.setattr(config, "BS_ENTRY_SHORT_ID", "cafebabe")
+    monkeypatch.setattr(config, "BS_ENTRY_SNI", "ya.ru")
+    monkeypatch.setattr(config, "BS_ENTRY_FLOW", "xtls-rprx-vision")
+    monkeypatch.setattr(config, "BS_ENTRY_REMARK", "Мобильный (БС)")
+    link = vless_links.build_bs_entry_link()
+    assert link.startswith(
+        f"vless://{BS_CFG['BS_ENTRY_UUID']}@ru.example.test:443?"
+    ), link
+    for part in ("security=reality", "pbk=", "sid=cafebabe", "sni=ya.ru", "flow=xtls-rprx-vision"):
+        assert part in link, part
+    monkeypatch.setattr(config, "BS_ENTRY_ENABLED", False)
+    assert vless_links.build_bs_entry_link() is None
 
 
 @pytest.mark.skipif(shutil.which("sing-box") is None, reason="sing-box binary недоступен")

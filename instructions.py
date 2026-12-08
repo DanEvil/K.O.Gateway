@@ -4,8 +4,9 @@
 клиент импортирует подписку и сам выбирает лучший сервер (urltest).
 
 Приложения:
-- Android: Rawline (APK) — ссылка из config.APP_ANDROID_URL
-- iOS: Happ из App Store; резерв — OpenFlux через TestFlight (config.APP_IOS_JOIN_URL)
+- Android: K.O. Gateway (APK, RawlineCore) + AIVPN — config.app_android_url()
+- iOS: Happ из App Store (основной), OpenFlux через TestFlight (резерв при белых
+  списках) и K.O. Gateway для iOS (собственный WDTT-движок)
 - Windows: PWDTT (qWDTT) — ссылка из админ-панели (config.APP_WINDOWS_URL)
 
 Фото шагов лежат в app/web/static/instr/ и отдаются как /static/instr/<имя> —
@@ -18,40 +19,54 @@ PLATFORMS = {
     "android": {
         "title": "🤖 Android",
         "intro": (
-            "Для Android используем приложение <b>Rawline</b> — "
-            "подключение по ссылке подписки, работает у всех операторов.\n\n"
-            "1. Скачайте Rawline (APK) по кнопке ниже.\n"
-            "2. Откройте ссылку подписки из профиля или нажмите «⚡ Подключить в 1 клик».\n"
-            "3. В Rawline нажмите «Подключиться»."
+            "Для Android — наше приложение <b>K.O. Gateway</b> (RawlineCore). "
+            "Оно принимает ссылку подписки, само обновляет конфиг и держит "
+            "резервные каналы WDTT Plus, OpenFlux, XHTTP и AIVPN.\n\n"
+            "1. Скачайте K.O. Gateway (APK) по кнопке ниже.\n"
+            "2. Нажмите «⚡ Подключить в 1 клик» — подписка импортируется сама.\n"
+            "3. Включите туннель.\n\n"
+            "🛡 Резерв <b>AIVPN</b> (маскировка под голосовые звонки) включается "
+            "в приложении: «Резервные каналы» → AIVPN. Ключ выдаётся автоматически "
+            "на ноде с AIVPN."
         ),
-        "app_url": config.APP_ANDROID_URL,
-        "app_label": "Скачать Rawline (APK)",
+        "app_url": config.app_android_url(),
+        "app_label": "Скачать K.O. Gateway (APK)",
         "alt_apps": [],
         "steps": [
-            (None, "Установите Rawline (APK) из ссылки выше и откройте приложение."),
-            (None, "Скопируйте ссылку подписки из профиля (кнопка «👤 Моя подписка» в боте или на сайте) или нажмите «⚡ Подключить в 1 клик»."),
-            (None, "В Rawline: «+» → «Импорт по URL» — вставьте ссылку подписки."),
-            (None, "Нажмите на профиль → «Подключиться» → статус «Подключено»."),
+            (None, "Скачайте и установите K.O. Gateway (APK) по кнопке выше. Разрешите установку из этого источника."),
+            (None, "Откройте профиль («👤 Моя подписка») и нажмите «⚡ Подключить в 1 клик» — приложение импортирует подписку по ссылке."),
+            (None, "Включите переключатель туннеля и разрешите VPN-подключение Android."),
+            (None, "Если оператор режет трафик, откройте «Резервные каналы» → AIVPN: канал маскируется под звонки и выживает в белых списках."),
         ],
     },
     "ios": {
         "title": "🍎 iOS / iPadOS",
         "intro": (
-            "Для iOS используем приложение <b>Happ</b> из App Store.\n\n"
-            "1. Установите Happ по кнопке ниже.\n"
-            "2. Нажмите «⚡ Добавить в Happ» на странице подключения — подписка добавится автоматически.\n"
-            "3. Включите VPN.\n\n"
-            "🛡 Резерв при жёстких белых списках: <b>OpenFlux через TestFlight</b> (кнопка ниже)."
+            "На iOS три рабочих пути — выберите по ситуации.\n\n"
+            "<b>1. Happ (основной, App Store)</b> — импортирует подписку в один клик, "
+            "работает у большинства операторов.\n"
+            "<b>2. OpenFlux (TestFlight)</b> — резерв при жёстких белых списках: "
+            "свой канал без российского сервера, ключ openflux:// выдаётся в профиле.\n"
+            "<b>3. WDTT в K.O. Gateway для iOS</b> — собственный протокол поверх VK TURN. "
+            "Happ и OpenFlux его не понимают: WDTT-канал включает только приложение "
+            "K.O. Gateway для iOS, подписка приносит ключ wdtt:// автоматически."
         ),
         "links": [
             ("https://apps.apple.com/us/app/happ-proxy-utility/id6504287215", "Happ (App Store)"),
             (config.APP_IOS_TESTFLIGHT_URL, "TestFlight (App Store)"),
             (config.APP_IOS_JOIN_URL, "OpenFlux (приглашение TestFlight)"),
-        ],
+        ]
+        + (
+            [(config.APP_IOS_KOGATEWAY_URL, "K.O. Gateway для iOS (WDTT)")]
+            if (config.APP_IOS_KOGATEWAY_URL or "").strip()
+            else []
+        ),
         "steps": [
-            (None, "Установите Happ из App Store по кнопке выше."),
+            (None, "Основной путь: установите Happ из App Store по кнопке выше."),
             (None, "Откройте страницу подключения («⚡ Подключить в 1 клик») и нажмите «⚡ Добавить в Happ»."),
             (None, "В Happ включите переключатель VPN → разрешите добавление конфигурации → статус «Подключено»."),
+            (None, "Если оператор режет всё, кроме белых списков: установите TestFlight, примите приглашение OpenFlux, скопируйте ключ openflux:// из профиля и вставьте его в OpenFlux."),
+            (None, "Нужен именно WDTT: установите K.O. Gateway для iOS, добавьте ссылку подписки — приложение поднимет WDTT-движок и поставит канал первым в auto-select."),
         ],
     },
     "windows": {
@@ -89,11 +104,27 @@ INTRO_PLAIN = (
 )
 
 
+def _ios_links() -> list[tuple[str, str]]:
+    """Ссылки iOS на момент запроса — админка/окружение могут меняться."""
+    links = [
+        ("https://apps.apple.com/us/app/happ-proxy-utility/id6504287215", "Happ (App Store)"),
+        (config.APP_IOS_TESTFLIGHT_URL, "TestFlight (App Store)"),
+        (config.APP_IOS_JOIN_URL, "OpenFlux (приглашение TestFlight)"),
+    ]
+    ios_own = (getattr(config, "APP_IOS_KOGATEWAY_URL", "") or "").strip()
+    if ios_own:
+        links.append((ios_own, "K.O. Gateway для iOS (WDTT)"))
+    return links
+
+
 def platforms_with_windows_app(url: str) -> dict:
     """Копия PLATFORMS с подменённой ссылкой на приложение Windows."""
     import copy
     plats = copy.deepcopy(PLATFORMS)
     plats["windows"]["app_url"] = url
+    # Android APK и iOS-ссылки пересобираются из актуального конфига.
+    plats["android"]["app_url"] = config.app_android_url()
+    plats["ios"]["links"] = _ios_links()
     return plats
 
 

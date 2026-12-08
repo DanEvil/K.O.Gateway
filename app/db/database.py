@@ -3,6 +3,7 @@ import re
 import sqlite3
 import secrets
 import time
+import uuid as uuid_module
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 
@@ -925,6 +926,59 @@ async def set_customer_vless_uuid(telegram_id: int, vless_uuid: str) -> None:
             "UPDATE customers SET vless_uuid = ? WHERE telegram_id = ?",
             ((vless_uuid or "").strip(), telegram_id),
         )
+
+
+async def ensure_customer_uuid(telegram_id: int) -> str | None:
+    """Вернуть личный UUID клиента, создав его при первом обращении.
+
+    Один и тот же UUID используется на всех VLESS-нодах клиента (основной
+    Reality, RU entry, RU exit). UPDATE с условием на пустое значение делает
+    гонку двух воркеров безопасной: второй увидит уже записанный UUID.
+    """
+    if not int(telegram_id or 0):
+        return None
+    async with conn() as db:
+        cur = await db.execute(
+            "SELECT vless_uuid FROM customers WHERE telegram_id = ?", (int(telegram_id),)
+        )
+        row = await cur.fetchone()
+        if not row:
+            return None
+        existing = str(row["vless_uuid"] or "").strip()
+        if existing:
+            return existing
+        candidate = str(uuid_module.uuid4())
+        await db.execute(
+            "UPDATE customers SET vless_uuid = ? "
+            "WHERE telegram_id = ? AND (vless_uuid IS NULL OR TRIM(vless_uuid) = '')",
+            (candidate, int(telegram_id)),
+        )
+        cur = await db.execute(
+            "SELECT vless_uuid FROM customers WHERE telegram_id = ?", (int(telegram_id),)
+        )
+        row = await cur.fetchone()
+        value = str(row["vless_uuid"] or "").strip() if row else ""
+        return value or None
+
+
+async def list_active_customer_uuids(now: int | None = None) -> list[dict]:
+    """Личные UUID только активных клиентов: срок выше ``now``, не на паузе."""
+    import time as _time
+
+    now = int(now if now is not None else _time.time())
+    async with conn() as db:
+        cur = await db.execute(
+            "SELECT telegram_id, vless_uuid FROM customers "
+            "WHERE expires_at > ? AND COALESCE(is_paused, 0) = 0 "
+            "AND vless_uuid IS NOT NULL AND TRIM(vless_uuid) != '' "
+            "ORDER BY telegram_id",
+            (now,),
+        )
+        rows = await cur.fetchall()
+    return [
+        {"telegram_id": int(row["telegram_id"]), "vless_uuid": str(row["vless_uuid"]).strip()}
+        for row in rows
+    ]
 
 
 async def set_customer_profiles(

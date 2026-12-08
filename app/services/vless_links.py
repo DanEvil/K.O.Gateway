@@ -186,10 +186,87 @@ def build_reality_xhttp_link(
     )
 
 
+def build_bs_entry_link(remark: str | None = None, vless_uuid: str | None = None) -> str | None:
+    """VLESS+Reality на RU-ноде внутри белого списка оператора (БС).
+
+    Это вход, а не просто выход: нода сама разводит RU-трафик напрямую,
+    остальное отправляет в NL через WireGuard. UUID личный; общий
+    BS_ENTRY_UUID остаётся только запасным до включения синхронизации.
+    """
+    if not config.BS_ENTRY_ENABLED or not config.BS_ENTRY_HOST:
+        return None
+    uuid_value = (vless_uuid or config.BS_ENTRY_UUID or "").strip()
+    if not uuid_value or not config.BS_ENTRY_PUBLIC_KEY:
+        log.warning("BS entry is enabled but UUID or public key is missing")
+        return None
+    params: list[tuple[str, str]] = [
+        ("encryption", "none"),
+        ("type", "tcp"),
+        ("security", "reality"),
+        ("pbk", config.BS_ENTRY_PUBLIC_KEY),
+    ]
+    if config.BS_ENTRY_SHORT_ID:
+        params.append(("sid", config.BS_ENTRY_SHORT_ID))
+    params.append(("sni", config.BS_ENTRY_SNI or "ya.ru"))
+    if config.VLESS_FINGERPRINT:
+        params.append(("fp", config.VLESS_FINGERPRINT))
+    if config.BS_ENTRY_FLOW:
+        params.append(("flow", config.BS_ENTRY_FLOW))
+    params.append(("headerType", "none"))
+    return _link(
+        uuid_value,
+        config.BS_ENTRY_HOST,
+        config.BS_ENTRY_PORT,
+        params,
+        remark or config.BS_ENTRY_REMARK or "Mobile (BS)",
+    )
+
+
+def build_ru_exit_link(remark: str | None = None, vless_uuid: str | None = None) -> str | None:
+    """VLESS+Reality на ноде с российским IP (локация «Россия»).
+
+    UUID личный; общий ``RU_EXIT_UUID`` остаётся запасным, пока воркер
+    синхронизации не настроен.
+    """
+    if not config.RU_EXIT_ENABLED or not config.RU_EXIT_HOST:
+        return None
+    uuid_value = (vless_uuid or config.RU_EXIT_UUID or "").strip()
+    if not uuid_value or not config.RU_EXIT_PUBLIC_KEY:
+        log.warning("RU exit is enabled but UUID or public key is missing")
+        return None
+    params: list[tuple[str, str]] = [
+        ("encryption", "none"),
+        ("type", "tcp"),
+        ("security", "reality"),
+        ("pbk", config.RU_EXIT_PUBLIC_KEY),
+    ]
+    if config.RU_EXIT_SHORT_ID:
+        params.append(("sid", config.RU_EXIT_SHORT_ID))
+    params.append(("sni", config.RU_EXIT_SNI or "ya.ru"))
+    if config.VLESS_FINGERPRINT:
+        params.append(("fp", config.VLESS_FINGERPRINT))
+    if config.RU_EXIT_FLOW:
+        params.append(("flow", config.RU_EXIT_FLOW))
+    params.append(("headerType", "none"))
+    return _link(
+        uuid_value,
+        config.RU_EXIT_HOST,
+        config.RU_EXIT_PORT,
+        params,
+        remark or config.RU_EXIT_REMARK or "RU",
+    )
+
+
 def subscription_links(vless_uuid: str | None = None) -> list[str]:
     """All transport links for one client, in display order."""
     links: list[str] = []
     uuid_value = (vless_uuid or config.VLESS_UUID or "").strip()
+
+    # Мобильный вход из белых списков — первым: именно его выбирают на
+    # телефоне, когда прямой NL-узел заблокирован оператором.
+    bs_entry = build_bs_entry_link(vless_uuid=uuid_value or None)
+    if bs_entry:
+        links.append(bs_entry)
 
     for pair in (config.VLESS_XHTTP_SUB_PATHS or "").split(","):
         pair = pair.strip()
@@ -213,6 +290,9 @@ def subscription_links(vless_uuid: str | None = None) -> list[str]:
         links.append(reality_xhttp)
     if reality:
         links.append(reality)
+    ru_exit = build_ru_exit_link(vless_uuid=uuid_value or None)
+    if ru_exit:
+        links.append(ru_exit)
     return links
 
 
@@ -236,6 +316,15 @@ async def ensure_user_uuid(telegram_id: int) -> str | None:
     from app.db import database
     from app.services import vless_server
 
+    if telegram_id and (config.BS_ENTRY_ENABLED or config.RU_EXIT_ENABLED):
+        try:
+            from app.services.ru_node_sync import ensure_personal_uuid
+
+            personal_uuid = await ensure_personal_uuid(int(telegram_id))
+            if personal_uuid:
+                return personal_uuid
+        except Exception:  # noqa: BLE001 - DB hiccup must not break links
+            log.warning("cannot read per-user UUID for tg %s", telegram_id, exc_info=True)
     if not vless_server.enabled():
         return (config.VLESS_UUID or "").strip() or None
     if not telegram_id:

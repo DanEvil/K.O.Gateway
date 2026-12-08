@@ -123,12 +123,17 @@ PANEL_INSTALLER_URL = os.getenv(
 BRAND_NAME = os.getenv("BRAND_NAME", "K.O. Gateway").strip()
 
 # Ссылки на клиентские приложения
+# Android = наш собственный клиент K.O. Gateway (RawlineCore), не сторонний APK.
+# По умолчанию — файл, который отдаёт сам сайт; относительный путь достраивается
+# SITE_URL в app_android_url().
 APP_ANDROID_URL = os.getenv(
     "APP_ANDROID_URL",
-    "https://github.com/ttrroyy/RawlineMobile/releases/download/rawline-1.1.8/RawlineMobile-1.1.8-universal.apk",
+    "/static/downloads/KOGateway-arm64-v8a.apk",
 ).strip()
 APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
 APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
+# K.O. Gateway для iOS (собственный WDTT-движок). Пусто = сборка по приглашению.
+APP_IOS_KOGATEWAY_URL = os.getenv("APP_IOS_KOGATEWAY_URL", "").strip()
 APP_WINDOWS_URL = os.getenv(
     "APP_WINDOWS_URL",
     "https://github.com/ildarmaga/wdtt/releases/download/v1.5.76/pwdtt-client-windows-amd64.exe",
@@ -287,8 +292,102 @@ CLOUD_GATEWAY_IP = os.getenv("CLOUD_GATEWAY_IP", "").strip()
 SUBSCRIPTION_HOST_IP = os.getenv("SUBSCRIPTION_HOST_IP", "").strip()
 DNS_STATIC_HOSTS = os.getenv("DNS_STATIC_HOSTS", "").strip()
 VLESS_SUB_URL = os.getenv("VLESS_SUB_URL", "").strip()
+# База для .srs-правил в подписке. Нужна, когда клиент загружает подписку с
+# whitelisted-домена (RU-вход или Yandex Container), а основной SUB_DOMAIN
+# оператором заблокирован. Пусто = активный SUB_DOMAIN.
+SUB_RULESET_BASE = os.getenv("SUB_RULESET_BASE", "").strip()
 
 EXTRA_SINGBOX_OUTBOUNDS = os.getenv("EXTRA_SINGBOX_OUTBOUNDS", "").strip()
+
+# RU-выход: отдельная нода с российским IP. Клиенты получают локацию
+# «Россия», российские домены уходят через неё, остальное — обычным маршрутом.
+# Пока RU_EXIT_ENABLED выключен, поведение подписки не меняется.
+RU_EXIT_ENABLED = _as_bool("RU_EXIT_ENABLED", False)
+RU_EXIT_HOST = os.getenv("RU_EXIT_HOST", "").strip()
+RU_EXIT_PORT = _as_int("RU_EXIT_PORT", 443)
+RU_EXIT_UUID = os.getenv("RU_EXIT_UUID", "").strip()
+RU_EXIT_PUBLIC_KEY = os.getenv("RU_EXIT_PUBLIC_KEY", "").strip()
+RU_EXIT_SHORT_ID = os.getenv("RU_EXIT_SHORT_ID", "").strip()
+RU_EXIT_SNI = os.getenv("RU_EXIT_SNI", "ya.ru").strip()
+RU_EXIT_FLOW = os.getenv("RU_EXIT_FLOW", "xtls-rprx-vision").strip()
+RU_EXIT_REMARK = os.getenv("RU_EXIT_REMARK", "Россия").strip()
+# Куда отправлять российские домены: 4-ru-exit (по умолчанию при включении)
+# или direct, если нужен только ручной выбор локации без авто-маршрута.
+RU_EXIT_ROUTE = os.getenv("RU_EXIT_ROUTE", "").strip()
+
+# --- Мобильный вход из белых списков (БС) ---
+# Отдельная нода с российским IP внутри белого списка оператора. Клиент
+# подключается к ней по VLESS+Reality; она отправляет RU-домены напрямую
+# (банки/Госуслуги видят RU-IP), а остальное — в NL через WireGuard.
+# Пока BS_ENTRY_ENABLED=false, подписка работает как раньше.
+BS_ENTRY_ENABLED = _as_bool("BS_ENTRY_ENABLED", False)
+BS_ENTRY_HOST = os.getenv("BS_ENTRY_HOST", "").strip()
+BS_ENTRY_PORT = _as_int("BS_ENTRY_PORT", 443)
+BS_ENTRY_UUID = os.getenv("BS_ENTRY_UUID", "").strip()
+BS_ENTRY_PUBLIC_KEY = os.getenv("BS_ENTRY_PUBLIC_KEY", "").strip()
+BS_ENTRY_SHORT_ID = os.getenv("BS_ENTRY_SHORT_ID", "").strip()
+BS_ENTRY_SNI = os.getenv("BS_ENTRY_SNI", "ya.ru").strip()
+BS_ENTRY_FLOW = os.getenv("BS_ENTRY_FLOW", "xtls-rprx-vision").strip()
+BS_ENTRY_REMARK = os.getenv("BS_ENTRY_REMARK", "Мобильный (БС)").strip()
+# Публичный URL подписки на этой же ноде, например https://m.ko-gateway.ru.
+# Пусто — подписка остаётся на основном SUB_DOMAIN.
+BS_ENTRY_SUB_URL = os.getenv("BS_ENTRY_SUB_URL", "").strip()
+
+# --- Per-user UUID sync для RU entry / RU exit ---
+# Воркер держит на нодах список личных UUID активных клиентов. Пока
+# BS_ENTRY_SSH_HOST / RU_EXIT_SSH_HOST пусты, нода работает с общим UUID из
+# BS_ENTRY_UUID / RU_EXIT_UUID, а подписка отдаёт его как раньше.
+RU_NODE_SYNC_ENABLED = _as_bool("RU_NODE_SYNC_ENABLED", True)
+RU_NODE_SYNC_INTERVAL_MIN = _as_int("RU_NODE_SYNC_INTERVAL_MIN", 10)
+
+BS_ENTRY_SSH_HOST = os.getenv("BS_ENTRY_SSH_HOST", "").strip()
+BS_ENTRY_SSH_PORT = _as_int("BS_ENTRY_SSH_PORT", 22)
+BS_ENTRY_SSH_USER = os.getenv("BS_ENTRY_SSH_USER", "root").strip()
+BS_ENTRY_SSH_PASSWORD = os.getenv("BS_ENTRY_SSH_PASSWORD", "").strip()
+BS_ENTRY_XRAY_BIN = os.getenv("BS_ENTRY_XRAY_BIN", "/usr/local/bin/xray").strip()
+BS_ENTRY_API_SERVER = os.getenv("BS_ENTRY_API_SERVER", "127.0.0.1:10085").strip()
+BS_ENTRY_INBOUND_TAG = os.getenv("BS_ENTRY_INBOUND_TAG", "bs-in").strip()
+BS_ENTRY_INBOUND_PORT = _as_int("BS_ENTRY_INBOUND_PORT", 10443)
+BS_ENTRY_CLIENTS_FILE = os.getenv(
+    "BS_ENTRY_CLIENTS_FILE", "/etc/xray-bs/clients.json"
+).strip()
+
+RU_EXIT_SSH_HOST = os.getenv("RU_EXIT_SSH_HOST", "").strip()
+RU_EXIT_SSH_PORT = _as_int("RU_EXIT_SSH_PORT", 22)
+RU_EXIT_SSH_USER = os.getenv("RU_EXIT_SSH_USER", "root").strip()
+RU_EXIT_SSH_PASSWORD = os.getenv("RU_EXIT_SSH_PASSWORD", "").strip()
+RU_EXIT_XRAY_BIN = os.getenv("RU_EXIT_XRAY_BIN", "/usr/local/bin/xray").strip()
+RU_EXIT_API_SERVER = os.getenv("RU_EXIT_API_SERVER", "127.0.0.1:10086").strip()
+RU_EXIT_INBOUND_TAG = os.getenv("RU_EXIT_INBOUND_TAG", "ru-in").strip()
+RU_EXIT_INBOUND_PORT = _as_int("RU_EXIT_INBOUND_PORT", 443)
+RU_EXIT_CLIENTS_FILE = os.getenv(
+    "RU_EXIT_CLIENTS_FILE", "/etc/xray-ru/clients.json"
+).strip()
+
+
+def get_mobile_sub_base() -> str:
+    """База подписки для мобильных клиентов из белых списков."""
+    if BS_ENTRY_ENABLED and BS_ENTRY_SUB_URL:
+        return BS_ENTRY_SUB_URL.rstrip("/")
+    return ""
+
+
+def app_android_url() -> str:
+    """Абсолютная ссылка на APK K.O. Gateway.
+
+    Относительный путь (по умолчанию) достраивается SITE_URL, чтобы одну и ту
+    же ссылку можно было отдать и сайту, и боту, и Mini App.
+    """
+    url = (APP_ANDROID_URL or "").strip()
+    if not url:
+        return ""
+    if url.startswith("/"):
+        base = (SITE_URL or "").strip().rstrip("/")
+        return base + url if base else url
+    if url.startswith("static/"):
+        base = (SITE_URL or "").strip().rstrip("/")
+        return f"{base}/{url}" if base else "/" + url
+    return url
 
 # Hysteria2 — второй эшелон auto-select (UDP + Port Hopping + salamander).
 HYSTERIA2_ENABLED = _as_bool("HYSTERIA2_ENABLED", False)

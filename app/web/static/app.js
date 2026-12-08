@@ -20,7 +20,17 @@
     toast._t = setTimeout(() => toastEl.classList.remove('show'), 2500);
   }
 
+  // Платформа для /api/me: сервер отдаёт ссылку WDTT под неё
+  // (iOS -> "VK Turn Proxy" с одним хешем, Android -> полный мультихеш).
+  function platformParam() {
+    const p = tgPlatform();
+    if (p === 'ios') return 'ios';
+    if (isWindowsClient()) return 'windows';
+    return 'android';
+  }
+
   async function api(path, opts = {}) {
+    if (path === '/api/me') path = '/api/me?platform=' + platformParam();
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
     const r = await fetch(path, { ...opts, headers: { ...headers, ...(opts.headers || {}) } });
@@ -317,7 +327,6 @@
     const p = tgPlatform();
     const isIOS = p === 'ios';
     const isWin = isWindowsClient();
-    const apkLink = me.bot_username ? `https://t.me/${esc(me.bot_username)}?start=get_apk` : '';
     let btns = '';
     if (isWin) {
       btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить в 1 клик</button>`;
@@ -339,10 +348,16 @@
     } else if (isIOS) {
       btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить (Happ)</button>`;
       btns += `<button class="btn secondary" data-openflux>2. 🛡 Жёсткие белые списки (OpenFlux TestFlight)</button>`;
+      btns += `<button class="btn secondary" data-wdtt>3. 🧩 WDTT (K.O. Gateway для iOS)</button>`;
     } else {
-      if (apkLink) btns += `<button class="btn secondary" data-tglink="${apkLink}">1. 📲 Скачать Rawline (.apk)</button>`;
-      btns += `<button class="btn" data-open="${esc(me.connect_url)}">${apkLink ? '2' : '1'}. ⚡ Подключить в 1 клик</button>`;
-      btns += `<button class="btn secondary" data-aivpn>🛡 Резерв AIVPN (маскировка под звонки)</button>`;
+      btns += `<a class="btn secondary" href="/static/downloads/KOGateway-arm64-v8a.apk" download>1. 📲 Скачать KOGateway (.apk)</a>`;
+      btns += `<button class="btn" data-open="${esc(me.connect_url)}">2. ⚡ Подключить в 1 клик</button>`;
+      btns += `<details class="win-reserve"><summary>🛡 Резервный режим AIVPN (Маскировка под звонки)</summary>
+        ${me.aivpn_uri
+          ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(me.aivpn_uri)}</span><span class="copy" data-copy="${esc(me.aivpn_uri)}">копировать</span></div>
+             <a class="btn secondary" style="margin-top:10px" href="kogateway://import?url=${encodeURIComponent(me.aivpn_uri)}">⚡ Импортировать AIVPN в K.O. Gateway</a>`
+          : '<p class="note" style="text-align:left;margin:10px 0 0">Ключ появится после первого запроса подписки на ноде с AIVPN.</p>'}
+      </details>`;
     }
     btns += `<button class="btn secondary" data-copy="${esc(me.sub_url || '')}">📋 Скопировать ссылку подписки</button>`;
     return `<div class="card" style="border-color:var(--accent,#e01e2b)">
@@ -371,6 +386,30 @@
     overlay.querySelector('#ofx-close').onclick = () => overlay.remove();
     overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
   };
+  // Модалка WDTT для iOS: ссылка wdtt:// и приложение K.O. Gateway (в разработке/TestFlight).
+  window.wdttModal = function () {
+    const uri = (me && me.wdtt_uri) || '';
+    const apps = window.__apps || {};
+    const appUrl = apps.ios_kogateway || apps.ios_app || '';
+    const overlay = document.createElement('div');
+    overlay.id = 'wdtt-modal';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px';
+    overlay.innerHTML = `<div class="card" style="max-width:400px;width:100%">
+      <h3>🧩 WDTT для iOS</h3>
+      <p class="note" style="text-align:left">Собственный протокол K.O. Gateway поверх VK TURN. Работает в приложении K.O. Gateway для iOS: добавьте подписку — WDTT-канал включится автоматически и встанет первым в auto-select.</p>
+      ${uri
+        ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(uri)}</span><span class="copy" data-copy="${esc(uri)}">копировать</span></div>`
+        : '<p class="note" style="text-align:left">Ссылка WDTT появится после первого запроса подписки на ноде с WDTT.</p>'}
+      ${appUrl
+        ? `<a class="btn secondary" style="margin-top:10px" href="${esc(appUrl)}" target="_blank" rel="noopener">📲 Открыть K.O. Gateway для iOS</a>`
+        : '<p class="note" style="text-align:left">Сборка для iOS выдаётся по приглашению — попросите ссылку в поддержке.</p>'}
+      <p class="note" style="text-align:left">Happ и OpenFlux WDTT не понимают — это отдельный протокол. Happ остаётся основным, OpenFlux — резервом при жёстких белых списках.</p>
+      <button class="btn secondary" id="wdtt-close" style="margin-top:12px">Закрыть</button>
+    </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector('#wdtt-close').onclick = () => overlay.remove();
+    overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  };
   // Модалка AIVPN (Android / Windows / Linux). На iOS скрыта — нет в App Store.
   window.aivpnModal = function () {
     const uri = (me && me.aivpn_uri) || '';
@@ -381,7 +420,8 @@
       <h3>🛡 Резерв AIVPN</h3>
       <p class="note" style="text-align:left">Канал маскируется под голосовые звонки — выживает там, где режут обычный трафик.</p>
       ${uri
-        ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(uri)}</span><span class="copy" data-copy="${esc(uri)}">копировать</span></div>`
+        ? `<div class="link-box" style="margin-top:10px"><span class="link-text">${esc(uri)}</span><span class="copy" data-copy="${esc(uri)}">копировать</span></div>
+           <a class="btn secondary" style="margin-top:10px" href="kogateway://import?url=${encodeURIComponent(uri)}">⚡ Импортировать AIVPN в K.O. Gateway</a>`
         : '<p class="note" style="text-align:left">Ключ появится после первого запроса подписки на ноде с AIVPN.</p>'}
       <button class="btn secondary" id="aivpn-close" style="margin-top:12px">Закрыть</button>
     </div>`;
@@ -394,6 +434,8 @@
     if (aiv) { window.aivpnModal(); return; }
     const ofx = e.target.closest('[data-openflux]');
     if (ofx) { window.openFluxModal(); return; }
+    const wd = e.target.closest('[data-wdtt]');
+    if (wd) { window.wdttModal(); return; }
     const tgl = e.target.closest('[data-tglink]');
     if (tgl && tg && tg.openTelegramLink) { tg.openTelegramLink(tgl.getAttribute('data-tglink')); return; }
     const op = e.target.closest('[data-open]');
@@ -1371,7 +1413,8 @@
 
     html += `<div class="card"><h3>📦 Загрузка клиентов</h3>
       <select id="apk_target" class="inp">
-        <option value="android">Rawline.apk — Android</option>
+        <option value="kogateway">KOGateway-arm64-v8a.apk — Android (основной)</option>
+        <option value="android">Rawline.apk — Android (legacy)</option>
         <option value="windows">Hiddify-Windows-Setup.exe — Windows</option>
         <option value="aivpn">aivpn-windows.zip — портативный AIVPN</option>
         <option value="singbox">sing-box-windows.zip — ядро для PowerShell-клиента</option>

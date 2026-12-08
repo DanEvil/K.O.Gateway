@@ -36,11 +36,13 @@ router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 MAX_INIT_DATA_AGE_SECONDS = 7 * 24 * 60 * 60
 DOWNLOADS_DIR = Path(__file__).resolve().parent.parent / "static" / "downloads"
 APK_PATH = DOWNLOADS_DIR / "Rawline.apk"
+KOGATEWAY_APK_PATH = DOWNLOADS_DIR / "KOGateway-arm64-v8a.apk"
 MAX_APK_BYTES = 200 * 1024 * 1024
 
 # Куда кладём файлы клиентов: target -> (путь, ожидаемое расширение, лимит).
 UPLOAD_TARGETS: dict[str, tuple[Path, str, int]] = {
     "android": (APK_PATH, ".apk", MAX_APK_BYTES),
+    "kogateway": (KOGATEWAY_APK_PATH, ".apk", MAX_APK_BYTES),
     "windows": (DOWNLOADS_DIR / "Hiddify-Windows-Setup.exe", ".exe", 250 * 1024 * 1024),
     "aivpn": (DOWNLOADS_DIR / "aivpn-windows.zip", ".zip", 250 * 1024 * 1024),
     "singbox": (DOWNLOADS_DIR / "sing-box-windows.zip", ".zip", 250 * 1024 * 1024),
@@ -558,7 +560,8 @@ async def upload_apk(
     target: str = Form("android"),
     admin_id: int = Depends(require_admin),
 ) -> dict:
-    """Загрузить клиент: android (Rawline.apk), windows (Hiddify) или aivpn (zip)."""
+    """Загрузить клиент: kogateway (KOGateway-arm64-v8a.apk), android (Rawline.apk),
+    windows (Hiddify), aivpn (zip) или singbox (zip)."""
     key = (target or "android").strip().lower()
     if key not in UPLOAD_TARGETS:
         raise HTTPException(

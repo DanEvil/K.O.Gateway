@@ -144,8 +144,10 @@ async def test_connect_page_safe_and_deeplinks():
     assert ok.status == 200
     assert bad.status == 404
     text = ok.text
-    assert "rawline://install-config" in text
-    assert "sing-box://import-remote-profile" in text
+    assert "kogateway://import?url=" in text
+    assert "KOGateway-arm64-v8a.apk" in text
+    assert "testflight.apple.com/join" in text
+    assert "/connect/' + encodeURIComponent(token) + '/links" in text
     assert "setTimeout" in text and "400" in text
     assert "<script>alert" not in text
     assert "/s/abc123-XYZ_" in text
@@ -185,6 +187,29 @@ async def test_api_v1_me_has_connect_fields(monkeypatch):
     assert payload["sub_url"] == "https://sub.example.com/s/tok123"
     assert payload["connect_url"] == "https://sub.example.com/connect/tok123"
     assert payload["openflux_uri"] == "openflux://v1/xyz"
+
+
+async def test_status_payload_aivpn_only_for_android_and_windows(monkeypatch):
+    """AIVPN-ключ отдаётся нативным клиентам; iOS и веб получают пустую строку."""
+    from app.services.aivpn import build_aivpn_uri
+    from app.web.routes import api_v1
+
+    key = build_aivpn_uri(
+        "1.2.3.4", 8443, "c2VydmVyLXB1YmtleQ", psk="cHNr", client_ip="10.8.0.2",
+    )
+
+    async def fake_customer(uid):
+        return {"telegram_id": uid, "aivpn_uri": key}
+
+    import db as dbmod
+    monkeypatch.setattr(dbmod, "get_customer", fake_customer)
+    monkeypatch.setattr(dbmod, "get_plan", AsyncMock(return_value=None))
+    monkeypatch.setattr(dbmod, "has_used_trial", AsyncMock(return_value=False))
+    monkeypatch.setattr(api_v1, "is_admin_uid", lambda uid: False)
+
+    assert (await api_v1.status_payload(7, platform="android"))["aivpn_uri"] == key
+    assert (await api_v1.status_payload(7, platform="windows"))["aivpn_uri"] == key
+    assert (await api_v1.status_payload(7, platform="ios"))["aivpn_uri"] == ""
 
 
 async def test_status_payload_builds_openflux_link_when_profile_is_empty(monkeypatch):

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -21,7 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import redis.asyncio as redis
 
@@ -49,7 +50,19 @@ OS_CONNECTIVITY_DOMAINS = [
 # Простой auto-select: пока экран заблокирован, urltest не дёргает ноды.
 URLTEST_IDLE_TIMEOUT = "15m"
 
-ANDROID_PATTERNS = [r"Rawline", r"Android", r"OkHttp"]
+# Types a stock sing-box understands. Anything else (native app transports such
+# as wdttplus, trusttunnel, s3bypass, aivpn, openflux) is pruned only for the
+# `sing-box check` pass; the shipped profile keeps every outbound.
+STOCK_OUTBOUND_TYPES = {
+    "direct", "block", "socks", "http", "shadowsocks", "vmess", "trojan",
+    "vless", "hysteria", "hysteria2", "tuic", "wireguard", "anytls", "ssh",
+    "tor", "tailscale", "selector", "urltest",
+}
+
+ANDROID_PATTERNS = [r"KOGateway", r"Rawline", r"Android", r"OkHttp"]
+# Сильные маркеры Apple проверяются первыми: "RawlineIOS" содержит "Rawline",
+# а десктопный sing-box при этом обязан остаться Windows.
+IOS_STRONG_PATTERNS = [r"iPhone", r"iPad", r"iOS", r"Darwin", r"Happ"]
 IOS_PATTERNS = [r"Happ", r"sing-box", r"iOS", r"iPhone", r"iPad", r"Darwin"]
 # Жёсткие маркеры Windows — проверяются до iOS, потому что десктопный
 # sing-box тоже содержит "sing-box" в User-Agent.
@@ -82,6 +95,9 @@ ANDROID_RU_PACKAGES = [
 
 def detect_platform(user_agent: str | None) -> str:
     ua = (user_agent or "").lower()
+    for pattern in IOS_STRONG_PATTERNS:
+        if re.search(pattern, ua, re.IGNORECASE):
+            return "ios"
     for pattern in ANDROID_PATTERNS:
         if re.search(pattern, ua, re.IGNORECASE):
             return "android"
@@ -197,6 +213,105 @@ def _vless_reality(tag: str, cfg: Any) -> dict:
     }
 
 
+def _bs_entry_outbound(cfg: Any, personal_uuid: str = "") -> dict | None:
+    """Мобильный вход из белых списков: VLESS+Reality на RU-ноде.
+
+    Нода сама отправляет RU-домены напрямую и льёт остальное в NL через
+    WireGuard, поэтому клиенту достаточно одного outbound. В auto-select он
+    идёт первым: под БС прямой NL-узел всё равно недоступен, urltest выберет
+    этот вход, а вне БС может выбрать более быстрый прямой маршрут.
+
+    ``personal_uuid`` — личный UUID клиента (customers.vless_uuid). Пока его
+    нет, используется общий BS_ENTRY_UUID для обратной совместимости.
+    """
+    if not _cfg_get(cfg, "BS_ENTRY_ENABLED", False):
+        return None
+    host = str(_cfg_get(cfg, "BS_ENTRY_HOST", "")).strip()
+    uuid_value = (personal_uuid or str(_cfg_get(cfg, "BS_ENTRY_UUID", ""))).strip()
+    public_key = str(_cfg_get(cfg, "BS_ENTRY_PUBLIC_KEY", "")).strip()
+    if not host or not uuid_value or not public_key:
+        return None
+    return {
+        "type": "vless",
+        "tag": "0-bs-entry",
+        "server": host,
+        "server_port": int(_cfg_get(cfg, "BS_ENTRY_PORT", 443) or 443),
+        "uuid": uuid_value,
+        "flow": _cfg_get(cfg, "BS_ENTRY_FLOW", "xtls-rprx-vision"),
+        "packet_encoding": "xudp",
+        "tcp_keep_alive": "15s",
+        "tcp_keep_alive_interval": "5s",
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": _cfg_get(cfg, "BS_ENTRY_SNI", "ya.ru"),
+            "utls": {
+                "enabled": True,
+                "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized"),
+            },
+            "reality": {
+                "enabled": True,
+                "public_key": public_key,
+                "short_id": str(_cfg_get(cfg, "BS_ENTRY_SHORT_ID", "")).strip(),
+            },
+            "fragment": True,
+            "fragment_fallback_delay": "10ms",
+        },
+        "multiplex": {
+            "enabled": True,
+            "protocol": "h2mux",
+            "max_connections": 4,
+            "min_streams": 2,
+            "padding": True,
+        },
+    }
+
+
+def _ru_exit_outbound(cfg: Any, personal_uuid: str = "") -> dict | None:
+    """Отдельная локация «Россия»: VLESS+Reality на ноде с RU-IP.
+
+    В auto-select не попадает — только ручной выбор и маршрут российских
+    доменов, чтобы весь трафик не уходил в РФ. ``personal_uuid`` заменяет
+    общий RU_EXIT_UUID, когда воркер уже синхронизирует личные UUID.
+    """
+    if not _cfg_get(cfg, "RU_EXIT_ENABLED", False):
+        return None
+    host = str(_cfg_get(cfg, "RU_EXIT_HOST", "")).strip()
+    uuid_value = (personal_uuid or str(_cfg_get(cfg, "RU_EXIT_UUID", ""))).strip()
+    public_key = str(_cfg_get(cfg, "RU_EXIT_PUBLIC_KEY", "")).strip()
+    if not host or not uuid_value or not public_key:
+        return None
+    return {
+        "type": "vless",
+        "tag": "4-ru-exit",
+        "server": host,
+        "server_port": int(_cfg_get(cfg, "RU_EXIT_PORT", 443) or 443),
+        "uuid": uuid_value,
+        "flow": _cfg_get(cfg, "RU_EXIT_FLOW", "xtls-rprx-vision"),
+        "packet_encoding": "xudp",
+        "tcp_keep_alive": "15s",
+        "tcp_keep_alive_interval": "5s",
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": _cfg_get(cfg, "RU_EXIT_SNI", "ya.ru"),
+            "utls": {"enabled": True, "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized")},
+            "reality": {
+                "enabled": True,
+                "public_key": public_key,
+                "short_id": str(_cfg_get(cfg, "RU_EXIT_SHORT_ID", "")).strip(),
+            },
+        },
+        "multiplex": {
+            "enabled": True,
+            "protocol": "h2mux",
+            "max_connections": 4,
+            "min_streams": 2,
+            "padding": True,
+        },
+    }
+
+
 def _vless_xhttp(tag: str, cfg: Any, uuid: str | None = None) -> dict:
     return {
         "type": "vless",
@@ -251,18 +366,160 @@ def _vless_ws(tag: str, cfg: Any) -> dict | None:
     }
 
 
-def _openflux_outbound(cfg: Any) -> dict | None:
-    link = _cfg_get(cfg, "OPENFLUX_BASE_LINK", "")
+def _openflux_outbound(cfg: Any, link: str = "") -> dict | None:
+    """Нативный OpenFlux из `openflux://v1/...`, а не SOCKS-заглушка.
+
+    Клиент умеет поднимать OpenFlux прямо из JSON-подписки: `OpenFlux.parseFromJson`
+    читает transports/secret/context и создаёт локальный мост сам. Поэтому в
+    подписку кладём распакованный конфиг, а не пустой 127.0.0.1:10808.
+    """
+    link = (link or _cfg_get(cfg, "OPENFLUX_BASE_LINK", "")).strip()
     if not link:
         return None
-    port = int(_cfg_get(cfg, "OPENFLUX_SOCKS_PORT", 10808))
+    try:
+        from app.services.link_converter import decode_openflux
+
+        config = decode_openflux(link)
+    except Exception as exc:
+        log.warning("openflux: базовая ссылка не разобрана: %s", exc)
+        return None
+    transports = config.get("transports")
+    if not isinstance(transports, list) or not transports:
+        log.warning("openflux: в базовой ссылке нет transports")
+        return None
+    outbound = dict(config)
+    outbound.pop("type", None)
+    outbound["type"] = "openflux"
+    outbound["tag"] = "2-openflux"
+    outbound.setdefault("name", "OpenFlux")
+    return outbound
+
+
+def _aivpn_outbound(link: str) -> dict | None:
+    """AIVPN-ключ в том виде, в котором его ждёт `Aivpn.parseFromJson`."""
+    link = (link or "").strip()
+    if not link:
+        return None
+    from app.services.aivpn import is_valid_aivpn_uri
+
+    if not is_valid_aivpn_uri(link):
+        return None
+    return {
+        "type": "aivpn",
+        "tag": "r-aivpn",
+        "key": link,
+        "mask": "auto",
+    }
+
+
+def _port_or(value: str, fallback: int) -> int:
+    try:
+        port = int(str(value).strip())
+    except (TypeError, ValueError):
+        return fallback
+    return port if 1 <= port <= 65535 else fallback
+
+
+WDTT_HASH_PLACEHOLDER = "VK_HASH"
+
+
+def _wdtt_hash_pieces(value: str) -> list[str]:
+    """Clean hash slot of a panel link: comma pieces, placeholder removed."""
+    pieces: list[str] = []
+    for piece in str(value or "").split(","):
+        piece = piece.strip()
+        if piece and piece.upper() != WDTT_HASH_PLACEHOLDER:
+            pieces.append(piece)
+    return pieces
+
+
+def _wdtt_link_hashes(link: str) -> list[str]:
+    if not link or not link.startswith("wdtt://"):
+        return []
+    body, _, _ = link[len("wdtt://"):].partition("#")
+    parts = body.split(":")
+    if len(parts) < 6:
+        return []
+    return _wdtt_hash_pieces(parts[5])
+
+
+def _wdtt_link_with_hashes(link: str, hashes: list[str]) -> str:
+    """Put real VK call hashes into an existing panel link, keeping its name."""
+    hashes = _wdtt_hash_pieces(",".join(hashes))[:6]
+    if not link or not link.startswith("wdtt://") or not hashes:
+        return link
+    body, sep, name = link[len("wdtt://"):].partition("#")
+    parts = body.split(":")
+    if len(parts) < 5:
+        return link
+    core = ":".join(parts[:5] + [",".join(hashes)])
+    return "wdtt://" + core + (("#" + name) if sep else "")
+
+
+def _wdtt_outbound_from_link(link: str, tag: str = "1-wdtt") -> dict | None:
+    """WDTT panel link `wdtt://host:dtls:wg:local:password[:hashes][#name]` -> mobile outbound.
+
+    The mobile client reads this exact shape as its own `wdtt://` parser builds it:
+    `peer`, `wg_port`, `local_port`, `password`, `hashes`, `legacy`, `engine`.
+    A profile without a VK call hash cannot connect, so it is not emitted at all.
+    """
+    if not link or not link.startswith("wdtt://"):
+        return None
+    body, _, fragment = link[len("wdtt://"):].partition("#")
+    parts = body.split(":")
+    if len(parts) not in (5, 6):
+        return None
+    host = parts[0].strip()
+    if not host:
+        return None
+    try:
+        dtls = int(parts[1])
+    except ValueError:
+        return None
+    if not 1 <= dtls <= 65535:
+        return None
+    hashes = _wdtt_hash_pieces(unquote(parts[5])) if len(parts) == 6 else []
+    if not hashes:
+        return None
+    return {
+        "type": "wdttplus",
+        "tag": tag,
+        "name": unquote(fragment).strip() or "WDTT",
+        "peer": f"{host}:{dtls}",
+        "wg_port": _port_or(parts[2], dtls + 1),
+        "local_port": _port_or(parts[3], 9000),
+        "password": unquote(parts[4]),
+        "hashes": ",".join(hashes[:6]),
+        "workers": 18,
+        "mode": "wg",
+        "legacy": True,
+        "engine": "qwdtt",
+    }
+
+
+WDTT_IOS_SOCKS_HOST = "127.0.0.1"
+WDTT_IOS_SOCKS_PORT = 19001
+
+
+def _wdtt_socks_outbound(cfg: Any = None, tag: str = "1-wdtt") -> dict:
+    """iOS WDTT slot.
+
+    Libbox (sing-box) has no ``wdttplus`` type, so the iOS profile points a
+    stock ``socks`` outbound at the local port the K.O. Gateway network
+    extension listens on. The extension runs the Go WDTT engine with a
+    userspace netstack and answers SOCKS5 CONNECT/UDP ASSOCIATE on that port.
+    Happ and other stock clients ignore the slot when the engine is absent
+    because the other outbounds stay selectable.
+    """
+    cfg = cfg or config
+    host = str(_cfg_get(cfg, "WDTT_IOS_SOCKS_HOST", WDTT_IOS_SOCKS_HOST) or WDTT_IOS_SOCKS_HOST).strip()
+    port = int(_cfg_get(cfg, "WDTT_IOS_SOCKS_PORT", WDTT_IOS_SOCKS_PORT) or WDTT_IOS_SOCKS_PORT)
     return {
         "type": "socks",
-        "tag": "2-openflux",
-        "server": "127.0.0.1",
+        "tag": tag,
+        "server": host,
         "server_port": port,
         "version": "5",
-        "connect_timeout": "2s",
     }
 
 
@@ -491,6 +748,8 @@ def build_smart_subscription(
     cloud_host: str = "",
     ranked_servers: list[dict] | None = None,
     server: dict | None = None,
+    wdtt_link: str = "",
+    openflux_link: str = "",
 ) -> str:
     """Собрать JSON sing-box с auto-select и reserve-manual.
 
@@ -502,8 +761,32 @@ def build_smart_subscription(
     android = platform == "android"
     windows = platform == "windows"
     outbounds: list[dict] = []
+    personal_uuid = str((user or {}).get("vless_uuid") or "").strip()
 
     primary_tags: list[str] = []
+    bs_entry = _bs_entry_outbound(cfg, personal_uuid)
+    if bs_entry and "bs_entry" in excluded:
+        bs_entry = None
+    if bs_entry:
+        outbounds.append(bs_entry)
+        primary_tags.append("0-bs-entry")
+
+    # WDTT is the operator's own protocol: keep it first in the selector when the
+    # customer has a panel link, so one subscription still carries the main node.
+    # Android reads the native `wdttplus` outbound; iOS reads the same engine
+    # through the extension's loopback SOCKS5 slot (Libbox has no wdttplus type).
+    wdtt_blocked = bool(excluded & {"wdtt", "wdttplus", "qwdtt"})
+    if wdtt_link and not wdtt_blocked:
+        if android:
+            wdtt = _wdtt_outbound_from_link(wdtt_link)
+            if wdtt:
+                outbounds.append(wdtt)
+                primary_tags.append(wdtt["tag"])
+        elif platform == "ios":
+            socks = _wdtt_socks_outbound(cfg)
+            outbounds.append(socks)
+            primary_tags.append(socks["tag"])
+
     if ranked_servers and "vless_reality" not in excluded:
         geo_outbound = _geo_node_outbound(ranked_servers[0], cfg)
         if geo_outbound:
@@ -526,7 +809,7 @@ def build_smart_subscription(
         outbounds.append(hysteria2)
         primary_tags.append("2-hysteria2")
 
-    openflux = _openflux_outbound(cfg)
+    openflux = _openflux_outbound(cfg, openflux_link)
     if openflux and android and "openflux" not in excluded:
         outbounds.append(openflux)
         primary_tags.append("2-openflux")
@@ -540,8 +823,20 @@ def build_smart_subscription(
         outbounds.append(_vless_xhttp(xhttp_tag, cfg, _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or None))
         primary_tags.append(xhttp_tag)
 
+    ru_exit = _ru_exit_outbound(cfg, personal_uuid)
+    if ru_exit:
+        outbounds.append(ru_exit)
+
     # reserve-manual: только реально поддержанные/сконфигурированные транспорты
     reserve_tags: list[str] = []
+    if ru_exit:
+        reserve_tags.append("4-ru-exit")
+    aivpn = None
+    if android and "aivpn" not in excluded:
+        aivpn = _aivpn_outbound(str((user or {}).get("aivpn_uri") or ""))
+    if aivpn:
+        outbounds.append(aivpn)
+        reserve_tags.append(str(aivpn["tag"]))
     ws = None if "vless_ws" in excluded else _vless_ws("r-vless-ws", cfg)
     if ws:
         outbounds.append(ws)
@@ -590,6 +885,14 @@ def build_smart_subscription(
     outbounds.append({"type": "direct", "tag": "direct"})
 
     custom = _custom_domains(user)
+    # Российские домены: на мобильный вход из БС, если он включён (нода сама
+    # выпускает RU-трафик напрямую), иначе на отдельный RU-выход, иначе direct.
+    # RU_EXIT_ROUTE=direct оставляет авто-маршрут прежним, локация доступна вручную.
+    ru_route = "direct"
+    if bs_entry:
+        ru_route = "0-bs-entry"
+    elif ru_exit:
+        ru_route = str(_cfg_get(cfg, "RU_EXIT_ROUTE", "")).strip() or "4-ru-exit"
     route_rules: list[dict] = [
         {"ip_version": 6, "action": "reject"},
         {"protocol": "bittorrent", "action": "reject"},
@@ -599,7 +902,17 @@ def build_smart_subscription(
     rule_sets: list[dict] = []
     active_domain = config.get_active_sub_domain() if hasattr(config, "get_active_sub_domain") else ""
     active_domain = (active_domain or "").rstrip("/")
-    if active_domain.startswith("http"):
+    # Правила .srs должны грузиться с домена, который доступен клиенту.
+    # Под БС это whitelisted-вход (RU-нода или Yandex Container), а не
+    # основной NL-домен подписки.
+    ruleset_base = str(_cfg_get(cfg, "SUB_RULESET_BASE", "") or "").strip().rstrip("/")
+    if not ruleset_base and _cfg_get(cfg, "BS_ENTRY_ENABLED", False):
+        ruleset_base = str(_cfg_get(cfg, "BS_ENTRY_SUB_URL", "") or "").strip().rstrip("/")
+    if ruleset_base and not ruleset_base.startswith(("http://", "https://")):
+        ruleset_base = "https://" + ruleset_base
+    if ruleset_base:
+        base = ruleset_base
+    elif active_domain.startswith("http"):
         base = active_domain
     elif active_domain:
         base = f"https://{active_domain}"
@@ -621,15 +934,17 @@ def build_smart_subscription(
     route_rules.extend([
         {"domain_suffix": OS_CONNECTIVITY_DOMAINS, "outbound": "direct"},
         {"rule_set": "geosite-ads", "action": "reject"},
-        {"rule_set": "geosite-ru", "outbound": "direct"},
-        {"rule_set": "geoip-ru", "outbound": "direct"},
+        {"rule_set": "geosite-ru", "outbound": ru_route},
+        {"rule_set": "geoip-ru", "outbound": ru_route},
         {
-            "domain_suffix": RU_DOMAIN_SUFFIXES + custom,
-            "outbound": "direct",
+            "domain_suffix": RU_DOMAIN_SUFFIXES,
+            "outbound": ru_route,
         },
     ])
+    if custom:
+        route_rules.append({"domain_suffix": custom, "outbound": "direct"})
     if android:
-        route_rules.append({"package_name": ANDROID_RU_PACKAGES, "outbound": "direct"})
+        route_rules.append({"package_name": ANDROID_RU_PACKAGES, "outbound": ru_route})
 
     # Нейросети через warp-clean, если нода его предоставила.
     warp_tag = next(
@@ -737,6 +1052,60 @@ def build_smart_subscription(
     return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
 
 
+def _stock_outbound_text(text: str) -> str:
+    """Drop app-only transports before `sing-box check`.
+
+    The bot image ships stock sing-box, which rejects native transport types
+    (`wdttplus`, `trusttunnel`, `s3bypass`, `aivpn`, ...). The rest of the
+    profile is still checked for real; only unknown nodes are pruned and any
+    group or route reference to them is redirected to a stock node.
+    """
+    try:
+        profile = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(profile, dict):
+        return text
+    outbounds = profile.get("outbounds")
+    if not isinstance(outbounds, list):
+        return text
+    dropped: set[str] = set()
+    kept: list[Any] = []
+    for outbound in outbounds:
+        if not isinstance(outbound, dict):
+            kept.append(outbound)
+            continue
+        otype = str(outbound.get("type") or "").strip()
+        tag = str(outbound.get("tag") or "")
+        if otype and otype not in STOCK_OUTBOUND_TYPES:
+            if tag:
+                dropped.add(tag)
+            continue
+        kept.append(outbound)
+    if not dropped:
+        return text
+    for outbound in kept:
+        if not isinstance(outbound, dict):
+            continue
+        if str(outbound.get("type") or "") in ("selector", "urltest") and isinstance(
+            outbound.get("outbounds"), list
+        ):
+            members = [item for item in outbound["outbounds"] if item not in dropped]
+            outbound["outbounds"] = members or ["direct"]
+    has_auto = any(
+        isinstance(item, dict) and item.get("tag") == "auto-select" for item in kept
+    )
+    route = profile.get("route")
+    if isinstance(route, dict):
+        for rule in route.get("rules") or []:
+            if isinstance(rule, dict) and rule.get("outbound") in dropped:
+                rule["outbound"] = "auto-select" if has_auto else "direct"
+        if route.get("final") in dropped:
+            route["final"] = "auto-select" if has_auto else "direct"
+    profile["outbounds"] = kept
+    return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
+
+
 def validate_config(text: str) -> bool:
     """Проверить JSON через `sing-box check` (если бинарник доступен)."""
     binary = shutil.which("sing-box")
@@ -746,7 +1115,7 @@ def validate_config(text: str) -> bool:
     path = None
     try:
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as handle:
-            handle.write(text)
+            handle.write(_stock_outbound_text(text))
             path = handle.name
         result = subprocess.run(
             [binary, "check", "-c", path],
@@ -764,6 +1133,18 @@ def validate_config(text: str) -> bool:
         log.error("sing-box check: %s", (result.stderr or result.stdout).strip()[:500])
         return False
     return True
+
+
+_validate_state: dict[str, Any] = {"loop": None, "sem": None}
+
+
+def _validate_gate() -> asyncio.Semaphore:
+    """Bound concurrent `sing-box check` subprocesses on subscription refresh bursts."""
+    loop = asyncio.get_running_loop()
+    if _validate_state["loop"] is not loop or _validate_state["sem"] is None:
+        _validate_state["loop"] = loop
+        _validate_state["sem"] = asyncio.Semaphore(2)
+    return _validate_state["sem"]
 
 
 _generator_instance = None
@@ -825,6 +1206,75 @@ class SubGenerator:
                 pass
         return host
 
+    async def resolve_wdtt_link(
+        self,
+        user: dict | None,
+        platform: str,
+        server: dict | None = None,
+    ) -> str:
+        """Panel `wdtt://` link for this customer, cached so one refresh burst stays cheap.
+
+        The panel link carries the live VK hashes; without it the profile still gets a
+        host/port/password fallback so WDTT stays present when the panel is slow.
+        Android takes the Android panel link, iOS takes the "iOS — VK Turn Proxy"
+        link (one VK hash, the panel's mobile limit); both are the same wire shape.
+        """
+        if platform not in ("android", "ios") or not user:
+            return ""
+        password = str(user.get("wdtt_password") or "").strip()
+        server_id = user.get("server_id")
+        if not password or not server_id:
+            return ""
+        cache_key = f"wdtt:link:{platform}:{password}"
+        if self.redis is not None:
+            try:
+                cached = await self.redis.get(cache_key)
+            except Exception:
+                cached = None
+            if cached:
+                return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
+        link = ""
+        try:
+            from bot import get_client, links_json
+
+            client = await get_client(int(server_id))
+            links = await asyncio.wait_for(links_json(client, password), timeout=6)
+            preferred = "ios" if platform == "ios" else "android"
+            link = str(
+                (links or {}).get(preferred) or (links or {}).get("universal") or ""
+            ).strip()
+        except Exception as exc:
+            log.debug("wdtt: panel link unavailable for tg %s: %s", user.get("telegram_id"), exc)
+        ttl = 1800
+        if not link.startswith("wdtt://"):
+            host = ""
+            raw = str((server or {}).get("base_url") or "").strip()
+            if raw:
+                host = urlsplit(raw if "://" in raw else f"//{raw}").hostname or ""
+            if host:
+                link = f"wdtt://{host}:56000:56001:9000:{quote(password, safe='')}"
+                ttl = 300
+        if link.startswith("wdtt://") and not _wdtt_link_hashes(link):
+            # Panel hash is created at purchase time; vk_issued keeps every piece
+            # that a VK account already issued for this password.
+            try:
+                from app.db.database import vk_hashes_for_user
+
+                issued = await vk_hashes_for_user(password)
+                if issued:
+                    link = _wdtt_link_with_hashes(link, issued)
+            except Exception as exc:
+                log.debug("wdtt: vk_issued fallback failed for tg %s: %s", user.get("telegram_id"), exc)
+            if not _wdtt_link_hashes(link):
+                # No hash yet: retry soon, the plugin may create one on first VLESS use.
+                ttl = 120
+        if link and self.redis is not None:
+            try:
+                await self.redis.set(cache_key, link, ex=ttl)
+            except Exception:
+                pass
+        return link
+
     async def generate(
         self,
         token: str,
@@ -832,7 +1282,14 @@ class SubGenerator:
         user: dict | None,
         client_ip: str = "",
         platform_override: str | None = None,
+        meta: dict | None = None,
     ) -> str:
+        """Build the profile body.
+
+        ``meta`` is an optional out-dict: callers that deliver the panel WDTT
+        link out of band (the iOS network extension reads it from a response
+        header) get ``meta["wdtt_link"]`` filled on both cache hit and miss.
+        """
         platform = platform_override or detect_platform(user_agent)
         balancer = None
         country = ""
@@ -845,7 +1302,18 @@ class SubGenerator:
                 country = str(found.get("country_code") or "")
             except Exception:
                 balancer = None
-        cache_key = f"sub:{token}:{platform}" + (f":{country}" if country else "")
+        # Lazy OpenFlux/AIVPN provisioning changes the profile without touching
+        # the token. Fold those fields into the key so a freshly issued key is
+        # served on the next refresh instead of waiting out the 10-minute TTL.
+        profile_parts = [
+            str((user or {}).get(name) or "")
+            for name in ("openflux_profile", "aivpn_uri")
+        ]
+        variant = ""
+        if any(profile_parts):
+            variant = hashlib.sha256("|".join(profile_parts).encode("utf-8")).hexdigest()[:10]
+        cache_key = f"sub:{token}:{platform}" + (f":{variant}" if variant else "")
+        cache_key += f":{country}" if country else ""
         # Последний запрос подписки — для диагностической карточки фидбэка.
         if self.redis is not None and user and user.get("telegram_id"):
             try:
@@ -863,16 +1331,14 @@ class SubGenerator:
         if self.redis is not None:
             cached = await self.redis.get(cache_key)
             if cached:
+                if meta is not None:
+                    # Link has its own Redis key, so a body hit costs one GET more.
+                    meta["wdtt_link"] = await self.resolve_wdtt_link(user, platform)
                 return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
         excluded = await self.disabled_protocols()
         cloud_host = await self.resolve_cloud_host(user)
-        if user and not str(user.get("aivpn_uri") or "").strip():
-            try:
-                from app.services.aivpn import ensure_aivpn_uri
-
-                user = await ensure_aivpn_uri(user)
-            except Exception:
-                log.warning("aivpn: ленивый провижининг не удался для tg %s", user.get("telegram_id"), exc_info=True)
+        # AIVPN provisioning talks SSH to the node and must never sit in the
+        # subscription path: with a hundred clients it turns refreshes into timeouts.
         server_row = None
         if user and user.get("server_id"):
             try:
@@ -887,10 +1353,19 @@ class SubGenerator:
                 ranked_servers = await balancer.rank_servers(client_ip=client_ip)
             except Exception:
                 ranked_servers = None
+        wdtt_link = await self.resolve_wdtt_link(user, platform, server_row)
+        if meta is not None:
+            meta["wdtt_link"] = wdtt_link
+        openflux_link = str((user or {}).get("openflux_profile") or "").strip()
+        if not openflux_link:
+            openflux_link = str(getattr(config, "OPENFLUX_BASE_LINK", "") or "").strip()
         body = build_smart_subscription(
             platform, config.BRAND_NAME, user=user, excluded=excluded,
             cloud_host=cloud_host, ranked_servers=ranked_servers, server=server_row,
+            wdtt_link=wdtt_link, openflux_link=openflux_link,
         )
-        if await asyncio.to_thread(validate_config, body) and self.redis is not None:
+        async with _validate_gate():
+            valid = await asyncio.to_thread(validate_config, body)
+        if valid and self.redis is not None:
             await self.redis.set(cache_key, body, ex=SUB_CACHE_TTL)
         return body

@@ -23,6 +23,7 @@ AuthKey_*.p8
 *.log
 logs/
 .pytest_cache/
+.pytest-tmp/
 .mypy_cache/
 .ruff_cache/
 .coverage
@@ -54,3 +55,6 @@ ios_client/*.xcodeproj/
 app/web/static/downloads/*.apk
 app/web/static/downloads/*.exe
 app/web/static/downloads/*.zip
+/downloads/*.apk
+/downloads/*.tmp
+.unlazy/

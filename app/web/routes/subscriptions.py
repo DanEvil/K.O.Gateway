@@ -44,7 +44,7 @@ from config import (
 import config
 from server_select import pick_least_loaded_server_id
 from db import (
-    conn as db_conn, init_db, get_customer, upsert_customer,
+    conn as db_conn, init_db, get_customer, get_customer_by_subscription_token, upsert_customer,
     add_payment, get_payment, list_payments, get_plan, list_plans,
     claim_trial, release_trial, list_servers, stats, get_server, server_active_counts,
     get_referrals_count, get_site_user_by_email,
@@ -65,7 +65,10 @@ log = logging.getLogger("web")
 # ---------- брендинг ----------
 BRAND = os.getenv("BRAND_NAME", "K.O. Gateway").strip()
 BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "").strip()
-APP_ANDROID_URL = os.getenv("APP_ANDROID_URL", "https://github.com/ttrroyy/RawlineMobile/releases/download/rawline-1.1.8/RawlineMobile-1.1.8-universal.apk").strip()
+APP_ANDROID_URL = os.getenv(
+    "APP_ANDROID_URL",
+    "/static/downloads/KOGateway-arm64-v8a.apk",
+).strip()
 APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
 APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
 APP_WINDOWS_URL = os.getenv(
@@ -332,16 +335,28 @@ def _plans_grid_html(plans: list[dict]) -> str:
 
 
 def _apps_card_html(win_url: str) -> str:
+    ios_kogateway = (config.APP_IOS_KOGATEWAY_URL or "").strip()
+    ios_kogateway_html = (
+        f"""<a class="app-link" href="{html.escape(ios_kogateway)}" target="_blank" rel="noopener">
+          <span class="app-ico">🧩</span><span>iOS · WDTT<br><small>K.O. Gateway</small></span>
+        </a>"""
+        if ios_kogateway
+        else ""
+    )
     return f"""
     <div class="card apps-card">
       <h3>📱 Приложения для подключения</h3>
       <div class="apps">
         <a class="app-link" href="{APP_ANDROID_URL}" target="_blank" rel="noopener">
-          <span class="app-ico">🤖</span><span>Android<br><small>скачать APK</small></span>
+          <span class="app-ico">🤖</span><span>Android<br><small>K.O. Gateway (APK) + AIVPN</small></span>
         </a>
-        <a class="app-link" href="{APP_IOS_TESTFLIGHT_URL}" target="_blank" rel="noopener">
-          <span class="app-ico">🍎</span><span>iOS<br><small>TestFlight → <a href="{APP_IOS_JOIN_URL}" target="_blank" rel="noopener">приглашение</a></small></span>
+        <a class="app-link" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215" target="_blank" rel="noopener">
+          <span class="app-ico">🍎</span><span>iOS · Happ<br><small>App Store</small></span>
         </a>
+        <a class="app-link" href="{APP_IOS_JOIN_URL}" target="_blank" rel="noopener">
+          <span class="app-ico">🛡</span><span>iOS · OpenFlux<br><small>TestFlight</small></span>
+        </a>
+        {ios_kogateway_html}
         <a class="app-link" href="{win_url}" target="_blank" rel="noopener">
           <span class="app-ico">🪟</span><span>Windows<br><small>скачать PWDTT</small></span>
         </a>
@@ -1629,7 +1644,7 @@ async def handle_connect(request: web.Request) -> web.Response:
     """GET /connect/{token} — умная страница автоимпорта подписки.
 
     Определяет устройство по User-Agent на клиенте и делает авторедирект:
-    Android -> rawline://install-config?url=..., iPhone/iPad -> happ://add/{url}.
+    Android -> kogateway://import?url=..., iPhone/iPad -> happ://add/{url}.
     Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
     """
     from urllib.parse import quote
@@ -1638,8 +1653,6 @@ async def handle_connect(request: web.Request) -> web.Response:
         return web.Response(status=404, text="Подписка не найдена")
     sub_url = _sub_url_for(quote(token, safe=""))
     connect_url = _connect_url_for(quote(token, safe=""))
-    bot_username = (getattr(config, "TELEGRAM_BOT_USERNAME", "") or BOT_USERNAME or "").strip()
-    apk_deep_link = f"https://t.me/{quote(bot_username, safe='')}?start=get_apk" if bot_username else ""
     brand = html.escape(BRAND or "K.O. Gateway")
     sub_esc = html.escape(sub_url)
     page = f"""<!DOCTYPE html>
@@ -1676,56 +1689,134 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
 (function() {{
   var subUrl = {json.dumps(sub_url)};
   var connectUrl = {json.dumps(connect_url)};
-  var apkLink = {json.dumps(apk_deep_link)};
+  var token = {json.dumps(token)};
+  var apkUrl = {json.dumps(APP_ANDROID_URL)};
   var ua = navigator.userAgent || '';
   var isIOS = /iPhone|iPad|Darwin|Happ|sing-box|Streisand/i.test(ua);
-  var isAndroid = /Android|Rawline/i.test(ua);
+  var isAndroid = /Android|Rawline|KOGateway/i.test(ua);
   var isWindows = /Windows NT|Win64|WOW64|v2rayN|Nekoray|Clash|Hiddify/i.test(ua);
   var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
   var deep = isIOS
     ? 'happ://add/' + subUrl
     : isWindows
       ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
-      : 'rawline://install-config?url=' + encodeURIComponent(subUrl) + '&name=VPN';
+      : 'kogateway://import?url=' + encodeURIComponent(subUrl);
   var btns = [];
   if (isAndroid) {{
-    btns.push(['⚡ Открыть в Rawline', deep, 'primary']);
+    btns.push(['⚡ Открыть в K.O. Gateway', deep, 'primary']);
+    btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
-    if (apkLink) btns.push(['📲 Скачать Rawline (.apk) в боте', apkLink, 'secondary']);
+    btns.push(['🛡 AIVPN включится в приложении на ноде с AIVPN', '#', 'note']);
   }} else if (isIOS) {{
     btns.push(['⚡ Добавить в Happ', 'happ://add/' + subUrl, 'primary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
-    btns.push(['🛡 Резерв при белых списках: OpenFlux (TestFlight)', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
-    btns.push(['🧩 Резерв: sing-box (ручной импорт)', 'sing-box://import-remote-profile?url=' + encodeURIComponent(subUrl), 'secondary']);
+    btns.push(['🛡 OpenFlux (TestFlight) — резерв при белых списках', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
   }} else if (isWindows) {{
     btns.push(['⚡ Импортировать в Hiddify', deep, 'primary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
   }} else {{
-    btns.push(['⚡ Открыть подписку', deep, 'primary']);
+    btns.push(['⚡ Открыть в K.O. Gateway', deep, 'primary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
   }}
-  var html = '';
-  btns.forEach(function(b) {{
-    if (b[1].indexOf('copy:') === 0) {{
-      html += '<button class="btn ' + b[2] + '" data-copy="' + b[1].slice(5).replace(/"/g,'&quot;') + '">' + b[0] + '</button>';
-    }} else {{
-      html += '<a class="btn ' + b[2] + '" href="' + b[1].replace(/"/g,'&quot;') + '">' + b[0] + '</a>';
-    }}
-  }});
-  document.getElementById('btns').innerHTML = html;
+  function renderBtns(list) {{
+    var html = '';
+    list.forEach(function(b) {{
+      if (b[2] === 'note') {{
+        html += '<p style="font-size:11.5px;color:#8b8b95;margin:12px 0 0;text-align:center">' + b[0] + '</p>';
+      }} else if (b[1].indexOf('copy:') === 0) {{
+        html += '<button class="btn ' + b[2] + '" data-copy="' + b[1].slice(5).replace(/"/g,'&quot;') + '">' + b[0] + '</button>';
+      }} else {{
+        var dl = /\\.apk($|\\?)/i.test(b[1]) ? ' download' : '';
+        html += '<a class="btn ' + b[2] + '" href="' + b[1].replace(/"/g,'&quot;') + '"' + dl + '>' + b[0] + '</a>';
+      }}
+    }});
+    document.getElementById('btns').innerHTML = html;
+  }}
+  renderBtns(btns);
+  // Платформенные ссылки (WDTT/OpenFlux) подтягиваем после отрисовки: панель
+  // может отвечать пару секунд, а страница уже должна быть кликабельной.
+  fetch('/connect/' + encodeURIComponent(token) + '/links', {{ headers: {{ 'Accept': 'application/json' }} }})
+    .then(function(r) {{ return r.ok ? r.json() : null; }})
+    .then(function(d) {{
+      if (!d) return;
+      var extra = [];
+      if (isIOS) {{
+        if (d.wdtt_ios) extra.push(['🧩 Скопировать ключ WDTT (K.O. Gateway iOS)', 'copy:' + d.wdtt_ios, 'secondary']);
+        if (d.ios_kogateway) extra.push(['📲 K.O. Gateway для iOS', d.ios_kogateway, 'secondary']);
+        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
+      }} else if (isAndroid) {{
+        if (d.wdtt_android) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_android, 'secondary']);
+        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
+      }}
+      if (extra.length) renderBtns(btns.concat(extra));
+    }})
+    .catch(function() {{}});
   // Безопасно: html строится только из server-side значений — token валидирован
   // регуляркой [A-Za-z0-9_-]+, subUrl/apkLink пропущены через quote()/json.dumps.
   document.addEventListener('click', function(e) {{
     var el = e.target.closest('[data-copy]');
     if (el && navigator.clipboard) navigator.clipboard.writeText(el.getAttribute('data-copy'));
   }});
-  setTimeout(function() {{ try {{ window.location.href = deep; }} catch (e) {{}} }}, 400);
+  // iOS не уводим в Happ автоматически: там три равноправных варианта
+  // (Happ / OpenFlux / WDTT в K.O. Gateway), выбор остаётся за пользователем.
+  if (!isIOS) setTimeout(function() {{ try {{ window.location.href = deep; }} catch (e) {{}} }}, 400);
 }})();
 </script>
 </body></html>"""
     return web.Response(text=page, content_type="text/html")
+
+
+async def handle_connect_links(request: web.Request) -> web.Response:
+    """GET /connect/{token}/links — платформенные ссылки для страницы автоимпорта.
+
+    Токен подписки и есть секрет доступа к каналу, поэтому отдаём по нему те же
+    ссылки, что получает клиент: iOS — wdtt:// для K.O. Gateway (движок WDTT),
+    Android — мультихеш, плюс openflux:// для резервного клиента.
+    """
+    token = (request.match_info.get("token") or "").strip()
+    if not token or not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
+        return web.json_response({"error": "not found"}, status=404)
+    customer = await get_customer_by_subscription_token(token)
+    payload = {
+        "wdtt_ios": "",
+        "wdtt_android": "",
+        "openflux": "",
+        "apk": APP_ANDROID_URL,
+        "ios_kogateway": (config.APP_IOS_KOGATEWAY_URL or "").strip(),
+        "happ_store": "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
+        "openflux_join": APP_IOS_JOIN_URL,
+    }
+    if not customer:
+        return web.json_response(payload)
+    openflux = str(customer.get("openflux_profile") or "").strip()
+    if not openflux and config.OPENFLUX_BASE_LINK:
+        try:
+            from link_converter import personalize_link
+
+            openflux = personalize_link(
+                config.OPENFLUX_BASE_LINK,
+                name=f"tg{customer.get('telegram_id') or token[:8]}",
+            )
+        except Exception:
+            openflux = str(config.OPENFLUX_BASE_LINK or "")
+    payload["openflux"] = openflux
+    if customer.get("wdtt_password"):
+        try:
+            import bot as b
+
+            client = await b.get_client(customer.get("server_id"))
+            links = await b.links_json(
+                client,
+                customer["wdtt_password"],
+                customer.get("sub_token") or customer.get("sub_id"),
+            ) or {}
+            payload["wdtt_ios"] = str(links.get("ios") or links.get("universal") or "")
+            payload["wdtt_android"] = str(links.get("android") or links.get("universal") or "")
+        except Exception as exc:
+            log.debug("connect links: panel unavailable for %s: %s", token[:8], exc)
+    return web.json_response(payload)
 
 
 async def handle_404(request: web.Request) -> web.Response:
@@ -1789,6 +1880,7 @@ def make_app() -> web.Application:
     app.router.add_post("/admin/invites/revoke", handle_admin_revoke_invite)
     app.router.add_post("/admin/settings/windows", handle_admin_settings_windows)
     app.router.add_get("/logout", handle_logout)
+    app.router.add_get("/connect/{token}/links", handle_connect_links)
     app.router.add_get("/connect/{token}", handle_connect)
 
     # API для мобильного приложения (покупка подписки из приложения)

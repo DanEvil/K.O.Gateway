@@ -28,6 +28,9 @@ services:
     volumes:
       - bot-data:/app/data
       - rulesets-data:/app/app/web/static/rulesets
+      # Сборки APK с CI и загрузки из админки: ./downloads на хосте,
+      # подхватываются без пересборки образа. Путь относителен project-directory.
+      - ./downloads:/app/app/web/static/downloads
     logging:
       driver: json-file
       options:

@@ -130,9 +130,28 @@ async def test_download_page_windows_block_and_aivpn_spoiler():
 
 
 async def test_download_page_renders_stored_aivpn_key():
+    from app.services.aivpn import build_aivpn_uri
+
     await db.init_db()
     uid = 970201
     token = await db.upsert_customer(uid, "pwd-win", int(time.time()) + 86400, "month")
+    key = build_aivpn_uri("1.2.3.4", 8443, "c2VydmVyLXB1YmtleQ", psk="cHNr", client_ip="10.8.0.2")
+    async with db.conn() as conn:
+        await conn.execute(
+            "UPDATE customers SET aivpn_uri = ? WHERE telegram_id = ?",
+            (key, uid),
+        )
+    async with _client() as c:
+        resp = await c.get("/download", params={"token": token})
+    assert resp.status_code == 200
+    assert key in resp.text
+
+
+async def test_download_page_hides_dead_vless_style_aivpn_key():
+    """Old stored VLESS-style value is not a working aivpn-client key."""
+    await db.init_db()
+    uid = 970202
+    token = await db.upsert_customer(uid, "pwd-win2", int(time.time()) + 86400, "month")
     async with db.conn() as conn:
         await conn.execute(
             "UPDATE customers SET aivpn_uri = ? WHERE telegram_id = ?",
@@ -141,7 +160,7 @@ async def test_download_page_renders_stored_aivpn_key():
     async with _client() as c:
         resp = await c.get("/download", params={"token": token})
     assert resp.status_code == 200
-    assert "aivpn://client@1.2.3.4:8443" in resp.text
+    assert "aivpn://client@1.2.3.4:8443" not in resp.text
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +187,21 @@ async def test_upload_windows_installer(monkeypatch, tmp_path):
     assert resp.status_code == 200, resp.text
     assert resp.json()["target"] == "windows"
     assert dest.read_bytes() == b"MZsetup"
+
+
+async def test_upload_kogateway_apk(monkeypatch, tmp_path):
+    dest = tmp_path / "KOGateway-arm64-v8a.apk"
+    monkeypatch.setitem(api_admin.UPLOAD_TARGETS, "kogateway", (dest, ".apk", 200 * 1024 * 1024))
+    async with _client() as c:
+        resp = await c.post(
+            "/api/v1/admin/upload-apk",
+            headers=_admin_headers(),
+            data={"target": "kogateway"},
+            files={"file": ("KOGateway-arm64-v8a.apk", b"PKapk", "application/vnd.android.package-archive")},
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["target"] == "kogateway"
+    assert dest.read_bytes() == b"PKapk"
 
 
 async def test_upload_rejects_wrong_extension_and_target(monkeypatch, tmp_path):

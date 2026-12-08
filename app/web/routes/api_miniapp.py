@@ -7,6 +7,7 @@
 - Логика (выдача доступа, ссылки, оплата) переиспользует bot.py через lazy-импорт,
   чтобы не было циклического импорта.
 """
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -56,6 +57,159 @@ def _json_list(value) -> list:
     return parsed if isinstance(parsed, list) else []
 
 STATIC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "static"))
+
+# ---------- client update (Android) ----------
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int((os.getenv(name, "") or "").strip() or default)
+    except (TypeError, ValueError):
+        return default
+
+
+CLIENT_APK_NAME = "KOGateway-arm64-v8a.apk"
+CLIENT_APK_PATH = os.path.join(STATIC_DIR, "downloads", CLIENT_APK_NAME)
+CLIENT_VERSION_PATH = os.path.join(STATIC_DIR, "downloads", "version.json")
+CLIENT_APP_VERSION = (os.getenv("KOGATEWAY_APP_VERSION", "1.0.0") or "1.0.0").strip()
+CLIENT_APP_BUILD = _env_int("KOGATEWAY_APP_BUILD", 1999)
+CLIENT_MIN_SUPPORTED_BUILD = _env_int("KOGATEWAY_MIN_SUPPORTED_BUILD", 1)
+CLIENT_RELEASE_NOTES = {
+    "title": f"K.O. Gateway {CLIENT_APP_VERSION}",
+    "summary": "Максимальная стабильность даже при жёстких ограничениях сети.",
+    "changes": [
+        "Автоматический прорыв «белых списков»: WDTT Plus, OpenFlux и XHTTP сами переключаются на резервный канал.",
+        "AIVPN: высокоскоростной режим с маскировкой под звонки и защитой от потери пакетов.",
+        "Split Tunneling: банки, Госуслуги, Ozon, Wildberries и Яндекс работают напрямую.",
+        "Подключение в 1 клик: импорт подписки из Telegram Mini App и браузера.",
+        "Экономия заряда и трафика: оптимизирован RawlineCore, блокировка рекламы.",
+    ],
+}
+
+_apk_meta_cache: dict[tuple[str, int, int], dict] = {}
+_apk_meta_lock = asyncio.Lock()
+_version_cache: dict = {}
+
+
+def _positive_int(value, default: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _version_manifest() -> dict:
+    """downloads/version.json, который CI кладёт рядом с APK; читается без перезапуска бэкенда."""
+    try:
+        stat = os.stat(CLIENT_VERSION_PATH)
+    except OSError:
+        return {}
+    key = (stat.st_mtime_ns, stat.st_size)
+    if _version_cache.get("key") == key:
+        return _version_cache.get("data") or {}
+    try:
+        with open(CLIENT_VERSION_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    _version_cache["key"] = key
+    _version_cache["data"] = data
+    return data
+
+
+def _absolute_base(request: web.Request | None = None) -> str:
+    """Публичный адрес сайта без завершающего слэша (SUB_DOMAIN, затем SITE_URL)."""
+    getter = getattr(config, "get_active_sub_domain", None)
+    base = ""
+    if callable(getter):
+        try:
+            base = (getter() or "").strip()
+        except Exception:
+            base = ""
+    base = base or (getattr(config, "SUB_DOMAIN", "") or "").strip()
+    base = base or (getattr(config, "SITE_URL", "") or "").strip()
+    base = base.rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    if not base and request is not None:
+        host = (request.headers.get("Host") or "").strip()
+        if host:
+            base = f"{request.scheme}://{host}"
+    return base
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def _apk_meta(path: str) -> dict:
+    """Размер и SHA-256 APK; хэш считается один раз на (путь, mtime, размер)."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return {"sha256": "", "size_bytes": 0}
+    key = (path, stat.st_mtime_ns, stat.st_size)
+    cached = _apk_meta_cache.get(key)
+    if cached is not None:
+        return cached
+    async with _apk_meta_lock:
+        cached = _apk_meta_cache.get(key)
+        if cached is not None:
+            return cached
+        digest = await asyncio.get_running_loop().run_in_executor(None, _sha256_file, path)
+        meta = {"sha256": digest, "size_bytes": stat.st_size}
+        # Держим только актуальный файл: старые mtime больше не нужны.
+        _apk_meta_cache.clear()
+        _apk_meta_cache[key] = meta
+        return meta
+
+
+async def h_client_version(request: web.Request) -> web.Response:
+    """GET /api/v1/client/version — данные автообновления Android-клиента."""
+    platform = (request.query.get("platform") or "android").strip().lower()
+    try:
+        build = int(request.query.get("build", "0"))
+    except (TypeError, ValueError):
+        build = 0
+    meta = await _apk_meta(CLIENT_APK_PATH)
+    manifest = _version_manifest()
+    size_bytes = int(meta["size_bytes"])
+    apk_ready = size_bytes > 0 and bool(meta["sha256"])
+    latest_version = str(manifest.get("latest_version") or CLIENT_APP_VERSION).strip() or CLIENT_APP_VERSION
+    latest_build = _positive_int(manifest.get("latest_build"), CLIENT_APP_BUILD)
+    apk_build = _positive_int(manifest.get("apk_version_code"), CLIENT_APP_BUILD)
+    update_available = platform == "android" and apk_ready and build < apk_build
+    force_update = update_available and build < CLIENT_MIN_SUPPORTED_BUILD
+    base = _absolute_base(request)
+    prefix = base or ""
+    notes = {
+        "title": f"K.O. Gateway {latest_version}",
+        "summary": CLIENT_RELEASE_NOTES["summary"],
+        "changes": list(CLIENT_RELEASE_NOTES["changes"]),
+    }
+    return web.json_response(
+        {
+            "latest_version": latest_version,
+            "latest_build": latest_build,
+            "apk_version_code": apk_build,
+            "min_supported_build": CLIENT_MIN_SUPPORTED_BUILD,
+            "update_available": update_available,
+            "force_update": force_update,
+            "download_url": f"{prefix}/static/downloads/{CLIENT_APK_NAME}",
+            "fallback_page_url": f"{prefix}/download",
+            "file_size_mb": round(size_bytes / (1024 * 1024), 1) if size_bytes else 0.0,
+            "file_size_bytes": size_bytes,
+            "sha256": meta["sha256"],
+            "release_notes": notes,
+        },
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
 
 # ---------- auth ----------
 # make_session / verify_session / validate_init_data / SESSION_TTL — из api.py (общий модуль экосистемы)
@@ -120,7 +274,14 @@ async def api_me(request: web.Request) -> web.Response:
     uid = _user_id(request)
     import bot as b  # lazy: избегаем циклического импорта
     now = int(time.time())
+    platform = (request.query.get("platform") or "android").strip().lower()
+    if platform not in ("android", "ios", "windows"):
+        platform = "android"
     customer = await get_customer(uid)
+    from app.services.aivpn import is_valid_aivpn_uri, schedule_aivpn_provisioning
+
+    stored_aivpn = str((customer or {}).get("aivpn_uri") or "").strip()
+    schedule_aivpn_provisioning(customer)
     result = {
         "telegram_id": uid,
         "has_subscription": bool(customer and customer.get("wdtt_password")),
@@ -131,7 +292,12 @@ async def api_me(request: web.Request) -> web.Response:
         "connect_url": "",
         "windows_ps_command": "",
         "openflux_uri": "",
-        "aivpn_uri": (customer.get("aivpn_uri") or "") if customer else "",
+        "wdtt_uri": "",
+        "aivpn_uri": (
+            stored_aivpn
+            if platform in ("android", "windows") and is_valid_aivpn_uri(stored_aivpn)
+            else ""
+        ),
         "vapid_public_key": (getattr(config, "VAPID_PUBLIC_KEY", "") or "").strip(),
         "is_vip": bool(customer.get("is_vip")) if customer else False,
         "is_paused": bool(customer.get("is_paused")) if customer else False,
@@ -189,6 +355,13 @@ async def api_me(request: web.Request) -> web.Response:
             from app.web.routes.api_v1 import windows_ps_command
 
             result["windows_ps_command"] = windows_ps_command(result["sub_url"])
+            mobile_base = (
+                config.get_mobile_sub_base()
+                if hasattr(config, "get_mobile_sub_base")
+                else ""
+            )
+            if mobile_base:
+                result["sub_url_mobile"] = f"{mobile_base}/s/{token}"
         result["bot_username"] = (getattr(config, "TELEGRAM_BOT_USERNAME", "") or "").strip()
         # Ссылки для блока «информация о подписке»: сайт (продление), мини-апп в TG
         site_url = (getattr(config, "SITE_URL", "") or "").strip()
@@ -224,6 +397,10 @@ async def api_me(request: web.Request) -> web.Response:
                 customer.get("sub_token") or customer.get("sub_id"),
             )
             result["links"] = links
+            preferred = "ios" if platform == "ios" else "android"
+            wdtt = str((links or {}).get(preferred) or (links or {}).get("universal") or "").strip()
+            if wdtt.startswith("wdtt://"):
+                result["wdtt_uri"] = wdtt
         except Exception as e:
             log.warning("api_me: панель недоступна для tg %s: %s", uid, e)
             result["links"] = None

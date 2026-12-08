@@ -146,7 +146,24 @@ async def ensure_customer_profiles(customer: dict) -> dict:
         except Exception:
             log.warning("lazy WDTT account provisioning failed for tg %s", telegram_id, exc_info=True)
 
-    return await get_customer(telegram_id) or customer
+    updated = await get_customer(telegram_id) or customer
+    if config.BS_ENTRY_ENABLED or config.RU_EXIT_ENABLED:
+        try:
+            from app.services.ru_node_sync import ensure_personal_uuid, schedule_sync
+
+            personal_uuid = await ensure_personal_uuid(telegram_id)
+            if personal_uuid:
+                updated["vless_uuid"] = personal_uuid
+            schedule_sync()
+        except Exception:
+            log.debug("ru-sync: личный UUID не выдан", exc_info=True)
+    try:
+        from app.services.aivpn import schedule_aivpn_provisioning
+
+        schedule_aivpn_provisioning(updated)
+    except Exception:
+        log.debug("aivpn: планировщик выпуска не запустился", exc_info=True)
+    return updated
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +278,12 @@ async def pause_subscription(redis, telegram_id: int, *, now: int | None = None)
             await redis.setex(cooldown_key, PAUSE_COOLDOWN_SECONDS, "1")
         except RedisError:
             log.warning("pause state write failed for tg %s", telegram_id)
+    try:
+        from app.services.ru_node_sync import schedule_sync
+
+        schedule_sync(delay=1.0)
+    except Exception:
+        log.debug("ru-sync: пауза не поставлена в очередь", exc_info=True)
     return {
         "paused_at": now,
         "remaining_seconds": remaining,
@@ -297,6 +320,12 @@ async def resume_subscription(redis, telegram_id: int, *, now: int | None = None
             await redis.delete(f"pause_remaining:{telegram_id}")
         except RedisError:
             pass
+    try:
+        from app.services.ru_node_sync import schedule_sync
+
+        schedule_sync(delay=1.0)
+    except Exception:
+        log.debug("ru-sync: возврат из паузы не поставлен в очередь", exc_info=True)
     return {"expires_at": new_expires, "remaining_seconds": remaining}
 
 

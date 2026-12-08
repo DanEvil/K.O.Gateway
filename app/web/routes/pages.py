@@ -6,11 +6,13 @@ import html
 import logging
 import re
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from app.core import config
+from app.db.database import get_site_user_by_referral_code
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +21,10 @@ router = APIRouter(tags=["pages"])
 SOS_PATH = Path(__file__).resolve().parent.parent / "static" / "sos.html"
 PS_CONNECT_PATH = Path(__file__).resolve().parent.parent / "static" / "downloads" / "connect.ps1"
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+_REF_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 MAX_SOS_BYTES = 15 * 1024
+REF_COOKIE_MAX_AGE = 30 * 86400
+REF_COOKIE_NAME = "ref_code"
 
 
 def _ps_base() -> str:
@@ -46,6 +51,55 @@ async def connect_ps1() -> PlainTextResponse:
             "Content-Disposition": 'inline; filename="connect.ps1"',
         },
     )
+
+
+@router.get("/r/{ref_code}", include_in_schema=False, response_model=None)
+async def referral_shortlink(
+    ref_code: str,
+    to: str = Query(default="", max_length=16),
+) -> HTMLResponse | RedirectResponse:
+    """Короткая реферальная ссылка: cookie ref_code + переход на регистрацию."""
+    code = (ref_code or "").strip()
+    if not _REF_RE.fullmatch(code):
+        return _referral_error()
+    referrer = await get_site_user_by_referral_code(code)
+    if not referrer:
+        return _referral_error()
+
+    target = "/register"
+    miniapp = (getattr(config, "MINIAPP_URL", "") or "").strip().rstrip("/")
+    if to.lower() in {"miniapp", "tg", "telegram"} and miniapp:
+        target = f"{miniapp}/?{urlencode({'ref_code': code})}"
+
+    response = RedirectResponse(target, status_code=302)
+    response.set_cookie(
+        REF_COOKIE_NAME,
+        code,
+        max_age=REF_COOKIE_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+        secure=bool(getattr(config, "WEB_COOKIE_SECURE", True)),
+        path="/",
+    )
+    return response
+
+
+def _referral_error() -> HTMLResponse:
+    body = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Реферальная ссылка</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#0b0f14;color:#e8eef5;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+.card{max-width:420px;padding:32px;text-align:center}
+h1{margin:0 0 12px;font-size:22px}
+.err{color:#f2a4a4}
+a{display:inline-block;margin-top:18px;padding:12px 20px;border-radius:10px;
+background:#2f81f7;color:#fff;text-decoration:none}
+</style></head><body><div class="card"><h1>Ссылка не найдена</h1>
+<p class="err">Реферальный код не существует или устарел.</p>
+<a href="/register">Зарегистрироваться</a></div></body></html>"""
+    return HTMLResponse(body, status_code=404)
 
 
 @router.get("/sos", include_in_schema=False)
@@ -121,6 +175,11 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
             aivpn_uri = str((customer or {}).get("aivpn_uri") or "").strip()
         except Exception as exc:  # страница не должна падать из-за БД
             log.debug("download: AIVPN-ключ недоступен: %s", exc)
+    if aivpn_uri:
+        from app.services.aivpn import is_valid_aivpn_uri
+
+        if not is_valid_aivpn_uri(aivpn_uri):
+            aivpn_uri = ""
     if aivpn_uri:
         aivpn_block = (
             '<p style="margin:10px 0 8px">Ключ: '

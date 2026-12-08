@@ -243,10 +243,11 @@ def ecosystem_payload(windows_url: str | None = None) -> dict:
         "site": {"url": config.SITE_URL},
         "miniapp": {"url": config.MINIAPP_URL},
         "apps": {
-            "android": config.APP_ANDROID_URL,
+            "android": config.app_android_url(),
             "happ": "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
             "ios_testflight": config.APP_IOS_TESTFLIGHT_URL,
             "ios_join": config.APP_IOS_JOIN_URL,
+            "ios_kogateway": config.APP_IOS_KOGATEWAY_URL,
             "windows": windows_url or config.APP_WINDOWS_URL,
         },
         "api": {"version": "v1", "base": "/api/v1"},
@@ -299,12 +300,21 @@ def windows_ps_command(sub_url: str) -> str:
     )
 
 
-async def status_payload(uid: int) -> dict:
-    """Статус подписки пользователя: план, срок, трафик из панели, ссылки."""
+async def status_payload(uid: int, platform: str | None = None) -> dict:
+    """Статус подписки пользователя: план, срок, трафик из панели, ссылки.
+
+    `aivpn_uri` отдаётся только нативным клиентам с движком AIVPN
+    (Android/Windows). iOS и веб-кабинет получают пустую строку.
+    """
     from db import get_customer, get_plan, has_used_trial
     from plans import ALL_PLANS_BY_ID
+    from app.services.aivpn import is_valid_aivpn_uri, schedule_aivpn_provisioning
+    from app.services.sub_generator import detect_platform
     now = int(time.time())
+    platform = platform or detect_platform("")
     customer = await get_customer(uid)
+    stored_aivpn = str((customer or {}).get("aivpn_uri") or "").strip()
+    schedule_aivpn_provisioning(customer)
     result = {
         "telegram_id": uid,
         "has_subscription": bool(customer and customer.get("wdtt_password")),
@@ -313,7 +323,13 @@ async def status_payload(uid: int) -> dict:
         "is_admin": is_admin_uid(uid),
         "windows_ps_command": "",
         "vapid_public_key": (getattr(config, "VAPID_PUBLIC_KEY", "") or "").strip(),
-        "aivpn_uri": (customer.get("aivpn_uri") or "") if customer else "",
+        "aivpn_uri": (
+            stored_aivpn
+            if platform in ("android", "windows") and is_valid_aivpn_uri(stored_aivpn)
+            else ""
+        ),
+        "wdtt_uri": "",
+        "openflux_uri": "",
     }
     if customer and customer.get("wdtt_password"):
         exp = int(customer.get("expires_at") or 0)
@@ -341,6 +357,13 @@ async def status_payload(uid: int) -> dict:
             result["sub_url"] = f"{base}/s/{token}"
             result["connect_url"] = f"{base}/connect/{token}"
             result["windows_ps_command"] = windows_ps_command(result["sub_url"])
+            mobile_base = (
+                config.get_mobile_sub_base()
+                if hasattr(config, "get_mobile_sub_base")
+                else ""
+            )
+            if mobile_base:
+                result["sub_url_mobile"] = f"{mobile_base}/s/{token}"
         result["bot_username"] = (config.TELEGRAM_BOT_USERNAME or "").strip()
         # Ссылки для блока «информация о подписке»: сайт (продление), мини-апп в TG
         site_url = (getattr(config, "SITE_URL", "") or "").strip()
@@ -372,11 +395,18 @@ async def status_payload(uid: int) -> dict:
             }
             result["max_devices"] = int(info.get("max_devices") or plan.get("max_devices") or 1)
             result["devices_online"] = int(info.get("devices_online") or 0)
-            result["links"] = await b.links_json(
+            links = await b.links_json(
                 client,
                 customer["wdtt_password"],
                 customer.get("sub_token") or customer.get("sub_id"),
             )
+            result["links"] = links
+            # One link per platform: the iOS extension takes the "iOS — VK Turn
+            # Proxy" entry, the Android app takes the full multi-hash one.
+            preferred = "ios" if platform == "ios" else "android"
+            wdtt = str((links or {}).get(preferred) or (links or {}).get("universal") or "").strip()
+            if wdtt.startswith("wdtt://"):
+                result["wdtt_uri"] = wdtt
         except Exception as e:
             log.warning("api v1 me: панель недоступна для tg %s: %s", uid, e)
             result["links"] = None
@@ -723,9 +753,12 @@ async def h_connections(request: web.Request) -> web.Response:
         except Exception as e:
             log.warning("h_connections: панель недоступна для uid %s: %s", uid, e)
 
-    # AIVPN: адрес сервера из настроек пользователя
-    aivpn_server = (prefs.get("aivpn_server") or "").strip()
-    out["aivpn"] = f"aivpn://{aivpn_server}" if aivpn_server else ""
+    # AIVPN: отдаём только настоящий ключ с s/k; старые VLESS-подобные
+    # значения не показываем, чтобы телефон не получил мёртвую ссылку.
+    from app.services.aivpn import is_valid_aivpn_uri
+
+    stored_aivpn = str((customer or {}).get("aivpn_uri") or "").strip()
+    out["aivpn"] = stored_aivpn if is_valid_aivpn_uri(stored_aivpn) else ""
 
     # OpenFlux: отдаём только некритичные параметры транспорта.
     # URL документа-транспорта и секрет шифрования пользователям НЕ выдаются
@@ -895,7 +928,11 @@ async def h_plans(request: web.Request) -> web.Response:
 
 
 async def h_me(request: web.Request) -> web.Response:
-    return web.json_response(await status_payload(user_id_from_request(request)))
+    from app.services.sub_generator import detect_platform
+    platform = detect_platform(request.headers.get("user-agent"))
+    return web.json_response(
+        await status_payload(user_id_from_request(request), platform=platform)
+    )
 
 
 async def h_vless_links(request: web.Request) -> web.Response:
@@ -1350,6 +1387,10 @@ def register_v1_routes(app: web.Application, prefix: str = "/api/v1") -> None:
     app.router.add_get(f"{prefix}/ecosystem", h_ecosystem)
     app.router.add_get(f"{prefix}/plans", h_plans)
     app.router.add_get(f"{prefix}/me", h_me)
+    # Версия Android-клиента для автообновления (публично, без авторизации).
+    from app.web.routes.api_miniapp import h_client_version
+
+    app.router.add_get(f"{prefix}/client/version", h_client_version)
     app.router.add_get(f"{prefix}/vless-links", h_vless_links)
     app.router.add_post(f"{prefix}/create-payment", h_create_payment)
     app.router.add_get(f"{prefix}/check-payment", h_check_payment)

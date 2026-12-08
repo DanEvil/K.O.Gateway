@@ -1,17 +1,26 @@
 """Резервный движок AIVPN: ленивый выпуск ключа `aivpn://` на ноде.
 
-Ключ выдаётся один раз и хранится в customers.aivpn_uri. Если нода помечена
-`aivpn_enabled=1`, клиент получает его через `docker exec` по SSH; при любой
-ошибке доставки доступ по основным транспортам не страдает.
+Ключ `aivpn://` — это base64url(JSON) с полями `s` (host:port), `k`
+(публичный ключ сервера), `p` (PSK клиента) и `i` (VPN-IP). Такой формат
+понимает RawlineCore (`Aivpn.keyPayload`), поэтому ссылка из кабинета и
+подписки одинаково поднимается нативным движком. Ключ выдаётся один раз и
+хранится в customers.aivpn_uri; при ошибке доставки доступ по основным
+транспортам не страдает.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
+import re
 import secrets
-from urllib.parse import quote, urlsplit
+import shlex
+import time
+from typing import Any
+from urllib.parse import urlsplit
 
 from app.core import config
 
@@ -19,15 +28,77 @@ log = logging.getLogger(__name__)
 
 AIVPN_CONTAINER = "aivpn-server"
 AIVPN_SSH_TIMEOUT = 25
+AIVPN_PREFIX = "aivpn://"
+AIVPN_KEY_RE = re.compile(r"aivpn://[A-Za-z0-9_\-+/]+={0,2}")
+AIVPN_RETRY_SECONDS = 600
+_aivpn_inflight: set[int] = set()
+_aivpn_last_attempt: dict[int, float] = {}
 
 
-def build_aivpn_uri(host: str, port: int, client_id: str, label: str = "") -> str:
-    """Собрать `aivpn://` ссылку для клиента."""
+def aivpn_link_payload(link: str) -> dict | None:
+    """Разобрать `aivpn://` и вернуть JSON только при наличии `s` и `k`."""
+    text = str(link or "").strip()
+    if not text.lower().startswith(AIVPN_PREFIX):
+        return None
+    body = text[len(AIVPN_PREFIX):].split("#", 1)[0].strip()
+    body = "".join(body.split())
+    if not body:
+        return None
+    padded = body + "=" * (-len(body) % 4)
+    raw = None
+    try:
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (ValueError, UnicodeEncodeError, binascii.Error):
+        try:
+            raw = base64.b64decode(padded.encode("ascii"))
+        except (ValueError, UnicodeEncodeError, binascii.Error):
+            return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not str(payload.get("s") or "").strip():
+        return None
+    if not str(payload.get("k") or "").strip():
+        return None
+    return payload
+
+
+def is_valid_aivpn_uri(link: str) -> bool:
+    """Клиент поднимает только ключ с `s` и `k`; остальное — мёртвая ссылка."""
+    return aivpn_link_payload(link) is not None
+
+
+def build_aivpn_uri(
+    host: str,
+    port: int,
+    server_key: str,
+    *,
+    psk: str = "",
+    client_ip: str = "",
+    network: dict | None = None,
+) -> str:
+    """Собрать ключ в формате aivpn-client: base64url(JSON {s,k,p,i,n})."""
     host = (host or "").strip()
     if not host:
         raise ValueError("aivpn: пустой host")
-    name = quote(label or "aivpn", safe="")
-    return f"aivpn://{client_id}@{host}:{int(port)}?security=reality&sni={host}#{name}"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    key = (server_key or "").strip()
+    if not key:
+        raise ValueError("aivpn: пустой server key")
+    payload: dict[str, Any] = {"s": f"{host}:{int(port)}", "k": key}
+    if psk.strip():
+        payload["p"] = psk.strip()
+    if client_ip.strip():
+        payload["i"] = client_ip.strip()
+    if isinstance(network, dict) and network:
+        payload["n"] = network
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    body = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return AIVPN_PREFIX + body
 
 
 def _server_host(server: dict) -> str:
@@ -67,13 +138,105 @@ async def _run_ssh(target: dict, command: str) -> str:
     return (result.stdout or "").strip()
 
 
+def _split_host_port(value: str, default_port: int) -> tuple[str, int]:
+    text = str(value or "").strip()
+    if text.startswith("["):
+        end = text.find("]")
+        if end > 0:
+            rest = text[end + 1:].lstrip(":")
+            return text[1:end], int(rest) if rest.isdigit() else default_port
+    if text.count(":") == 1:
+        host, _, port_text = text.partition(":")
+        if port_text.isdigit():
+            return host, int(port_text)
+    return text, default_port
+
+
+def _key_from_mapping(data: dict) -> str:
+    """Достать ключ из JSON-ответа CLI или собрать его из полей."""
+    for name in ("aivpn_uri", "connection_key", "connectionKey", "uri", "key"):
+        value = data.get(name)
+        if isinstance(value, str) and is_valid_aivpn_uri(value):
+            return value.strip().split("#", 1)[0]
+    for name in ("client", "data", "result"):
+        nested = data.get(name)
+        if isinstance(nested, dict):
+            found = _key_from_mapping(nested)
+            if found:
+                return found
+    server = str(
+        data.get("s")
+        or data.get("server")
+        or data.get("server_ip")
+        or data.get("peer")
+        or ""
+    ).strip()
+    server_key = str(
+        data.get("k")
+        or data.get("server_key")
+        or data.get("server_pubkey")
+        or data.get("server_public_key")
+        or data.get("public_key")
+        or ""
+    ).strip()
+    if not server or not server_key:
+        return ""
+    try:
+        default_port = int(data.get("port") or config.AIVPN_PORT)
+    except (TypeError, ValueError):
+        default_port = int(config.AIVPN_PORT)
+    host, port = _split_host_port(server, default_port)
+    psk = str(data.get("p") or data.get("psk") or data.get("client_psk") or "").strip()
+    client_ip = str(data.get("i") or data.get("vpn_ip") or data.get("client_ip") or "").strip()
+    network = data.get("n") or data.get("network") or data.get("network_config")
+    try:
+        return build_aivpn_uri(
+            host,
+            port,
+            server_key,
+            psk=psk,
+            client_ip=client_ip,
+            network=network if isinstance(network, dict) else None,
+        )
+    except ValueError:
+        return ""
+
+
+def extract_aivpn_uri(output: str) -> str:
+    """Найти готовый `aivpn://` в stdout CLI (текст или JSON-строки)."""
+    text = str(output or "")
+    for match in AIVPN_KEY_RE.finditer(text):
+        candidate = match.group(0).strip()
+        if is_valid_aivpn_uri(candidate):
+            return candidate.split("#", 1)[0]
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            key = _key_from_mapping(data)
+            if key:
+                return key
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return ""
+    return _key_from_mapping(data) if isinstance(data, dict) else ""
+
+
 async def provision_aivpn_uri(
     telegram_id: int,
     server: dict,
     *,
     port: int | None = None,
 ) -> str | None:
-    """Создать клиента в контейнере AIVPN и вернуть `aivpn://` ключ."""
+    """Создать клиента в контейнере AIVPN и вернуть его настоящий ключ."""
+    if not getattr(config, "AIVPN_ENABLED", False):
+        return None
     if not int(server.get("aivpn_enabled") or 0):
         return None
     target = _ssh_target(server)
@@ -82,35 +245,30 @@ async def provision_aivpn_uri(
         return None
     listen_port = int(port or server.get("aivpn_port") or config.AIVPN_PORT)
     label = f"tg{telegram_id}"
-    client_id = secrets.token_hex(8)
-    command = (
-        f"docker exec {AIVPN_CONTAINER} aivpn-server --add-client "
-        f"--id {client_id} --label {label} --json"
-    )
-    try:
-        raw = await _run_ssh(target, command)
-    except Exception as exc:
-        log.warning("aivpn: не удалось добавить клиента на ноде %s: %s", server.get("id"), exc)
-        return None
-    client_id = _client_id_from_output(raw) or client_id
     host = _server_host(server)
-    return build_aivpn_uri(host, listen_port, client_id, label)
-
-
-def _client_id_from_output(raw: str) -> str:
-    """Достать id клиента из JSON-ответа aivpn-server (если он его вернул)."""
-    if not raw:
-        return ""
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return ""
-    if isinstance(data, dict):
-        for key in ("id", "client_id", "uuid"):
-            value = data.get(key)
-            if value:
-                return str(value).strip()
-    return ""
+    endpoint = f"{host}:{listen_port}"
+    client_id = secrets.token_hex(8)
+    commands = [
+        # Upstream aivpn-server CLI: key is printed after the client is added.
+        f"docker exec {AIVPN_CONTAINER} aivpn-server --add-client {shlex.quote(label)} "
+        f"--server-ip {shlex.quote(endpoint)}",
+        f"docker exec {AIVPN_CONTAINER} aivpn-server --show-client {shlex.quote(label)} "
+        f"--server-ip {shlex.quote(endpoint)}",
+        # Fork used by the node image: JSON response with the key or its parts.
+        f"docker exec {AIVPN_CONTAINER} aivpn-server --add-client --id {shlex.quote(client_id)} "
+        f"--label {shlex.quote(label)} --json",
+    ]
+    for command in commands:
+        try:
+            raw = await _run_ssh(target, command)
+        except Exception as exc:
+            log.warning("aivpn: команда на ноде %s не прошла: %s", server.get("id"), exc)
+            continue
+        uri = extract_aivpn_uri(raw)
+        if uri:
+            return uri
+    log.warning("aivpn: сервер не вернул ключ для tg %s", telegram_id)
+    return None
 
 
 async def ensure_aivpn_uri(customer: dict) -> dict:
@@ -118,7 +276,7 @@ async def ensure_aivpn_uri(customer: dict) -> dict:
     if not customer:
         return customer
     existing = str(customer.get("aivpn_uri") or "").strip()
-    if existing:
+    if existing and is_valid_aivpn_uri(existing):
         return customer
     telegram_id = int(customer.get("telegram_id") or 0)
     server_id = customer.get("server_id")
@@ -140,3 +298,35 @@ async def ensure_aivpn_uri(customer: dict) -> dict:
     updated = dict(customer)
     updated["aivpn_uri"] = uri
     return updated
+
+
+def schedule_aivpn_provisioning(customer: dict | None) -> None:
+    """Фоновая выдача ключа: подписка и кабинет не ждут SSH к ноде."""
+    if not customer or not getattr(config, "AIVPN_ENABLED", False):
+        return
+    if not customer.get("server_id"):
+        return
+    if is_valid_aivpn_uri(str(customer.get("aivpn_uri") or "")):
+        return
+    telegram_id = int(customer.get("telegram_id") or 0)
+    if not telegram_id or telegram_id in _aivpn_inflight:
+        return
+    now = time.monotonic()
+    if now - _aivpn_last_attempt.get(telegram_id, 0.0) < AIVPN_RETRY_SECONDS:
+        return
+    _aivpn_last_attempt[telegram_id] = now
+    _aivpn_inflight.add(telegram_id)
+
+    async def _run() -> None:
+        try:
+            await ensure_aivpn_uri(dict(customer))
+        except Exception:
+            log.debug("aivpn: фоновый выпуск для tg %s не удался", telegram_id, exc_info=True)
+        finally:
+            _aivpn_inflight.discard(telegram_id)
+
+    try:
+        asyncio.create_task(_run())
+    except RuntimeError:
+        # Нет работающего loop (например, CLI-вызов) — просто не выдаём ключ.
+        _aivpn_inflight.discard(telegram_id)

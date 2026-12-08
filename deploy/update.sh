@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # update.sh — обновление WDTT-Telegram-bot на сервере.
-# Основной путь: Docker (git reset + docker compose up -d --build).
+# Основной путь: Docker (git reset + бэкап тома + docker compose up -d --build).
 # Запасной путь: venv + systemd-сервис (если Docker не найден).
 # Переменные: BRANCH (ветка), REPO_URL (первая привязка/смена репозитория),
-#             SERVICE (имя systemd-сервиса для fallback-режима, по умолчанию bot).
+#             SERVICE (имя systemd-сервиса для fallback-режима, по умолчанию bot),
+#             BOT_DATA_VOLUME (том с bot.db, по умолчанию wdtt-bot_bot-data),
+#             BACKUP_DIR (куда класть архивы тома, по умолчанию ./backups).
+# Новые входы (BS_ENTRY_ENABLED/RU_EXIT_ENABLED) принудительно остаются false
+# до ручной проверки на SIM-карте (G8); включать их можно только вручную.
 set -euo pipefail
 
 log()  { echo -e "\e[1;34m[+] $*\e[0m"; }
@@ -13,6 +17,25 @@ err()  { echo -e "\e[1;31m[!] $*\e[0m" >&2; }
 BRANCH="${BRANCH:-}"
 REPO_URL="${REPO_URL:-}"
 SERVICE="${SERVICE:-bot}"
+VOLUME="${BOT_DATA_VOLUME:-wdtt-bot_bot-data}"
+BACKUP_DIR="${BACKUP_DIR:-$PWD/backups}"
+
+# Новые входы не включаются обновлением: пока G8 не пройден, только false.
+ensure_flag_false() {
+    local key=$1
+    [ -f .env ] || return 0
+    if grep -qE "^[[:space:]]*${key}=" .env; then
+        local current
+        current=$(grep -E "^[[:space:]]*${key}=" .env | tail -n1 | cut -d= -f2- | tr -d '[:space:]')
+        if [ "$current" != "false" ]; then
+            sed -i -E "s|^[[:space:]]*${key}=.*|${key}=false|" .env
+            warn "${key} был '${current}' — принудительно выключен до G8"
+        fi
+    else
+        printf '%s=false\n' "$key" >> .env
+        log "${key}=false добавлен в .env"
+    fi
+}
 
 command -v git >/dev/null 2>&1 || { err "git не установлен (apt install git)"; exit 1; }
 
@@ -59,16 +82,41 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
         err ".env не найден — заполните его по .env.example и повторите."
         exit 1
     fi
+    ensure_flag_false BS_ENTRY_ENABLED
+    ensure_flag_false RU_EXIT_ENABLED
+
     log "Бэкап bot.db перед обновлением"
     docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T wdtt-bot \
         sh -c 'cp /app/data/bot.db /app/data/bot.db.bak.$(date +%s)' || warn "контейнер ещё не запущен — бэкап пропущен"
 
+    if docker volume inspect "$VOLUME" >/dev/null 2>&1; then
+        log "Останавливаем бота для целостного архива тома"
+        docker compose --project-directory "$PWD" --file deploy/docker-compose.yml stop wdtt-bot vk-hash-service || true
+        mkdir -p "$BACKUP_DIR"
+        STAMP=$(date +%Y%m%d-%H%M%S)
+        log "Бэкап тома $VOLUME → $BACKUP_DIR/bot-data-$STAMP.tar.gz"
+        docker run --rm \
+            -v "$VOLUME":/data:ro \
+            -v "$BACKUP_DIR":/backup \
+            alpine:3.20 sh -c "tar czf /backup/bot-data-$STAMP.tar.gz -C /data ."
+        log "Архив тома: $(du -h "$BACKUP_DIR/bot-data-$STAMP.tar.gz" | cut -f1)"
+        find "$BACKUP_DIR" -name 'bot-data-*.tar.gz' -mtime +14 -delete 2>/dev/null || true
+    else
+        warn "Том $VOLUME не найден — архив тома пропущен (проверьте BOT_DATA_VOLUME)"
+    fi
+
     log "Пересобираем и перезапускаем контейнер"
+    mkdir -p "$PWD/downloads"
     docker compose --project-directory "$PWD" --file deploy/docker-compose.yml up -d --build
+    # Bind-mount каталога downloads принадлежит root; контейнер работает под appuser.
+    docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T --user root wdtt-bot \
+        chown -R appuser:app /app/app/web/static/downloads \
+        || warn "не удалось выставить владельца downloads — загрузка APK через админку может не работать"
     log "Применяем миграции Alembic"
     docker compose --project-directory "$PWD" --file deploy/docker-compose.yml exec -T wdtt-bot \
         python -m alembic upgrade head || warn "Alembic не применился — проверьте логи"
     docker compose --project-directory "$PWD" --file deploy/docker-compose.yml ps
+    log "Новые входы выключены: BS_ENTRY_ENABLED=false, RU_EXIT_ENABLED=false (до G8)"
     log "Логи: docker compose --project-directory \"$PWD\" --file deploy/docker-compose.yml logs -f wdtt-bot"
     log "=== Обновление завершено ==="
     exit 0
@@ -76,6 +124,8 @@ fi
 
 # ---------- Fallback: venv + systemd ----------
 warn "Docker не найден — обновляем в режиме venv + systemd."
+ensure_flag_false BS_ENTRY_ENABLED
+ensure_flag_false RU_EXIT_ENABLED
 
 if [ -x ".venv/bin/python" ]; then
     PYTHON_BIN=".venv/bin/python"
