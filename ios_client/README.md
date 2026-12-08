@@ -11,6 +11,9 @@
   и выдаёт умный конфиг под iOS.
 - Разбор `Subscription-Userinfo` (`upload`, `download`, `total`, `expire`) и
   `Profile-Title` для экрана «Осталось дней» и «Трафик».
+- WDTT: ключ `wdtt://` из заголовка `X-WDTT-Link`; Go-движок `WdttCore.xcframework`
+  поднимается в расширении и слушает SOCKS5 `127.0.0.1:19001` — профиль
+  отправляет туда `socks`-outbound `1-wdtt`.
 - Кэш сырого конфига в App Group `group.ru.yourdomain.rawline`.
 - Два режима маршрутизации: «РФ» (правила `direct` из конфига) и «Мир»
   (правила `direct` вырезаются, финал — `auto-select`).
@@ -41,19 +44,25 @@ ios_client/
 │       ├── AppConfig.swift
 │       ├── KeychainStore.swift
 │       └── Theme.swift
-└── scripts/
-    ├── build_libbox.sh             # сборка Libbox.xcframework
-    ├── configure_signing.py        # bundle id, App Group, профили
-    └── make_app_icon.py            # генерация AppIcon-1024.png
+├── scripts/
+│   ├── build_libbox.sh             # сборка Libbox.xcframework
+│   ├── build_wdtt.sh               # сборка WdttCore.xcframework (Go + gomobile)
+│   ├── configure_signing.py        # bundle id, App Group, профили
+│   └── make_app_icon.py            # генерация AppIcon-1024.png
+└── wdtt/                           # Go-движок WDTT (gomobile, не входит в приложение напрямую)
+    ├── engine.go                   # core.Start, netstack, мост, SOCKS5
+    ├── link.go                     # парсер wdtt:// (colon и base64 JSON)
+    └── socks.go                    # CONNECT + UDP ASSOCIATE
 ```
 
 ## Локальная сборка
 
-Нужны macOS, Xcode 15.4, Go 1.23.1 и XcodeGen.
+Нужны macOS, Xcode 15.4, Go 1.25+ и XcodeGen.
 
 ```bash
 brew install xcodegen
 bash ios_client/scripts/build_libbox.sh      # соберёт Libbox.xcframework (5–15 мин)
+bash ios_client/scripts/build_wdtt.sh        # соберёт WdttCore.xcframework
 cd ios_client
 xcodegen generate
 open RawlineIOS.xcodeproj

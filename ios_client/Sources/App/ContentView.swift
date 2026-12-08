@@ -20,6 +20,7 @@ struct ContentView: View {
                         trafficCard
                     }
                     routingCard
+                    wdttCard
                     refreshCard
                     footer
                 }
@@ -248,6 +249,35 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                 }
             }
+        }
+        .bento()
+    }
+
+    private var wdttCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("WDTT (VK TURN)", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { manager.wdttEnabled },
+                    set: { manager.setWDTTEnabled($0) }
+                ))
+                .labelsHidden()
+                .tint(Color.rawlineAccent)
+                .disabled(manager.wdttLink.isEmpty)
+            }
+            Text(manager.wdttLink.isEmpty
+                 ? "Ключ WDTT придёт вместе с подпиской. Обновите её, когда нода с WDTT будет активна."
+                 : "Собственный протокол K.O. Gateway поверх VK TURN. Движок поднимается внутри туннеля, канал участвует в auto-select.")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.rawlineTextMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Happ и OpenFlux этот канал не понимают: WDTT работает только внутри K.O. Gateway для iOS.")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.rawlineTextMuted.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .bento()
     }

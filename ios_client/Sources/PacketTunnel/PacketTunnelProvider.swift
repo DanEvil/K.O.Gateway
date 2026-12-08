@@ -1,6 +1,7 @@
 import Foundation
 import Libbox
 import NetworkExtension
+import WdttCore
 import os
 
 /// Точка входа Network Extension: поднимает sing-box через Libbox
@@ -8,21 +9,36 @@ import os
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "ru.yourdomain.rawline", category: "PacketTunnel")
     private let lock = NSLock()
+    private let wdttQueue = DispatchQueue(label: "ru.yourdomain.rawline.wdtt", qos: .userInitiated)
     private var service: LibboxBoxService?
     private var platformInterface: TunnelPlatformInterface?
     private var didSetup = false
+    private var wdttActiveLink: String?
 
     override func startTunnel(options: [String: NSObject]?) async throws {
         LibboxClearServiceError()
         let config = try resolveConfig(options)
+        startWdtt(from: options)
         try setupLibbox()
         LibboxSetMemoryLimit(true)
-        try startService(config: config)
+        do {
+            try startService(config: config)
+        } catch {
+            wdttQueue.async { [weak self] in
+                WdttCoreStop()
+                self?.wdttActiveLink = nil
+            }
+            throw error
+        }
         writeMessage("tunnel started")
     }
 
     override func stopTunnel(with reason: NEProviderStopReason) async {
         writeMessage("tunnel stopping, reason: \(reason.rawValue)")
+        wdttQueue.async { [weak self] in
+            WdttCoreStop()
+            self?.wdttActiveLink = nil
+        }
         lock.lock()
         closeServiceLocked()
         lock.unlock()
@@ -31,6 +47,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func handleAppMessage(_ messageData: Data) async -> Data? {
         guard let object = try? JSONSerialization.jsonObject(with: messageData) as? [String: Any] else {
             return nil
+        }
+        if object["reload"] as? Bool == true {
+            let enabled = (object["wdttEnabled"] as? Bool) ?? AppConfig.wdttEnabled
+            let link = (object["wdttLink"] as? String) ?? AppConfig.wdttLink ?? ""
+            let root = (object["wdttConfigRoot"] as? String) ?? AppConfig.wdttConfigRoot
+            applyWdtt(enabled: enabled, link: link, configRoot: root)
         }
         guard (object["reload"] as? Bool) == true,
               let config = object["configContent"] as? String,
@@ -65,6 +87,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     func writeMessage(_ message: String) {
         logger.info("\(message, privacy: .public)")
         NSLog("[Rawline] %@", message)
+    }
+
+    // MARK: - WDTT engine
+
+    private func startWdtt(from options: [String: NSObject]?) {
+        let conf = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+        let enabled = (options?["wdttEnabled"] as? Bool)
+            ?? (conf?["wdttEnabled"] as? Bool)
+            ?? AppConfig.wdttEnabled
+        let link = (options?["wdttLink"] as? String)
+            ?? (conf?["wdttLink"] as? String)
+            ?? AppConfig.wdttLink
+            ?? ""
+        let root = (options?["wdttConfigRoot"] as? String) ?? AppConfig.wdttConfigRoot
+        applyWdtt(enabled: enabled, link: link, configRoot: root)
+    }
+
+    private func applyWdtt(enabled: Bool, link: String, configRoot: String) {
+        wdttQueue.async { [weak self] in
+            guard let self else { return }
+            guard enabled, link.hasPrefix("wdtt://") else {
+                WdttCoreStop()
+                self.wdttActiveLink = nil
+                return
+            }
+            if self.wdttActiveLink == link {
+                return
+            }
+            WdttCoreStop()
+            if WdttCoreStart(link, AppConfig.wdttSocksAddr, configRoot) {
+                self.wdttActiveLink = link
+                self.writeMessage("wdtt engine up on \(AppConfig.wdttSocksAddr)")
+            } else {
+                self.wdttActiveLink = nil
+                self.writeMessage("wdtt engine failed: \(WdttCoreLastError())")
+            }
+        }
     }
 
     // MARK: - Service lifecycle

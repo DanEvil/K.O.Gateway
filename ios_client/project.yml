@@ -60,6 +60,9 @@ targets:
       - framework: Frameworks/Libbox.xcframework
         embed: true
         codeSign: true
+      - framework: Frameworks/WdttCore.xcframework
+        embed: true
+        codeSign: true
 
 schemes:
   RawlineIOS:

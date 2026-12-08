@@ -34,6 +34,8 @@ final class SubscriptionManager: ObservableObject {
     @Published private(set) var profileTitle: String = AppConfig.profileTitle ?? "Rawline"
     @Published private(set) var lastRefresh: Date? = AppConfig.lastRefreshAt
     @Published var routingMode: RoutingMode = AppConfig.routingMode
+    @Published private(set) var wdttLink: String = AppConfig.wdttLink ?? ""
+    @Published var wdttEnabled: Bool = AppConfig.wdttEnabled
 
     private let logger = Logger(subsystem: "ru.yourdomain.rawline", category: "Subscription")
     private var tunnelManager: NETunnelProviderManager?
@@ -126,6 +128,14 @@ final class SubscriptionManager: ObservableObject {
         guard routingMode != mode else { return }
         routingMode = mode
         AppConfig.routingMode = mode
+        guard let config = AppConfig.effectiveConfigJSON() else { return }
+        sendReload(config: config)
+    }
+
+    func setWDTTEnabled(_ enabled: Bool) {
+        guard wdttEnabled != enabled else { return }
+        wdttEnabled = enabled
+        AppConfig.wdttEnabled = enabled
         guard let config = AppConfig.effectiveConfigJSON() else { return }
         sendReload(config: config)
     }
@@ -239,12 +249,35 @@ final class SubscriptionManager: ObservableObject {
 
     // MARK: - Private
 
-    private func parse(headers: HTTPURLResponse, body: Data) {
+    private static func decodeBase64URL(_ value: String) -> String? {
+        var text = value
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let padding = (4 - text.count % 4) % 4
+        if padding > 0 {
+            text += String(repeating: "=", count: padding)
+        }
+        guard let data = Data(base64Encoded: text) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func parse(headers: HTTPURLResponse, body _: Data) {
         if let rawTitle = headers.value(forHTTPHeaderField: "Profile-Title"),
            let data = Data(base64Encoded: rawTitle),
            let title = String(data: data, encoding: .utf8),
            !title.isEmpty {
             AppConfig.profileTitle = title
+        }
+        if let rawLink = headers.value(forHTTPHeaderField: "X-WDTT-Link"),
+           let decoded = Self.decodeBase64URL(rawLink),
+           decoded.hasPrefix("wdtt://") {
+            AppConfig.wdttLink = decoded
+            wdttLink = decoded
+        } else if !wdttLink.isEmpty {
+            // Ключ отозван или панель перестала отдавать WDTT: не держим
+            // мёртвый loopback-outbound в профиле.
+            AppConfig.wdttLink = nil
+            wdttLink = ""
         }
         guard let userinfo = headers.value(forHTTPHeaderField: "Subscription-Userinfo") else {
             return
@@ -316,6 +349,8 @@ final class SubscriptionManager: ObservableObject {
         proto.providerConfiguration = [
             "configContent": config,
             "routingMode": routingMode.rawValue,
+            "wdttEnabled": wdttEnabled,
+            "wdttLink": wdttLink,
         ]
         manager.protocolConfiguration = proto
 
@@ -342,7 +377,13 @@ final class SubscriptionManager: ObservableObject {
 
     private func sendReload(config: String) {
         guard let session = tunnelManager?.connection as? NETunnelProviderSession else { return }
-        let payload: [String: Any] = ["reload": true, "configContent": config]
+        let payload: [String: Any] = [
+            "reload": true,
+            "configContent": config,
+            "wdttEnabled": wdttEnabled,
+            "wdttLink": wdttLink,
+            "wdttConfigRoot": AppConfig.wdttConfigRoot,
+        ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         do {
             try session.sendProviderMessage(data) { [weak self] response in

@@ -44,6 +44,9 @@ enum AppConfig {
 
     static let userAgent = "RawlineIOS/1.0 (iPhone; iOS)"
 
+    /// SOCKS5, который iOS-профиль (`outbound 1-wdtt`) ждёт от движка WDTT.
+    static let wdttSocksAddr = "127.0.0.1:19001"
+
     private enum Key {
         static let subscriptionURL = "subscriptionURL"
         static let cachedConfig = "cachedConfigJSON"
@@ -53,6 +56,8 @@ enum AppConfig {
         static let lastRefresh = "lastRefreshAt"
         static let trafficUsed = "trafficUsedBytes"
         static let trafficTotal = "trafficTotalBytes"
+        static let wdttLink = "wdttLink"
+        static let wdttEnabled = "wdttEnabled"
     }
 
     static var defaults: UserDefaults {
@@ -101,6 +106,33 @@ enum AppConfig {
         set { defaults.set(Double(newValue), forKey: Key.trafficTotal) }
     }
 
+    /// Панельная ссылка `wdtt://` из заголовка X-WDTT-Link.
+    static var wdttLink: String? {
+        get { defaults.string(forKey: Key.wdttLink) }
+        set { defaults.set(newValue, forKey: Key.wdttLink) }
+    }
+
+    /// WDTT включён по умолчанию: если ссылка есть, канал поднимается первым.
+    static var wdttEnabled: Bool {
+        get {
+            if defaults.object(forKey: Key.wdttEnabled) == nil { return true }
+            return defaults.bool(forKey: Key.wdttEnabled)
+        }
+        set { defaults.set(newValue, forKey: Key.wdttEnabled) }
+    }
+
+    /// Каталог для конфигов Go-движка внутри App Group.
+    static var wdttConfigRoot: String {
+        if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
+            let dir = url.appendingPathComponent("wdtt", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir.path
+        }
+        let fallback = FileManager.default.temporaryDirectory.appendingPathComponent("wdtt", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        return fallback.path
+    }
+
     static func daysLeft(now: Date = Date()) -> Int {
         guard expireTimestamp > 0 else { return 0 }
         let seconds = TimeInterval(expireTimestamp) - now.timeIntervalSince1970
@@ -134,7 +166,42 @@ enum AppConfig {
 
     static func effectiveConfigJSON() -> String? {
         guard let raw = cachedConfigJSON else { return nil }
-        return applyRoutingMode(raw)
+        let withWdtt = applyWDTTState(raw)
+        return applyRoutingMode(withWdtt)
+    }
+
+    /// Убирает loopback-слот `1-wdtt`, если WDTT выключен или ссылки нет.
+    /// Иначе Libbox держал бы мёртвый outbound и urltest терял время.
+    static func applyWDTTState(_ configJSON: String,
+                               enabled: Bool = wdttEnabled && (wdttLink?.isEmpty == false)) -> String {
+        guard !enabled,
+              let data = configJSON.data(using: .utf8),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let outbounds = root["outbounds"] as? [[String: Any]] else {
+            return configJSON
+        }
+        var cleaned: [[String: Any]] = []
+        for var outbound in outbounds {
+            let tag = outbound["tag"] as? String
+            if (outbound["type"] as? String) == "socks", tag == "1-wdtt" {
+                continue
+            }
+            if var children = outbound["outbounds"] as? [String] {
+                children.removeAll { $0 == "1-wdtt" }
+                outbound["outbounds"] = children
+            }
+            cleaned.append(outbound)
+        }
+        root["outbounds"] = cleaned
+        if var route = root["route"] as? [String: Any], (route["final"] as? String) == "1-wdtt" {
+            route["final"] = "auto-select"
+            root["route"] = route
+        }
+        guard let output = try? JSONSerialization.data(withJSONObject: root, options: []),
+              let text = String(data: output, encoding: .utf8) else {
+            return configJSON
+        }
+        return text
     }
 
     /// Принимает ссылку из буфера, диплинка или поля ввода.
