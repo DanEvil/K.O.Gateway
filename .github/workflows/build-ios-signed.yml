@@ -5,7 +5,7 @@ on:
 
 jobs:
   release:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
     environment: ios-release
 
@@ -27,8 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode 15.4
-        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+      - name: Show Xcode
+        run: xcodebuild -version
 
       - name: Set up Go
         uses: actions/setup-go@v5

@@ -93,7 +93,7 @@
 - Mini App: в карточке Android — прямая ссылка на APK и шторка AIVPN с импортом в клиент и копированием ключа; на iOS шторка не показывается. `/api/v1/me` отдаёт `aivpn_uri` только для Android/Windows.
 - Платформенная маршрутизация: Android — K.O. Gateway (`APP_ANDROID_URL=/static/downloads/KOGateway-arm64-v8a.apk`) + AIVPN; iOS — Happ (основной), OpenFlux (резерв), WDTT в K.O. Gateway для iOS. `APP_IOS_KOGATEWAY_URL` задаёт ссылку на iOS-сборку, пусто = по приглашению.
 - `/connect/{token}` для iOS больше не редиректит в Happ автоматически: показывает Happ, OpenFlux и кнопку WDTT; `GET /connect/{token}/links` отдаёт `wdtt_ios`, `wdtt_android`, `openflux`, `apk`, `ios_kogateway`.
-- iOS WDTT: `ios_client/wdtt` (Go, gomobile `WdttCore.xcframework`), `build_wdtt.sh`, `project.yml`, запуск/остановка в `PacketTunnelProvider`, ключ из `X-WDTT-Link`, переключатель в приложении; CI `macos-14` использует Go 1.25.x и собирает оба xcframework.
+- iOS WDTT: `ios_client/wdtt` (Go, gomobile `WdttCore.xcframework`), `build_wdtt.sh`, `project.yml`, запуск/остановка в `PacketTunnelProvider`, ключ из `X-WDTT-Link`, переключатель в приложении; CI `macos-15` использует Go 1.25.x и собирает оба xcframework.
 - Недоступные транспорты (qWDTT 1.4.5, FreeTurn, olcRTC) помечаются на карточке, тап по ним не запускает подключение.
 - `update.sh` делает архив тома перед выкаткой и держит новые входы выключенными.
 
