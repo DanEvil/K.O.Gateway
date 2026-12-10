@@ -309,7 +309,49 @@
         Object.entries(me.links).filter(([k]) => known.includes(k)).map(([k, v]) => linkBlock(labels[k] || k, v)).join('');
     }
     return headHtml(window.__brand || 'K.O. Gateway', 'Управление подпиской') +
-      statusCard + connectCardHtml() + linksHtml + siteLinkHtml();
+      statusCard + connectCardHtml() + linksHtml + callBridgesHtml() + siteLinkHtml();
+  }
+
+  // ---------- Карточка «Прорыв белых списков через звонки» ----------
+  function callBridgesHtml() {
+    if (!me || !me.call_bridges || !Object.keys(me.call_bridges).length) return '';
+    const p = tgPlatform();
+    const isIOS = p === 'ios';
+    const rows = Object.entries(me.call_bridges).map(([provider, link]) => {
+      const label = provider === 'wbstream' ? 'WB Stream' : provider === 'telemost' ? 'Телемост' : 'VK Call';
+      const icon = provider === 'wbstream' ? '📊' : provider === 'telemost' ? '📞' : '💬';
+      return `<div class="row"><span class="k">${icon} ${label}</span>
+        <span class="v"><span class="link-text">${esc(link)}</span><span class="copy" data-copy="${esc(link)}">копировать</span></span></div>`;
+    }).join('');
+    const ipaLink = me.whitelist_bypass_proxy_ipa || '';
+    const apkLink = me.whitelist_bypass_proxy_apk || '';
+    const iosSteps = isIOS ? `
+      <div class="card" style="margin-top:12px">
+        <h3>📱 Инструкция для iOS (3 шага)</h3>
+        <ol style="text-align:left;margin:8px 0 0;padding-left:20px">
+          <li>Скачайте <a href="${esc(ipaLink)}" target="_blank" rel="noopener">whitelist-bypass-proxy.ipa</a> и установите через AltStore / SideStore.</li>
+          <li>Нажмите «Скопировать ссылку на звонок» выше, вставьте её в приложение и нажмите GO.</li>
+          <li>В Happ выберите профиль <b>CallBridge_iOS_SOCKS</b> (127.0.0.1:1080) — трафик пойдёт через локальный прокси.</li>
+        </ol>
+      </div>` : '';
+    const androidSteps = !isIOS ? `
+      <div class="card" style="margin-top:12px">
+        <h3>🤖 Инструкция для Android</h3>
+        <ol style="text-align:left;margin:8px 0 0;padding-left:20px">
+          <li>Скачайте клиент <a href="${esc(apkLink)}" target="_blank" rel="noopener">whitelist-bypass.apk</a> или используйте существующее приложение.</li>
+          <li>Вставьте ссылку на звонок (WB Stream или Телемост) выше и нажмите «Подключить».</li>
+        </ol>
+      </div>` : '';
+    return `<div class="card" style="border-color:var(--accent,#e01e2b)">
+      <h3>📞 Прорыв белых списков через звонки (Телемост / WB Stream)</h3>
+      <p class="note" style="text-align:left;margin:0 0 8px">
+        Трафик идёт через локальный прокси, который поднимает вызов Телемост, WB Stream или VK Call.
+        Для оператора это выглядит как обычная видеосвязь — работает даже при жёстких белых списках.
+      </p>
+      ${rows}
+      <button class="btn secondary" style="margin-top:8px" data-copy="${esc(Object.values(me.call_bridges).join('\n'))}">📋 Скопировать все ссылки</button>
+      ${iosSteps}${androidSteps}
+    </div>`;
   }
 
   // ---------- Карточка «Обновление приложения» (шаг 4): кнопки под платформу ----------
@@ -346,9 +388,23 @@
         </details>`;
       }
     } else if (isIOS) {
-      btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить (Happ)</button>`;
+      btns += `<button class="btn" data-open="${esc(me.connect_url)}">1. ⚡ Подключить через Happ (App Store)</button>`;
       btns += `<button class="btn secondary" data-openflux>2. 🛡 Жёсткие белые списки (OpenFlux TestFlight)</button>`;
-      btns += `<button class="btn secondary" data-wdtt>3. 🧩 WDTT (K.O. Gateway для iOS)</button>`;
+      btns += `<details class="ios-reserve"><summary>📞 Резерв при тотальной блокировке (Звонки WB Stream / Телемост)</summary>
+        <div class="call-bridges-reserve" style="margin-top:8px">
+          ${Object.entries(me.call_bridges || {}).map(([provider, link]) => {
+            const label = provider === 'wbstream' ? 'WB Stream' : provider === 'telemost' ? 'Телемост' : 'VK Call';
+            const icon = provider === 'wbstream' ? '📊' : provider === 'telemost' ? '📞' : '💬';
+            return `<div class="row" style="margin:4px 0"><span class="k">${icon} ${label}</span><span class="v"><span class="link-text">${esc(link)}</span><span class="copy" data-copy="${esc(link)}">копировать</span></span></div>`;
+          }).join('')}
+          <p class="note" style="text-align:left;margin:6px 0 0">3 шага для iOS:</p>
+          <ol style="text-align:left;margin:4px 0 0;padding-left:20px">
+            <li>Скачайте <a href="${esc(me.whitelist_bypass_proxy_ipa || '')}" target="_blank" rel="noopener">whitelist-bypass-proxy.ipa</a> через AltStore / SideStore.</li>
+            <li>Вставьте ссылку на звонок выше и нажмите GO.</li>
+            <li>В Happ выберите профиль <b>CallBridge_iOS_SOCKS</b> (127.0.0.1:1080).</li>
+          </ol>
+        </div>
+      </details>`;
     } else {
       btns += `<a class="btn secondary" href="/static/downloads/KOGateway-arm64-v8a.apk" download>1. 📲 Скачать KOGateway (.apk)</a>`;
       btns += `<button class="btn" data-open="${esc(me.connect_url)}">2. ⚡ Подключить в 1 клик</button>`;
@@ -434,8 +490,6 @@
     if (aiv) { window.aivpnModal(); return; }
     const ofx = e.target.closest('[data-openflux]');
     if (ofx) { window.openFluxModal(); return; }
-    const wd = e.target.closest('[data-wdtt]');
-    if (wd) { window.wdttModal(); return; }
     const tgl = e.target.closest('[data-tglink]');
     if (tgl && tg && tg.openTelegramLink) { tg.openTelegramLink(tgl.getAttribute('data-tglink')); return; }
     const op = e.target.closest('[data-open]');
@@ -1343,11 +1397,12 @@
 
   // ---------- Админка: протоколы, события, промокоды, компенсация ----------
   async function adminExtrasHtml() {
-    let ph = null, ev = null, pr = null, stats = null;
+    let ph = null, ev = null, pr = null, stats = null, vkPool = null;
     try { ph = await api('/api/v1/admin/protocols-health'); } catch (_) {}
     try { ev = await api('/api/v1/admin/events'); } catch (_) {}
     try { pr = await api('/api/v1/admin/promocodes'); } catch (_) {}
     try { stats = await api('/api/v1/admin/stats'); } catch (_) {}
+    try { vkPool = await api('/api/v1/admin/vk-tokens'); } catch (_) {}
     let html = '';
 
     if (stats) {
@@ -1361,6 +1416,31 @@
         <div class="row"><span class="k">Android / iOS</span><span class="v">${stats.platforms.android} / ${stats.platforms.ios}</span></div>
         <div class="row"><span class="k">Активных</span><span class="v">${stats.subscribers.active} из ${stats.subscribers.total}</span></div>
         <h3 style="margin-top:12px">UTM: выручка / ARPU</h3>${utm}</div>`;
+    }
+
+    if (vkPool) {
+      const pool = vkPool.pool || {};
+      const rows = (vkPool.tokens || []).map((t) => {
+        const kind = t.auth_kind === 'token' ? 'токен' : 'cookies';
+        let state = t.is_active ? 'активен' : 'выключен';
+        let color = t.is_active ? 'var(--ok)' : 'var(--err)';
+        if (t.needs_refresh) { state = '⚠️ нужно обновить токен'; color = 'var(--err)'; }
+        else if (t.is_active && t.cooldown_until) { state = 'пауза до ' + t.cooldown_until; color = 'var(--warn)'; }
+        const err = t.last_error ? `<br><small class="note">${esc(t.last_error)}</small>` : '';
+        return `<div class="row"><span class="k">${esc(t.label)} · ${kind}
+          <br><small class="note">нагрузка ${t.assigned_users}/${t.max_users} · ошибок ${t.error_count}</small>${err}</span>
+          <span class="v" style="color:${color}">${state}
+          <button class="btn secondary sm" onclick="vkTokenReset(${t.id})">сброс</button>
+          <button class="btn secondary sm" onclick="vkTokenRemove(${t.id})">убрать</button></span></div>`;
+      }).join('') || '<p class="note">Пул пуст — добавьте аккаунт ниже.</p>';
+      html += `<div class="card"><h3>🔑 VK Creator</h3>
+        <p class="note">Готовы: ${pool.ready || 0} из ${pool.active || 0} · занято слотов ${pool.assigned || 0}/${pool.capacity || 0}</p>
+        ${rows}
+        <textarea id="vk_tokens_text" class="inp" rows="4" style="margin-top:10px" placeholder="Вставьте строку cookies (с remixsid) ИЛИ прямой бессрочный токен vk1.a.... — по одной на аккаунт. Формат: метка|cookies|cookies… или метка|vk1.a.... либо просто токен."></textarea>
+        <div class="ctrl-grid" style="margin-top:8px">
+          <input id="vk_tokens_limit" class="inp" placeholder="Макс. клиентов на аккаунт (12)" inputmode="numeric">
+          <button class="btn" onclick="vkTokenAdd(this)">➕ Сохранить аккаунты</button>
+        </div></div>`;
     }
 
     if (ph) {
@@ -1439,6 +1519,37 @@
     try {
       await api('/api/v1/admin/protocols/toggle', { method: 'POST', body: JSON.stringify({ name, enabled: disabled }) });
       toast('Протокол ' + name + (disabled ? ' включён' : ' выключен'));
+      render();
+    } catch (e) { toast(e.message); }
+  };
+
+  window.vkTokenAdd = async function (btn) {
+    btn.disabled = true;
+    try {
+      const text = (document.getElementById('vk_tokens_text').value || '').trim();
+      if (!text) { toast('Вставьте cookies или токен vk1.a....'); return; }
+      const limitRaw = (document.getElementById('vk_tokens_limit').value || '').trim();
+      const body = { text };
+      if (limitRaw) body.default_max_users = Number(limitRaw);
+      const r = await api('/api/v1/admin/vk-tokens', { method: 'POST', body: JSON.stringify(body) });
+      toast('Сохранено аккаунтов: ' + (r.added || 0));
+      render();
+    } catch (e) { toast(e.message); }
+    finally { btn.disabled = false; }
+  };
+
+  window.vkTokenReset = async function (id) {
+    try {
+      await api('/api/v1/admin/vk-tokens/reset', { method: 'POST', body: JSON.stringify({ id }) });
+      toast('Аккаунт возвращён в пул');
+      render();
+    } catch (e) { toast(e.message); }
+  };
+
+  window.vkTokenRemove = async function (id) {
+    try {
+      await api('/api/v1/admin/vk-tokens/remove', { method: 'POST', body: JSON.stringify({ id }) });
+      toast('Аккаунт убран из выдачи');
       render();
     } catch (e) { toast(e.message); }
   };

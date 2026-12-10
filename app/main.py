@@ -341,7 +341,12 @@ async def smart_subscription(token: str, request: Request):
     user_agent = request.headers.get("user-agent")
     if vless_links.wants_vless_links(user_agent, request.query_params.get("format")):
         uuid_value = await vless_links.ensure_user_uuid(int(customer.get("telegram_id") or 0))
-        body = vless_links.build_subscription(uuid_value)
+        extra_links: list[str] = []
+        if request.query_params.get("format") == "vless":
+            socks_uri = vless_links.build_socks_uri()
+            if socks_uri:
+                extra_links.append(socks_uri)
+        body = vless_links.build_subscription(uuid_value, extra_links=extra_links)
         if body:
             return PlainTextResponse(
                 body,

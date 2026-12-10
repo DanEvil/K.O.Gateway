@@ -461,109 +461,6 @@ def _port_or(value: str, fallback: int) -> int:
     return port if 1 <= port <= 65535 else fallback
 
 
-WDTT_HASH_PLACEHOLDER = "VK_HASH"
-
-
-def _wdtt_hash_pieces(value: str) -> list[str]:
-    """Clean hash slot of a panel link: comma pieces, placeholder removed."""
-    pieces: list[str] = []
-    for piece in str(value or "").split(","):
-        piece = piece.strip()
-        if piece and piece.upper() != WDTT_HASH_PLACEHOLDER:
-            pieces.append(piece)
-    return pieces
-
-
-def _wdtt_link_hashes(link: str) -> list[str]:
-    if not link or not link.startswith("wdtt://"):
-        return []
-    body, _, _ = link[len("wdtt://"):].partition("#")
-    parts = body.split(":")
-    if len(parts) < 6:
-        return []
-    return _wdtt_hash_pieces(parts[5])
-
-
-def _wdtt_link_with_hashes(link: str, hashes: list[str]) -> str:
-    """Put real VK call hashes into an existing panel link, keeping its name."""
-    hashes = _wdtt_hash_pieces(",".join(hashes))[:6]
-    if not link or not link.startswith("wdtt://") or not hashes:
-        return link
-    body, sep, name = link[len("wdtt://"):].partition("#")
-    parts = body.split(":")
-    if len(parts) < 5:
-        return link
-    core = ":".join(parts[:5] + [",".join(hashes)])
-    return "wdtt://" + core + (("#" + name) if sep else "")
-
-
-def _wdtt_outbound_from_link(link: str, tag: str = "1-wdtt") -> dict | None:
-    """WDTT panel link `wdtt://host:dtls:wg:local:password[:hashes][#name]` -> mobile outbound.
-
-    The mobile client reads this exact shape as its own `wdtt://` parser builds it:
-    `peer`, `wg_port`, `local_port`, `password`, `hashes`, `legacy`, `engine`.
-    A profile without a VK call hash cannot connect, so it is not emitted at all.
-    """
-    if not link or not link.startswith("wdtt://"):
-        return None
-    body, _, fragment = link[len("wdtt://"):].partition("#")
-    parts = body.split(":")
-    if len(parts) not in (5, 6):
-        return None
-    host = parts[0].strip()
-    if not host:
-        return None
-    try:
-        dtls = int(parts[1])
-    except ValueError:
-        return None
-    if not 1 <= dtls <= 65535:
-        return None
-    hashes = _wdtt_hash_pieces(unquote(parts[5])) if len(parts) == 6 else []
-    if not hashes:
-        return None
-    return {
-        "type": "wdttplus",
-        "tag": tag,
-        "name": unquote(fragment).strip() or "WDTT",
-        "peer": f"{host}:{dtls}",
-        "wg_port": _port_or(parts[2], dtls + 1),
-        "local_port": _port_or(parts[3], 9000),
-        "password": unquote(parts[4]),
-        "hashes": ",".join(hashes[:6]),
-        "workers": 18,
-        "mode": "wg",
-        "legacy": True,
-        "engine": "qwdtt",
-    }
-
-
-WDTT_IOS_SOCKS_HOST = "127.0.0.1"
-WDTT_IOS_SOCKS_PORT = 19001
-
-
-def _wdtt_socks_outbound(cfg: Any = None, tag: str = "1-wdtt") -> dict:
-    """iOS WDTT slot.
-
-    Libbox (sing-box) has no ``wdttplus`` type, so the iOS profile points a
-    stock ``socks`` outbound at the local port the K.O. Gateway network
-    extension listens on. The extension runs the Go WDTT engine with a
-    userspace netstack and answers SOCKS5 CONNECT/UDP ASSOCIATE on that port.
-    Happ and other stock clients ignore the slot when the engine is absent
-    because the other outbounds stay selectable.
-    """
-    cfg = cfg or config
-    host = str(_cfg_get(cfg, "WDTT_IOS_SOCKS_HOST", WDTT_IOS_SOCKS_HOST) or WDTT_IOS_SOCKS_HOST).strip()
-    port = int(_cfg_get(cfg, "WDTT_IOS_SOCKS_PORT", WDTT_IOS_SOCKS_PORT) or WDTT_IOS_SOCKS_PORT)
-    return {
-        "type": "socks",
-        "tag": tag,
-        "server": host,
-        "server_port": port,
-        "version": "5",
-    }
-
-
 def _hysteria2_outbound(cfg: Any) -> dict | None:
     if not _cfg_get(cfg, "HYSTERIA2_ENABLED", False):
         return None
@@ -635,6 +532,40 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
     }
 
 
+def _call_bridge_ios_socks_outbound(cfg: Any) -> dict | None:
+    """Локальный SOCKS5-прокси для iOS-клиента whitelist-bypass-proxy.ipa.
+
+    Поднимается на iPhone без прав Network Extension и слушает
+    127.0.0.1:1080. sing-box для iOS отправляет в него трафик через
+    резервный outbound CallBridge_iOS_SOCKS.
+    """
+    if not _cfg_get(cfg, "WB_BRIDGE_ENABLED", True) and not _cfg_get(
+        cfg, "TELEMOST_BRIDGE_ENABLED", True
+    ):
+        return None
+    return {
+        "type": "socks",
+        "tag": "CallBridge_iOS_SOCKS",
+        "server": "127.0.0.1",
+        "server_port": 1080,
+        "version": "5",
+    }
+
+
+def _call_bridge_socks_uri(cfg: Any) -> str | None:
+    """Готовый socks:// URI для iOS-кнопки «Подключить через звонок».
+
+    whitelist-bypass-proxy.ipa принимает эту ссылку и поднимает локальный
+    прокси, через который sing-box ходит в интернет по вызову Телемост /
+    WB Stream / VK Call.
+    """
+    if not _cfg_get(cfg, "WB_BRIDGE_ENABLED", True) and not _cfg_get(
+        cfg, "TELEMOST_BRIDGE_ENABLED", True
+    ):
+        return None
+    return "socks://127.0.0.1:1080#CallBridge_Telemost_WB"
+
+
 def _cdn_outbound(cfg: Any) -> dict | None:
     """VLESS WS через российский CDN (EdgeCenter/Gcore).
 
@@ -669,6 +600,45 @@ def _cdn_outbound(cfg: Any) -> dict | None:
             "headers": {"Host": host},
             "max_early_data": 2048,
             "early_data_header_name": "Sec-WebSocket-Protocol",
+        },
+    }
+
+
+def _cdn_xhttp_outbound(cfg: Any) -> dict | None:
+    """VLESS + XHTTP (mode: packet-up) через российский CDN для Android.
+
+    1-й приоритет при белых списках: CDN-домен в белом списке оператора,
+    TLS терминируется балансировщиком, до NL-ноды доходит чистый XHTTP.
+    Multiplex и tls.fragment отключены — балансировщик рвёт фрагментированный
+    ClientHello и multiplex с HTTP/2 конфликтует.
+    """
+    if not _cfg_get(cfg, "CDN_XHTTP_ENABLED", False):
+        return None
+    host = str(_cfg_get(cfg, "CDN_HOST", "")).strip()
+    if host.startswith(("http://", "https://")):
+        host = urlsplit(host).hostname or ""
+    host = host.rstrip("/")
+    uuid_value = str(_cfg_get(cfg, "VLESS_UUID", "")).strip()
+    if not host or not uuid_value:
+        return None
+    path = str(_cfg_get(cfg, "CDN_XHTTP_PATH", "/xhttp")).strip() or "/xhttp"
+    return {
+        "type": "vless",
+        "tag": "0-ru-cdn-fast",
+        "server": host,
+        "server_port": 443,
+        "uuid": uuid_value,
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": host,
+            "utls": {"enabled": True, "fingerprint": "chrome"},
+        },
+        "transport": {
+            "type": "xhttp",
+            "path": path,
+            "mode": "packet-up",
+            "host": [host],
         },
     }
 
@@ -1045,13 +1015,23 @@ def build_smart_subscription(
     cloud_host: str = "",
     ranked_servers: list[dict] | None = None,
     server: dict | None = None,
-    wdtt_link: str = "",
     openflux_link: str = "",
 ) -> str:
     """Собрать JSON sing-box с auto-select и reserve-manual.
 
     excluded — протоколы, помеченные health-checker'ом как down
     (3 сбоя подряд), они не попадают в выдачу.
+
+    Приоритеты для Android (KOGateway / RawlineMobile):
+      1) RU_CDN_Fast — VLESS + XHTTP (mode: packet-up) на CDN_HOST:443,
+         без multiplex и tls.fragment.
+      2) MRTT + AIVPN — нативные ключи RawlineCore.aar.
+      3) S3 Bypass + OpenFlux — fedarisha / openflux://v1/.
+
+    Приоритеты для iOS (Happ / sing-box / Streisand):
+      1) Чистая ссылка vless:// через CDN_HOST (отдаётся отдельно, не в sing-box JSON).
+      2) CallBridge_iOS_SOCKS — socks://127.0.0.1:1080 для связки с
+         whitelist-bypass-proxy.ipa.
     """
     cfg = cfg or config
     excluded = excluded or set()
@@ -1062,92 +1042,84 @@ def build_smart_subscription(
 
     primary_tags: list[str] = []
 
-    # Российский CDN (EdgeCenter/Gcore) — первый приоритет для всех платформ:
-    # его домен в белых списках операторов, поэтому urltest пробует его раньше
-    # остальных входов. Пустой CDN_HOST выключает маршрут.
-    cdn = _cdn_outbound(cfg)
-    if cdn and "cdn" not in excluded:
-        outbounds.append(cdn)
-        primary_tags.append("0-ru-cdn")
+    if android:
+        # ---------- Android: 1-й приоритет — CDN XHTTP (packet-up) ----------
+        cdn_xhttp = _cdn_xhttp_outbound(cfg)
+        if cdn_xhttp and "cdn_xhttp" not in excluded:
+            outbounds.append(cdn_xhttp)
+            primary_tags.append("0-ru-cdn-fast")
 
-    # Yandex Serverless — второй приоритет для всех платформ: его домен
-    # *.containers.yandexcloud.net входит в белые списки операторов, поэтому
-    # под БС urltest пробует его раньше прямых NL-входов.
-    yc_serverless = _yc_serverless_outbound(cfg)
-    if yc_serverless and "yc_serverless" not in excluded:
-        outbounds.append(yc_serverless)
-        primary_tags.append("0-yc-serverless")
+        # ---------- Android: 2-й приоритет — MRTT + AIVPN ----------
+        mrtt = _mrtt_outbound(cfg)
+        if mrtt and "mrtt" not in excluded:
+            outbounds.append(mrtt)
+            primary_tags.append("0-mrtt")
+        if "aivpn" not in excluded:
+            for aivpn in _aivpn_outbounds(cfg, str((user or {}).get("aivpn_uri") or "")):
+                outbounds.append(aivpn)
+                primary_tags.append(str(aivpn["tag"]))
 
-    # S3 Bypass (Timeweb Cloud): Android получает нативный тип RawlineCore,
-    # iOS — loopback SOCKS к Xray-движку, который PacketTunnel поднимает по
-    # заголовку X-S3-Config. Windows и stock-клиенты маршрут не видят.
-    if "s3_bypass" not in excluded:
-        if android:
+        # ---------- Android: 3-й приоритет — S3 Bypass + OpenFlux ----------
+        if "s3_bypass" not in excluded:
             s3_bypass = _s3_bypass_outbound(cfg)
             if s3_bypass:
                 outbounds.append(s3_bypass)
                 primary_tags.append("0-s3-bypass")
-        elif platform == "ios":
-            s3_socks = _s3_ios_socks_outbound(cfg)
-            if s3_socks:
-                outbounds.append(s3_socks)
-                primary_tags.append("0-s3-bypass")
+        if "openflux" not in excluded:
+            openflux = _openflux_outbound(cfg, openflux_link)
+            if openflux:
+                outbounds.append(openflux)
+                primary_tags.append("2-openflux")
 
-    # WDTT — собственный протокол оператора, второй выбор в auto-select:
-    # Android читает native `wdttplus`, iOS — тот же движок через loopback
-    # SOCKS5. Клиент без VK-хеша не подключится, поэтому ссылка без хешей
-    # сюда не доходит (resolve_wdtt_link вернёт её без outbound).
-    wdtt_blocked = bool(excluded & {"wdtt", "wdttplus", "qwdtt"})
-    if wdtt_link and not wdtt_blocked:
-        if android:
-            wdtt = _wdtt_outbound_from_link(wdtt_link)
-            if wdtt:
-                outbounds.append(wdtt)
-                primary_tags.append(wdtt["tag"])
-        elif platform == "ios":
-            socks = _wdtt_socks_outbound(cfg)
-            outbounds.append(socks)
-            primary_tags.append(socks["tag"])
+        # BS Entry (мобильный белый список)
+        bs_entry = _bs_entry_outbound(cfg, personal_uuid)
+        if bs_entry and "bs_entry" not in excluded:
+            outbounds.append(bs_entry)
+            primary_tags.append("0-bs-entry")
 
-    bs_entry = _bs_entry_outbound(cfg, personal_uuid)
-    if bs_entry and "bs_entry" in excluded:
-        bs_entry = None
-    if bs_entry:
-        outbounds.append(bs_entry)
-        primary_tags.append("0-bs-entry")
+    elif platform == "ios":
+        # ---------- iOS: основной канал — чистая vless:// ссылка через CDN ----------
+        # (отдаётся отдельно, не в sing-box JSON; см. api_miniapp.py)
+        # CallBridge_iOS_SOCKS — аварийный локальный шлюз для связки с ipa.
+        if "call_bridge" not in excluded:
+            cb_socks = _call_bridge_ios_socks_outbound(cfg)
+            if cb_socks:
+                outbounds.append(cb_socks)
+                primary_tags.append("CallBridge_iOS_SOCKS")
 
+        # Yandex Serverless — резерв для iOS
+        yc_serverless = _yc_serverless_outbound(cfg)
+        if yc_serverless and "yc_serverless" not in excluded:
+            outbounds.append(yc_serverless)
+            primary_tags.append("0-yc-serverless")
+
+    # Geo-нода (ближайшая по GeoIP)
     if ranked_servers and "vless_reality" not in excluded:
         geo_outbound = _geo_node_outbound(ranked_servers[0], cfg)
         if geo_outbound:
             outbounds.append(geo_outbound)
             primary_tags.append(str(geo_outbound["tag"]))
 
+    # Cloud Gateway (Yandex/VK Cloud)
     cloud_host = (cloud_host or _cfg_get(cfg, "CLOUD_GATEWAY_HOST", "")).strip()
     gateway = _cloud_gateway_outbound(cfg, cloud_host)
-    if gateway:
+    if gateway and "cloud_gateway" not in excluded:
         outbounds.append(gateway)
         primary_tags.append("0-cloud-gateway")
 
+    # VLESS Reality (основной NL)
     if "vless_reality" not in excluded:
         reality = _vless_reality("1-vless-reality", cfg)
         outbounds.append(reality)
         primary_tags.append("1-vless-reality")
 
+    # Hysteria2
     hysteria2 = _hysteria2_outbound(cfg)
     if hysteria2 and "hysteria2" not in excluded:
         outbounds.append(hysteria2)
         primary_tags.append("2-hysteria2")
 
-    mrtt = _mrtt_outbound(cfg)
-    if mrtt and "mrtt" not in excluded:
-        outbounds.append(mrtt)
-        primary_tags.append("0-mrtt")
-
-    openflux = _openflux_outbound(cfg, openflux_link)
-    if openflux and android and "openflux" not in excluded:
-        outbounds.append(openflux)
-        primary_tags.append("2-openflux")
-
+    # VLESS XHTTP (линейный)
     if (
         _cfg_get(cfg, "VLESS_XHTTP_ENABLED", False)
         and _cfg_get(cfg, "VLESS_XHTTP_HOST", "")
@@ -1157,18 +1129,18 @@ def build_smart_subscription(
         outbounds.append(_vless_xhttp(xhttp_tag, cfg, _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or None))
         primary_tags.append(xhttp_tag)
 
+    # RU Exit (только ручной выбор)
     ru_exit = _ru_exit_outbound(cfg, personal_uuid)
     if ru_exit:
         outbounds.append(ru_exit)
 
-    # reserve-manual: только реально поддержанные/сконфигурированные транспорты
+    # ---------- reserve-manual ----------
     reserve_tags: list[str] = []
     if ru_exit:
         reserve_tags.append("4-ru-exit")
     if android and "aivpn" not in excluded:
-        for aivpn in _aivpn_outbounds(cfg, str((user or {}).get("aivpn_uri") or "")):
-            outbounds.append(aivpn)
-            reserve_tags.append(str(aivpn["tag"]))
+        # AIVPN уже добавлен выше в primary_tags, не дублируем в reserve
+        pass
     ws = None if "vless_ws" in excluded else _vless_ws("r-vless-ws", cfg)
     if ws:
         outbounds.append(ws)
@@ -1217,18 +1189,156 @@ def build_smart_subscription(
     outbounds.append({"type": "direct", "tag": "direct"})
 
     custom = _custom_domains(user)
-    # Российские домены: на мобильный вход из БС, если он включён (нода сама
-    # выпускает RU-трафик напрямую), иначе на отдельный RU-выход, иначе direct.
-    # RU_EXIT_ROUTE=direct оставляет авто-маршрут прежним, локация доступна вручную.
     ru_route = "direct"
-    if bs_entry:
-        ru_route = "0-bs-entry"
-    elif ru_exit:
-        ru_route = str(_cfg_get(cfg, "RU_EXIT_ROUTE", "")).strip() or "4-ru-exit"
+    if android:
+        if bs_entry:
+            ru_route = "0-bs-entry"
+        elif ru_exit:
+            ru_route = str(_cfg_get(cfg, "RU_EXIT_ROUTE", "")).strip() or "4-ru-exit"
     route_rules: list[dict] = [
         {"ip_version": 6, "action": "reject"},
         {"protocol": "bittorrent", "action": "reject"},
     ]
+
+    rule_sets: list[dict] = []
+    active_domain = config.get_active_sub_domain() if hasattr(config, "get_active_sub_domain") else ""
+    active_domain = (active_domain or "").rstrip("/")
+    ruleset_base = str(_cfg_get(cfg, "SUB_RULESET_BASE", "") or "").strip().rstrip("/")
+    if not ruleset_base and _cfg_get(cfg, "BS_ENTRY_ENABLED", False):
+        ruleset_base = str(_cfg_get(cfg, "BS_ENTRY_SUB_URL", "") or "").strip().rstrip("/")
+    if ruleset_base and not ruleset_base.startswith(("http://", "https://")):
+        ruleset_base = "https://" + ruleset_base
+    if ruleset_base:
+        base = ruleset_base
+    elif active_domain.startswith("http"):
+        base = active_domain
+    elif active_domain:
+        base = f"https://{active_domain}"
+    else:
+        base = ""
+    sources = (
+        ("geoip-ru", "geoip-ru.srs", "SagerNet/sing-geoip"),
+        ("geosite-ru", "geosite-category-ru.srs", "SagerNet/sing-geosite"),
+        ("geosite-ads", "geosite-category-ads-all.srs", "SagerNet/sing-geosite"),
+        ("geosite-openai", "geosite-openai.srs", "SagerNet/sing-geosite"),
+    )
+    for tag, filename, repo in sources:
+        if base:
+            url = f"{base}/static/rulesets/{filename}"
+        else:
+            url = f"https://cdn.jsdelivr.net/gh/{repo}@rule-set/{filename}"
+        rule_sets.append({"tag": tag, "type": "remote", "format": "binary", "url": url})
+
+    route_rules.extend([
+        {"domain_suffix": OS_CONNECTIVITY_DOMAINS, "outbound": "direct"},
+        {"rule_set": "geosite-ads", "action": "reject"},
+        {"rule_set": "geosite-ru", "outbound": ru_route},
+        {"rule_set": "geoip-ru", "outbound": ru_route},
+        {
+            "domain_suffix": RU_DOMAIN_SUFFIXES,
+            "outbound": ru_route,
+        },
+    ])
+    if custom:
+        route_rules.append({"domain_suffix": custom, "outbound": "direct"})
+    if android:
+        route_rules.append({"package_name": ANDROID_RU_PACKAGES, "outbound": ru_route})
+
+    warp_tag = next(
+        (str(item["tag"]) for item in outbounds if "warp" in str(item.get("tag", "")).lower()),
+        "",
+    )
+    if warp_tag:
+        if rule_sets:
+            route_rules.insert(0, {"rule_set": "geosite-openai", "outbound": warp_tag})
+        else:
+            route_rules.insert(0, {"geosite": "geosite-openai", "outbound": warp_tag})
+        route_rules.insert(1, {
+            "domain_suffix": ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai"],
+            "outbound": warp_tag,
+        })
+
+    if user and bool(user.get("low_data_mode")):
+        route_rules.insert(0, {
+            "domain_suffix": [
+                "windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com",
+                "swscan.apple.com", "swdist.apple.com", "mesu.apple.com", "gdmf.apple.com",
+                "android.clients.google.com",
+            ],
+            "action": "reject",
+        })
+
+    route_rules.insert(0, {
+        "domain_suffix": ["app-measurement.com", "googleapis.com", "icloud.com"],
+        "action": "reject",
+    })
+
+    static_hosts = _static_hosts(cfg)
+    dns_servers = [
+        {"type": "hosts", "tag": "dns-hosts", "predefined": static_hosts},
+        {"type": "local", "tag": "dns-direct"},
+        {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "auto-select"},
+    ]
+    dns_rules = [
+        {"rule_set": ["geosite-ads"], "action": "predefined", "rcode": "NXDOMAIN"},
+        {"domain": list(static_hosts), "server": "dns-hosts"},
+        {"query_type": ["HTTPS"], "action": "reject"},
+    ]
+    if rule_sets:
+        dns_rules.append({"rule_set": "geosite-ru", "server": "dns-direct"})
+    else:
+        dns_rules.append({"geosite": "geosite-category-ru", "server": "dns-direct"})
+    dns_rules.append({"domain_suffix": [".ru", ".рф", ".su"], "server": "dns-direct"})
+    dns_rules.append({"domain_suffix": OS_CONNECTIVITY_DOMAINS, "server": "dns-direct"})
+    if custom:
+        dns_rules.append({"domain_suffix": custom, "server": "dns-direct"})
+    dns_rules.append({"server": "dns-remote"})
+
+    inbounds: list[dict] = [
+        {
+            "type": "tun",
+            "tag": "tun-in",
+            "address": ["172.19.0.1/30"],
+            "mtu": 1320,
+            "auto_route": True,
+            "strict_route": True,
+            "stack": "mixed",
+        }
+    ]
+    if windows:
+        inbounds.append(
+            {
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "127.0.0.1",
+                "listen_port": 2080,
+                "set_system_proxy": True,
+            }
+        )
+
+    profile = {
+        "log": {"level": "warn"},
+        "dns": {
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "strategy": "ipv4_only",
+            "independent_cache": True,
+            "final": "dns-remote",
+        },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {
+            "rules": route_rules,
+            "rule_set": rule_sets,
+            "final": "auto-select",
+            "auto_detect_interface": True,
+            "default_domain_resolver": "dns-direct",
+        },
+        "experimental": {
+            "cache_file": {"enabled": True, "path": "cache.db", "store_fakeip": True}
+        },
+    }
+    return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
 
     # Зеркало .srs: свой домен, а до его выбора — jsDelivr (не GitHub raw).
     rule_sets: list[dict] = []

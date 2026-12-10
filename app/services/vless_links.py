@@ -162,7 +162,7 @@ def build_yc_serverless_link(remark: str | None = None) -> str | None:
         host = urlsplit(host).hostname or ""
     if not host:
         return None
-    path = (config.YC_SERVERLESS_PATH or "/api/v1/sync").strip() or "/api/v1/sync"
+    path = (config.YC_SERVERLESS_PATH or "/api/v1/stream").strip() or "/api/v1/stream"
     params: list[tuple[str, str]] = [
         ("encryption", "none"),
         ("security", "tls"),
@@ -179,6 +179,32 @@ def build_yc_serverless_link(remark: str | None = None) -> str | None:
         params,
         remark or "YC_WhiteList_Fast",
     )
+
+
+def build_cdn_link(
+    remark: str | None = None, vless_uuid: str | None = None
+) -> str | None:
+    """VLESS + WS через российский CDN (EdgeCenter/Gcore).
+
+    CDN терминирует TLS и проксирует WS на NL-ноду. Reality и flow здесь
+    не нужны: клиент видит только CDN-домен из белого списка.
+    """
+    host = (config.CDN_HOST or "").strip().rstrip("/")
+    if host.startswith(("http://", "https://")):
+        host = urlsplit(host).hostname or ""
+    uuid_value = (vless_uuid or config.VLESS_UUID or "").strip()
+    if not host or not uuid_value:
+        return None
+    path = (config.CDN_WS_PATH or "/cdn-stream-v1").strip() or "/cdn-stream-v1"
+    params: list[tuple[str, str]] = [
+        ("encryption", "none"),
+        ("security", "tls"),
+        ("sni", host),
+        ("type", "ws"),
+        ("host", host),
+        ("path", path),
+    ]
+    return _link(uuid_value, host, 443, params, remark or "RU_CDN_Fast")
 
 
 def build_reality_xhttp_link(
@@ -291,10 +317,34 @@ def build_ru_exit_link(remark: str | None = None, vless_uuid: str | None = None)
     )
 
 
-def subscription_links(vless_uuid: str | None = None) -> list[str]:
-    """All transport links for one client, in display order."""
+def build_socks_uri() -> str | None:
+    """Готовый socks:// URI для iOS-кнопки «Подключить через звонок».
+
+    whitelist-bypass-proxy.ipa принимает эту ссылку и поднимает локальный
+    прокси, через который sing-box ходит в интернет по вызову Телемост /
+    WB Stream / VK Call.
+    """
+    if not config.WB_BRIDGE_ENABLED and not config.TELEMOST_BRIDGE_ENABLED:
+        return None
+    return "socks://127.0.0.1:1080#CallBridge_Telemost_WB"
+
+
+def subscription_links(
+    vless_uuid: str | None = None, extra_links: list[str] | None = None
+) -> list[str]:
+    """All transport links for one client, in display order.
+
+    ``extra_links`` — дополнительные ссылки, которые добавляются в конец
+    списка (например, socks:// URI для iOS при ?format=vless).
+    """
     links: list[str] = []
     uuid_value = (vless_uuid or config.VLESS_UUID or "").strip()
+
+    # Российский CDN — первым для всех Xray-клиентов: его домен проходит
+    # белые списки операторов, WS-канал держит соединение постоянно.
+    cdn = build_cdn_link(vless_uuid=uuid_value or None)
+    if cdn:
+        links.append(cdn)
 
     # Yandex Serverless — первым для всех Xray-клиентов: домен
     # *.containers.yandexcloud.net проходит белые списки операторов.
@@ -333,6 +383,9 @@ def subscription_links(vless_uuid: str | None = None) -> list[str]:
     ru_exit = build_ru_exit_link(vless_uuid=uuid_value or None)
     if ru_exit:
         links.append(ru_exit)
+
+    if extra_links:
+        links.extend(extra_links)
     return links
 
 
@@ -341,9 +394,11 @@ def encode_subscription(links: list[str]) -> str:
     return base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
 
 
-def build_subscription(vless_uuid: str | None = None) -> str:
+def build_subscription(
+    vless_uuid: str | None = None, extra_links: list[str] | None = None
+) -> str:
     """Base64 subscription body, empty string when nothing is configured."""
-    links = subscription_links(vless_uuid)
+    links = subscription_links(vless_uuid, extra_links=extra_links)
     return encode_subscription(links) if links else ""
 
 

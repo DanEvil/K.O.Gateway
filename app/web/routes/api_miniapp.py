@@ -20,6 +20,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 import config
+from app.services.call_bridge_manager import get_bridge_manager
 from api import (  # единый API экосистемы: сессии, initData, /api/v1/*
     SESSION_TTL,
     is_admin_uid,
@@ -310,6 +311,9 @@ async def api_me(request: web.Request) -> web.Response:
             (getattr(config, "VAPID_PUBLIC_KEY", "") or "").strip()
             and (getattr(config, "VAPID_PRIVATE_KEY", "") or "").strip()
         ),
+        # Call bridges: активные ссылки на комнаты звонков для обхода белых списков
+        "call_bridges": {},
+        "whitelist_bypass_proxy_ipa": "",
     }
     if customer and customer.get("wdtt_password"):
         exp = int(customer.get("expires_at") or 0)
@@ -369,8 +373,22 @@ async def api_me(request: web.Request) -> web.Response:
         result["site_url"] = site_url
         result["renew_url"] = f"{site_url}/plans" if site_url else ""
         result["miniapp_url"] = miniapp_url
-        result["bot_url"] = f"https://t.me/{result["bot_username"]}" if result["bot_username"] else ""
+        result["bot_url"] = f"https://t.me/{result['bot_username']}" if result["bot_username"] else ""
         of = (customer.get("openflux_profile") or "").strip()
+
+        # Call bridges: актуальные ссылки на комнаты звонков
+        bridge_manager = get_bridge_manager(getattr(b, "redis_client", None))
+        bridges = await bridge_manager.get_all_bridge_links()
+        result["call_bridges"] = bridges
+
+        # Ссылка на скачивание whitelist-bypass-proxy.ipa (iOS) и .apk (Android)
+        base = _absolute_base(request)
+        result["whitelist_bypass_proxy_ipa"] = (
+            f"{base}/static/downloads/whitelist-bypass-proxy.ipa" if base else ""
+        )
+        result["whitelist_bypass_proxy_apk"] = (
+            f"{base}/static/downloads/whitelist-bypass.apk" if base else ""
+        )
         if not of and config.OPENFLUX_BASE_LINK:
             try:
                 from link_converter import personalize_link

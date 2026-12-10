@@ -493,6 +493,32 @@ HYSTERIA2_DOWN_MBPS = _as_int("HYSTERIA2_DOWN_MBPS", 100)
 RAWLINE_APK_FILE_ID = os.getenv("RAWLINE_APK_FILE_ID", "").strip()
 
 
+# ---------------------------------------------------------------------------
+# Headless-мосты обхода белых списков (WB Stream, Телемост, VK Call)
+# Серверные консольные мосты с репозитория silenceremember/whitelist-bypass-certbuild
+# Туннелируют трафик через звонки, выглядя для оператора как обычная видеосвязь.
+# ---------------------------------------------------------------------------
+WB_BRIDGE_ENABLED = _as_bool("WB_BRIDGE_ENABLED", True)
+WB_BRIDGE_LINK = os.getenv("WB_BRIDGE_LINK", "").strip()
+TELEMOST_BRIDGE_ENABLED = _as_bool("TELEMOST_BRIDGE_ENABLED", True)
+TELEMOST_BRIDGE_LINK = os.getenv("TELEMOST_BRIDGE_LINK", "").strip()
+VK_BRIDGE_LINK = os.getenv("VK_BRIDGE_LINK", "").strip()
+
+# Зарубежный сервер с развёрнутыми мостами (78.17.16.23 — NL exit нода)
+BRIDGE_NODE_HOST = os.getenv("BRIDGE_NODE_HOST", "").strip()
+BRIDGE_NODE_PORT = _as_int("BRIDGE_NODE_PORT", 22)
+BRIDGE_NODE_USER = os.getenv("BRIDGE_NODE_USER", "root").strip()
+BRIDGE_NODE_PASSWORD = os.getenv("BRIDGE_NODE_PASSWORD", "").strip()
+BRIDGE_NODE_KEY = os.getenv("BRIDGE_NODE_KEY", "").strip()
+BRIDGE_LINKS_FILE = os.getenv(
+    "BRIDGE_LINKS_FILE", "/var/run/whitelist-bypass/active_links.txt"
+).strip()
+BRIDGE_LINKS_TTL = _as_int("BRIDGE_LINKS_TTL", 300)  # 5 минут кэш в Redis
+BRIDGE_SYSTEMD_SERVICES = os.getenv(
+    "BRIDGE_SYSTEMD_SERVICES", "wbstream-bridge,telemost-bridge,vk-bridge"
+).strip()
+
+
 def validate() -> list[str]:
     """Возвращает список ошибок конфигурации (пустой, если всё в порядке)."""
     errors = []
