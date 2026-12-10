@@ -37,6 +37,7 @@ from app.web.legacy_adapter import dispatch_aiohttp
 from app.web.middlewares.anti_abuse import AntiAbuseMiddleware
 from app.web.routes import api_admin, monitoring, pages
 from app.web.routes import api_client
+from app.web.routes import api_site
 from app.web.routes import subscriptions as site_routes
 from app.workers.backup_worker import BackupWorker
 from app.workers.expiry_notifier import notify_expiring, weekly_report_job
@@ -190,6 +191,7 @@ app.add_middleware(AntiAbuseMiddleware, redis_client=redis_client)
 
 app.include_router(api_admin.router)
 app.include_router(api_client.router)
+app.include_router(api_site.router)
 app.include_router(pages.router)
 app.include_router(monitoring.router)
 
