@@ -8,14 +8,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import os
 import socket
 import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
+import httpx
 import redis.asyncio as redis
 
 from app.core import config
@@ -35,6 +38,7 @@ PROTOCOLS = [
     "anytls",
     "dnstt",
     "aivpn",
+    "mrtt",
 ]
 HEALTH_CHECK_URL = "https://gstatic.com"
 CHECK_INTERVAL = 60
@@ -44,6 +48,15 @@ BANDWIDTH_LIMIT_PERCENT = 75
 # Yandex Serverless усыпляет контейнер без входящего трафика; лёгкий GET
 # раз в 4 минуты держит его горячим и убирает холодный старт на подключении.
 YC_WARMUP_INTERVAL = 240
+# Российский CDN: живой WS-шлюз отвечает 101 (рукопожатие принято) или
+# 400 (Go-сервер отверг ключ/заголовки, но балансировщик жив). Статус
+# живёт 5 минут, чтобы подписки успели увидеть падение.
+CDN_HEALTH_KEY = "health:cdn:status"
+CDN_FAILS_KEY = "health:cdn:fails"
+CDN_ALERT_KEY = "health:cdn:alerted"
+CDN_HEALTH_TTL = 300
+CDN_ALERT_TTL = 1800
+CDN_TIMEOUT = 5.0
 
 
 class HealthChecker:
@@ -228,7 +241,19 @@ class HealthChecker:
         if protocol == "trusttunnel":
             return "", int(getattr(config, "TRUSTTUNNEL_PORT", 443) or 443), "tcp"
         if protocol == "s3_bypass":
-            return "", int(getattr(config, "S3_BYPASS_PORT", 443) or 443), "tcp"
+            # У маршрута нет TCP-порта на ноде: клиент и приёмник говорят
+            # только через API бакета, поэтому проверяем сам S3-endpoint.
+            endpoint = str(getattr(config, "S3_ENDPOINT", "") or "").strip()
+            if endpoint and "://" not in endpoint:
+                endpoint = f"https://{endpoint}"
+            parsed = urlsplit(endpoint) if endpoint else None
+            host = (parsed.hostname or "") if parsed else ""
+            port = 443
+            if parsed is not None and parsed.port:
+                port = parsed.port
+            elif parsed is not None and parsed.scheme == "http":
+                port = 80
+            return host, port, "tcp"
         if protocol == "hysteria2":
             return "", int(getattr(config, "HYSTERIA2_PORT", 443) or 443), "udp"
         if protocol == "amneziawg":
@@ -237,6 +262,9 @@ class HealthChecker:
             return "", int(getattr(config, "DNSTT_PORT", 53) or 53), "udp"
         if protocol == "aivpn":
             return "", int(getattr(config, "AIVPN_PORT", 8443) or 8443), "udp"
+        if protocol == "mrtt":
+            host, _, port = str(getattr(config, "MRTT_LISTEN", "0.0.0.0:56000")).rpartition(":")
+            return host, int(port or 56000), "udp"
         return "", 443, "tcp"
 
     async def _tcp_probe(self, host: str, port: int) -> int:
@@ -286,6 +314,14 @@ class HealthChecker:
             return bool(getattr(config, "OPENFLUX_URL", "") or getattr(config, "OPENFLUX_BASE_LINK", ""))
         if protocol == "aivpn":
             return bool(getattr(config, "AIVPN_ENABLED", False))
+        if protocol == "mrtt":
+            return bool(getattr(config, "MRTT_ENABLED", False))
+        if protocol == "s3_bypass":
+            return bool(
+                getattr(config, "S3_BYPASS_ENABLED", False)
+                and getattr(config, "S3_ENDPOINT", "")
+                and getattr(config, "S3_BUCKET", "")
+            )
         raw = str(getattr(config, "EXTRA_SINGBOX_OUTBOUNDS", "") or "").lower()
         aliases = {
             "hysteria2": ("hysteria2", "hy2"),
@@ -293,7 +329,6 @@ class HealthChecker:
             "amneziawg": ("amneziawg", "awg"),
             "anytls": ("anytls",),
             "trusttunnel": ("trusttunnel",),
-            "s3_bypass": ("s3",),
         }
         return any(alias in raw for alias in aliases.get(protocol, (protocol,)))
 
@@ -330,6 +365,29 @@ class HealthChecker:
                         await response.read()
                         port_ok = response.status < 500
                         latency = int((time.time() - probe_started) * 1000)
+            elif protocol == "mrtt":
+                # MRTT — DTLS/UDP процесс, управляемый супервайзером.
+                # Простая проверка UDP-порта не говорит о работоспособности,
+                # поэтому читаем статус супервайзера из Redis.
+                if self.redis is not None:
+                    try:
+                        raw = await self.redis.get("health:mrtt:supervisor")
+                        if raw:
+                            state = json.loads(raw)
+                            running = bool(state.get("running"))
+                            port_ok = running
+                            error = state.get("last_error", "") if not running else ""
+                            latency = 0
+                            if state.get("pid"):
+                                latency = 1  # процесс жив, не замеряем UDP RTT
+                        else:
+                            configured = False
+                            error = "супервайзер MRTT не предоставил статус"
+                    except (TypeError, ValueError) as exc:
+                        error = f"некорректный статус супервайзера: {exc}"
+                else:
+                    configured = False
+                    error = "Redis недоступен"
             elif kind == "tcp":
                 latency = await self._tcp_probe(host, port)
                 port_ok = True
@@ -479,6 +537,10 @@ class HealthChecker:
     async def run_periodic(self) -> None:
         while True:
             await self.warm_yc_container()
+            try:
+                await self.check_cdn_gateway()
+            except Exception as exc:
+                log.error("health: проверка CDN не удалась: %s", exc)
             await asyncio.sleep(CHECK_INTERVAL)
             try:
                 await self.check_sub_domains()
@@ -488,6 +550,113 @@ class HealthChecker:
                 await self.check_all_protocols()
             except Exception as exc:
                 log.error("health: periodic check failed: %s", exc)
+
+    async def check_cdn_gateway(self) -> dict:
+        """Проверить WS-шлюз российского CDN (раз в 60 секунд)."""
+        return await check_cdn_gateway(self.redis, self.tg_notifier)
+
+
+async def check_cdn_gateway(
+    redis_client: redis.Redis, tg_notifier: TelegramNotifier | None = None
+) -> dict:
+    """Проверить российский CDN запросом с заголовками WebSocket-рукопожатия.
+
+    Живым считается ответ 101 (рукопожатие принято) или 400 (балансировщик
+    жив, но WS-инбаунд отверг запрос). После трёх сбоев подряд статус
+    ``health:cdn:status`` становится ``"0"`` — sub_generator убирает маршрут
+    из выдачи до восстановления. Уведомление админам отправляется один раз.
+    """
+    host = str(getattr(config, "CDN_HOST", "") or "").strip()
+    if host.startswith(("http://", "https://")):
+        host = urlsplit(host).hostname or ""
+    host = host.rstrip("/")
+    if not host:
+        return {"status": "skipped", "host": "", "code": 0, "fails": 0, "checked_at": int(time.time())}
+    path = str(getattr(config, "CDN_WS_PATH", "/cdn-stream-v1") or "/cdn-stream-v1").strip()
+    if not path:
+        path = "/cdn-stream-v1"
+    if not path.startswith("/"):
+        path = "/" + path
+    url = f"https://{host}{path}"
+    headers = {
+        "Upgrade": "websocket",
+        "Connection": "Upgrade",
+        "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode("ascii"),
+        "Sec-WebSocket-Version": "13",
+    }
+
+    status_code = 0
+    error = ""
+    alive = False
+    try:
+        async with httpx.AsyncClient(timeout=CDN_TIMEOUT, follow_redirects=False) as client:
+            response = await client.get(url, headers=headers)
+            status_code = int(response.status_code)
+            alive = status_code in (101, 400)
+    except Exception as exc:
+        error = str(exc)
+
+    now = int(time.time())
+    if alive:
+        try:
+            await redis_client.set(CDN_HEALTH_KEY, "1", ex=CDN_HEALTH_TTL)
+            await redis_client.delete(CDN_FAILS_KEY)
+        except Exception as exc:
+            log.debug("health: CDN-статус не записан: %s", exc)
+        return {
+            "status": "online",
+            "host": host,
+            "code": status_code,
+            "fails": 0,
+            "checked_at": now,
+        }
+
+    fails = 0
+    try:
+        fails = int(await redis_client.incr(CDN_FAILS_KEY))
+        await redis_client.expire(CDN_FAILS_KEY, 900)
+    except Exception as exc:
+        fails = MAX_FAILURES
+        log.debug("health: счётчик CDN-сбоев не обновлён: %s", exc)
+
+    if fails >= MAX_FAILURES:
+        try:
+            await redis_client.set(CDN_HEALTH_KEY, "0", ex=CDN_HEALTH_TTL)
+        except Exception as exc:
+            log.debug("health: CDN down-статус не записан: %s", exc)
+        await _alert_cdn_down(redis_client, tg_notifier, host, error or f"HTTP {status_code}")
+
+    return {
+        "status": "down" if fails >= MAX_FAILURES else "degraded",
+        "host": host,
+        "code": status_code,
+        "fails": fails,
+        "error": error,
+        "checked_at": now,
+    }
+
+
+async def _alert_cdn_down(
+    redis_client: redis.Redis,
+    tg_notifier: TelegramNotifier | None,
+    host: str,
+    error: str,
+) -> None:
+    """Одноразовое уведомление админам о падении CDN (повтор через 30 минут)."""
+    try:
+        if await redis_client.get(CDN_ALERT_KEY):
+            return
+        await redis_client.set(CDN_ALERT_KEY, "1", ex=CDN_ALERT_TTL)
+    except Exception:
+        pass
+    if tg_notifier is None:
+        return
+    try:
+        await tg_notifier.send_alert(
+            f"🚨 CDN gateway DOWN: {host}\nError: {error or 'timeout'}"
+        )
+    except Exception as exc:
+        log.warning("health: алерт CDN не отправлен: %s", exc)
 
 
 health_checker_instance: HealthChecker | None = None

@@ -21,6 +21,20 @@ WARP="${WARP:-0}"
 
 export DEBIAN_FRONTEND=noninteractive
 
+log "ядро: BBR + UDP-буферы 32 МБ"
+cat >/etc/sysctl.d/99-vpn-tuning.conf <<EOF
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+net.core.rmem_max = 33554432
+net.core.wmem_max = 33554432
+net.ipv4.tcp_rmem = 4096 87380 33554432
+net.ipv4.tcp_wmem = 4096 65536 33554432
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_fastopen = 3
+net.ipv4.ip_forward = 1
+EOF
+sysctl --system >/dev/null 2>&1 || true
+
 log "пакеты"
 apt-get update -y
 apt-get install -y --no-install-recommends \
@@ -142,6 +156,9 @@ server {
     ssl_certificate     /etc/ssl/vpn/${DOMAIN}.crt;
     ssl_certificate_key /etc/ssl/vpn/${DOMAIN}.key;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    # Буферы больших заголовков (Yandex CDN, облачные шлюзы).
+    client_header_buffer_size 16k;
+    large_client_header_buffers 8 64k;
     root /var/www/selfsteal;
     location / { try_files \$uri \$uri/ /index.html; }
 }

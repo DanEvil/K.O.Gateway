@@ -32,6 +32,7 @@ from app.services.sub_generator import detect_platform
 from app.services.subscription import ensure_customer_profiles
 from app.services import vless_links
 from app.services.tg_notifier import TelegramNotifier
+from app.services.mrtt_supervisor import start_mrtt_supervisor, stop_mrtt_supervisor
 from app.web.legacy_adapter import dispatch_aiohttp
 from app.web.middlewares.anti_abuse import AntiAbuseMiddleware
 from app.web.routes import api_admin, monitoring, pages
@@ -70,6 +71,15 @@ async def lifespan(app: FastAPI):
 
     await init_db()
     await health_checker.start()
+    # MRTT-сервер (обход белых списков через TURN звонков VK/MAX).
+    # Супервайзер с авторестартом: при падении процесса перезапускает с
+    # экспоненциальной задержкой. Не падает при ошибке — остальные каналы
+    # продолжают работать. Требует NET_ADMIN для TUN-интерфейса.
+    try:
+        app.state.mrtt_supervisor = await start_mrtt_supervisor(redis_client)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("mrtt: супервайзер не запущен, канал пропущен: %s", exc)
+        app.state.mrtt_supervisor = None
 
     async def _expiry_job() -> int:
         return await notify_expiring(notifier, redis_client)
@@ -169,6 +179,7 @@ async def lifespan(app: FastAPI):
     finally:
         scheduler.shutdown(wait=False)
         await health_checker.stop()
+        await stop_mrtt_supervisor()
         await notifier.close()
         await redis_client.aclose()
         log.info("background workers stopped")
@@ -305,6 +316,16 @@ def _wdtt_link_header(link: str) -> str:
     return base64.urlsafe_b64encode(link.encode("utf-8")).decode("ascii").rstrip("=")
 
 
+def _s3_config_header(payload: dict) -> str:
+    """Xray JSON for the iOS S3 engine as base64url without padding.
+
+    The config carries bucket keys, so it travels only in the HTTPS response
+    header and is never written to logs or to the public API.
+    """
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
 @app.get("/s/{token}", include_in_schema=False)
 async def smart_subscription(token: str, request: Request):
     requested = (request.query_params.get("platform") or "").lower()
@@ -343,6 +364,9 @@ async def smart_subscription(token: str, request: Request):
     wdtt_link = str(meta.get("wdtt_link") or "").strip()
     if wdtt_link.startswith("wdtt://"):
         headers["X-WDTT-Link"] = _wdtt_link_header(wdtt_link)
+    s3_config = meta.get("s3_config")
+    if isinstance(s3_config, dict) and s3_config.get("outbounds"):
+        headers["X-S3-Config"] = _s3_config_header(s3_config)
     return Response(
         body,
         media_type="application/json",

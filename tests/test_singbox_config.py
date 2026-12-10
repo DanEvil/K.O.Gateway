@@ -29,7 +29,8 @@ CFG = {
     "VLESS_XHTTP_HOST": "app.example.test",
     "VLESS_XHTTP_PORT": 443,
     "VLESS_XHTTP_PATH": "/xhttp",
-    "CDN_HOST": "cdn.example.test",
+    "CDN_HOST": "",
+    "VLESS_HOST": "ws.example.test",
     "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
@@ -281,7 +282,9 @@ def test_cloud_gateway_is_first_priority():
         assert gateway["server"] == "gw.example.test"
         assert gateway["transport"]["type"] == "http"
         assert gateway["connect_timeout"] == "2s"
-        assert gateway["multiplex"]["min_streams"] == 2
+        # Cloud gateway без multiplex и fragment (балансировщик рвёт их).
+        assert "multiplex" not in gateway
+        assert "fragment" not in gateway.get("tls", {})
 
 
 def test_dns_ads_nxdomain_and_static_hosts():

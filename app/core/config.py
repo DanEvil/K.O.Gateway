@@ -1,5 +1,6 @@
 """Конфигурация приложения. Все значения берутся из переменных окружения / файла .env."""
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import Field, TypeAdapter
@@ -288,6 +289,37 @@ VLESS_REALITY_XHTTP_INBOUND_TAG = os.getenv(
     "VLESS_REALITY_XHTTP_INBOUND_TAG", "vless-xhttp-reality-in"
 ).strip()
 VLESS_XHTTP_REMARK = os.getenv("VLESS_XHTTP_REMARK", "K.O. Gateway").strip()
+
+
+# ---------------------------------------------------------------------------
+# MRTT — туннель через TURN-серверы звонков VK и MAX
+# github.com/ttrroyy/MRTT — серверный бинарник mrtt-server (Go, pion/DTLS-SRTP)
+# Клиент маскирует трафик под медиапоток звонка, для оператора это обычный звонок VK/MAX.
+# ---------------------------------------------------------------------------
+MRTT_ENABLED = _as_bool("MRTT_ENABLED", False)
+MRTT_LISTEN = os.getenv("MRTT_LISTEN", "0.0.0.0:56000").strip()
+MRTT_LISTEN_RAW = os.getenv("MRTT_LISTEN_RAW", "").strip()  # raw-IP без DTLS (только TUN)
+MRTT_ADMIN_LISTEN = os.getenv("MRTT_ADMIN_LISTEN", "").strip()  # HTTPS admin API, пусто = выкл
+MRTT_ADMIN_TOKEN = os.getenv("MRTT_ADMIN_TOKEN", "").strip()  # 32 байта base64rawurl
+MRTT_ADMIN_CERT = os.getenv("MRTT_ADMIN_CERT", "").strip()
+MRTT_ADMIN_KEY = os.getenv("MRTT_ADMIN_KEY", "").strip()
+MRTT_PASSWORD = os.getenv("MRTT_PASSWORD", "").strip()  # пароль владельца
+MRTT_PASSWORD_FILE = os.getenv("MRTT_PASSWORD_FILE", "").strip()
+MRTT_CONFIG_DIR = os.getenv("MRTT_CONFIG_DIR", "/etc/mrtt").strip()
+MRTT_DNS = os.getenv("MRTT_DNS", "8.8.8.8").strip()
+MRTT_TUN_ADDR = os.getenv("MRTT_TUN_ADDR", "10.77.66.1/16").strip()
+MRTT_TUN_IFACE = os.getenv("MRTT_TUN_IFACE", "mrttraw0").strip()
+MRTT_NO_NAT = _as_bool("MRTT_NO_NAT", False)
+MRTT_TURN_BINDINGS = os.getenv("MRTT_TURN_BINDINGS", "").strip()  # JSON реестр привязок TURN
+MRTT_MAX_ACCOUNTS_DIR = os.getenv("MRTT_MAX_ACCOUNTS_DIR", "").strip()
+MRTT_MAX_KEY_FILE = os.getenv("MRTT_MAX_KEY_FILE", "").strip()
+MRTT_BIN = os.getenv("MRTT_BIN", "/usr/local/bin/mrtt-server").strip()
+MRTT_LINK_PREFIX = os.getenv("MRTT_LINK_PREFIX", "mrtt://").strip()
+MRTT_PUBLIC_HOST = os.getenv("MRTT_PUBLIC_HOST", "").strip()
+
+def validate() -> list[str]:
+    """Возвращает список ошибок конфигурации (пустой, если всё в порядке)."""
+    errors = []
 VLESS_XHTTP_SUB_PATHS = os.getenv("VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (OpenFlux)").strip()
 VLESS_XHTTP_OF_UUID = os.getenv("VLESS_XHTTP_OF_UUID", "").strip()
 OPENFLUX_INSTALL_URL = os.getenv("OPENFLUX_INSTALL_URL", "").strip()
@@ -307,9 +339,44 @@ YC_SERVERLESS_HOST = (
     .removeprefix("http://")
     .rstrip("/")
 )
-YC_SERVERLESS_PATH = os.getenv("YC_SERVERLESS_PATH", "/api/v1/sync").strip() or "/api/v1/sync"
+YC_SERVERLESS_PATH = os.getenv("YC_SERVERLESS_PATH", "/api/v1/stream").strip() or "/api/v1/stream"
 YC_SERVERLESS_UUID = os.getenv("YC_SERVERLESS_UUID", "").strip()
 YC_WARMUP_ENABLED = _as_bool("YC_WARMUP_ENABLED", True)
+
+# Российский CDN (EdgeCenter/Gcore): WS-вход, который балансировщик CDN
+# держит в белом списке оператора. Пустой CDN_HOST выключает маршрут.
+# CDN_WS_PATH — путь WS-инбаунда на NL-ноде за CDN.
+CDN_HOST = (
+    os.getenv("CDN_HOST", "")
+    .strip()
+    .removeprefix("https://")
+    .removeprefix("http://")
+    .rstrip("/")
+)
+CDN_WS_PATH = os.getenv("CDN_WS_PATH", "/cdn-stream-v1").strip() or "/cdn-stream-v1"
+
+# S3 Bypass (Xray-fedarisha): клиент складывает сессии в объектное хранилище
+# Timeweb Cloud, приёмник на NL-ноде вычитывает бакет. Android-клиент
+# (KOGateway/Rawline) понимает нативный outbound `s3bypass`; iOS получает
+# отдельный Xray-движок в PacketTunnel и ходит в него через loopback SOCKS.
+# Стандартный sing-box таких типов не знает, поэтому outbound снимается
+# перед `sing-box check` в sub_generator._stock_outbound_text.
+S3_BYPASS_ENABLED = _as_bool("S3_BYPASS_ENABLED", False)
+S3_ENDPOINT = os.getenv("S3_ENDPOINT", "").strip().rstrip("/")
+S3_BUCKET = os.getenv("S3_BUCKET", "").strip()
+S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "").strip()
+S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "").strip()
+S3_REGION = os.getenv("S3_REGION", "ru-1").strip() or "ru-1"
+# Корень бакета и сегмент клиента: объекты лежат в
+# <S3_PREFIX><S3_USER_ID>/sessions/<id>/. На приёмнике storage.prefix должен
+# совпадать с S3_PREFIX, а clients[].id — с S3_USER_ID.
+S3_PREFIX = os.getenv("S3_PREFIX", "wdtt/").strip()
+S3_USER_ID = os.getenv("S3_USER_ID", "main").strip() or "main"
+S3_SESSIONS_DIR = os.getenv("S3_SESSIONS_DIR", "sessions").strip() or "sessions"
+S3_POLL_INTERVAL_MS = _as_int("S3_POLL_INTERVAL_MS", 150)
+# Локальный SOCKS-порт Xray-движка в iOS PacketTunnel (outbound 0-s3-bypass).
+S3_IOS_SOCKS_PORT = _as_int("S3_IOS_SOCKS_PORT", 19002)
+
 # Статические IP для hosts-резолвера: домен подписки и произвольные пары JSON.
 SUBSCRIPTION_HOST_IP = os.getenv("SUBSCRIPTION_HOST_IP", "").strip()
 DNS_STATIC_HOSTS = os.getenv("DNS_STATIC_HOSTS", "").strip()
@@ -446,5 +513,16 @@ def validate() -> list[str]:
             DataEncryptor(DB_ENCRYPTION_KEY)
         except (ValueError, TypeError):
             errors.append("DB_ENCRYPTION_KEY некорректен — требуется ключ Fernet")
+
+    # MRTT: при включённом канале требуются бинарник, публичный хост и пароль.
+    if MRTT_ENABLED:
+        if not MRTT_BIN:
+            errors.append("MRTT_ENABLED=true, но MRTT_BIN не задан")
+        elif not Path(MRTT_BIN).is_file():
+            errors.append(f"MRTT бинарник не найден: {MRTT_BIN}")
+        if not MRTT_PUBLIC_HOST:
+            errors.append("MRTT_ENABLED=true, но MRTT_PUBLIC_HOST не задан")
+        if not MRTT_PASSWORD:
+            errors.append("MRTT_ENABLED=true, но MRTT_PASSWORD не задан")
 
     return errors

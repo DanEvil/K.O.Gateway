@@ -32,6 +32,8 @@ services:
       # Сборки APK с CI и загрузки из админки: ./downloads на хосте,
       # подхватываются без пересборки образа. Путь относителен project-directory.
       - ./downloads:/app/app/web/static/downloads
+    cap_add:
+      - NET_ADMIN
     logging:
       driver: json-file
       options:

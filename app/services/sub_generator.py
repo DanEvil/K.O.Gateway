@@ -59,6 +59,11 @@ STOCK_OUTBOUND_TYPES = {
     "tor", "tailscale", "selector", "urltest",
 }
 
+# V2Ray/Xray transports stock sing-box knows. Custom transports (`xhttp`,
+# `s3`, `s3bypass`, ...) are dropped only for the `sing-box check` pass; the
+# shipped profile still carries them for the app engine.
+STOCK_TRANSPORT_TYPES = {"http", "ws", "quic", "grpc", "httpupgrade"}
+
 ANDROID_PATTERNS = [r"KOGateway", r"Rawline", r"Android", r"OkHttp"]
 # Сильные маркеры Apple проверяются первыми: "RawlineIOS" содержит "Rawline",
 # а десктопный sing-box при этом обязан остаться Windows.
@@ -334,7 +339,7 @@ def _vless_xhttp(tag: str, cfg: Any, uuid: str | None = None) -> dict:
 
 
 def _vless_ws(tag: str, cfg: Any) -> dict | None:
-    host = _cfg_get(cfg, "CDN_HOST", "") or _cfg_get(cfg, "VLESS_HOST", "")
+    host = _cfg_get(cfg, "VLESS_HOST", "")
     if not host:
         return None
     return {
@@ -590,6 +595,84 @@ def _hysteria2_outbound(cfg: Any) -> dict | None:
     return outbound
 
 
+def _mrtt_outbound(cfg: Any) -> dict | None:
+    """MRTT — туннель через TURN-серверы звонков VK и MAX (github.com/ttrroyy/MRTT).
+
+    Нативный тип ``mrtt`` для RawlineCore (Android). Stock sing-box не знает
+    такого типа, поэтому outbound вырезается только на этапе ``sing-box check``;
+    клиентское приложение читает его как профиль MRTT.
+
+    Ссылка ``mrtt://host:port:password`` — параметры подключения к серверу.
+    Если MRTT_LINK_PREFIX задан, используется он вместо ``mrtt://``.
+    """
+    if not _cfg_get(cfg, "MRTT_ENABLED", False):
+        return None
+    listen = str(_cfg_get(cfg, "MRTT_LISTEN", "0.0.0.0:56000")).strip()
+    _, _, port = listen.rpartition(":")
+    try:
+        port = int(port or 56000)
+    except ValueError:
+        port = 56000
+    password = str(_cfg_get(cfg, "MRTT_PASSWORD", "")).strip()
+    if not listen or port < 1 or port > 65535:
+        return None
+    prefix = str(_cfg_get(cfg, "MRTT_LINK_PREFIX", "mrtt://")).strip()
+    public_host = str(_cfg_get(cfg, "MRTT_PUBLIC_HOST", "")).strip()
+    server = public_host or listen.rsplit(":", 1)[0]
+    # 0.0.0.0 не валиден для клиента — без публичного хоста MRTT не отдаётся.
+    if not server or server == "0.0.0.0":
+        return None
+    link = f"{prefix}{server}:{port}" + (f":{password}" if password else "")
+    return {
+        "type": "mrtt",
+        "tag": "0-mrtt",
+        "name": "MRTT (VK/MAX TURN)",
+        "server": server,
+        "server_port": port,
+        "link": link,
+        "password": password,
+        "connect_timeout": "2s",
+    }
+
+
+def _cdn_outbound(cfg: Any) -> dict | None:
+    """VLESS WS через российский CDN (EdgeCenter/Gcore).
+
+    CDN-домен входит в белые списки операторов, поэтому маршрут идёт первым.
+    TLS терминирует балансировщик CDN, до NL-ноды доходит чистый WS.
+    `tls.fragment` выключен: балансировщик отклоняет фрагментированный
+    ClientHello. Multiplex здесь не нужен — один WS-канал на соединение.
+    """
+    host = str(_cfg_get(cfg, "CDN_HOST", "")).strip()
+    if host.startswith(("http://", "https://")):
+        host = urlsplit(host).hostname or ""
+    host = host.rstrip("/")
+    uuid_value = str(_cfg_get(cfg, "VLESS_UUID", "")).strip()
+    if not host or not uuid_value:
+        return None
+    path = str(_cfg_get(cfg, "CDN_WS_PATH", "/cdn-stream-v1")).strip() or "/cdn-stream-v1"
+    return {
+        "type": "vless",
+        "tag": "0-ru-cdn",
+        "server": host,
+        "server_port": 443,
+        "uuid": uuid_value,
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": host,
+            "utls": {"enabled": True, "fingerprint": "chrome"},
+        },
+        "transport": {
+            "type": "ws",
+            "path": path,
+            "headers": {"Host": host},
+            "max_early_data": 2048,
+            "early_data_header_name": "Sec-WebSocket-Protocol",
+        },
+    }
+
+
 def _yc_serverless_outbound(cfg: Any) -> dict | None:
     """VLESS XHTTP через Yandex Serverless Container (вход из белых списков).
 
@@ -605,7 +688,7 @@ def _yc_serverless_outbound(cfg: Any) -> dict | None:
     uuid_value = str(_cfg_get(cfg, "YC_SERVERLESS_UUID", "")).strip()
     if not host or not uuid_value:
         return None
-    path = str(_cfg_get(cfg, "YC_SERVERLESS_PATH", "/api/v1/sync")).strip() or "/api/v1/sync"
+    path = str(_cfg_get(cfg, "YC_SERVERLESS_PATH", "/api/v1/stream")).strip() or "/api/v1/stream"
     return {
         "type": "vless",
         "tag": "0-yc-serverless",
@@ -626,8 +709,159 @@ def _yc_serverless_outbound(cfg: Any) -> dict | None:
     }
 
 
+S3_IOS_SOCKS_HOST = "127.0.0.1"
+S3_IOS_SOCKS_PORT = 19002
+
+
+def _s3_storage(cfg: Any) -> dict | None:
+    """storage-блок fedarisha: общий для Android- и iOS-движков.
+
+    Клиент пишет сессии в ``<prefix><user>/sessions/<id>/``. На приёмнике
+    ``storage.prefix`` обязан совпадать с корнем ``S3_PREFIX``, а
+    ``clients[].id`` — с ``S3_USER_ID``: в multi-user режиме fedarisha
+    берёт первый сегмент пути как префикс пользователя.
+    """
+    if not _cfg_get(cfg, "S3_BYPASS_ENABLED", False):
+        return None
+    endpoint = str(_cfg_get(cfg, "S3_ENDPOINT", "") or "").strip().rstrip("/")
+    if any(ch.isspace() for ch in endpoint):
+        return None
+    if endpoint and "://" not in endpoint:
+        endpoint = f"https://{endpoint}"
+    parsed = urlsplit(endpoint) if endpoint else None
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if "." not in parsed.hostname and parsed.hostname != "localhost":
+        return None
+    bucket = str(_cfg_get(cfg, "S3_BUCKET", "") or "").strip()
+    access_key = str(_cfg_get(cfg, "S3_ACCESS_KEY", "") or "").strip()
+    secret_key = str(_cfg_get(cfg, "S3_SECRET_KEY", "") or "").strip()
+    if not bucket or not access_key or not secret_key:
+        return None
+    region = str(_cfg_get(cfg, "S3_REGION", "ru-1") or "ru-1").strip() or "ru-1"
+    # Пустой S3_PREFIX — законное значение (корень бакета), поэтому здесь
+    # getattr, а не _cfg_get: тот подставляет default на пустую строку.
+    root = str(getattr(cfg, "S3_PREFIX", "wdtt/") or "").strip().strip("/")
+    user_id = str(getattr(cfg, "S3_USER_ID", "main") or "main").strip().strip("/")
+    prefix = "/".join(part for part in (root, user_id) if part)
+    sessions_dir = str(
+        getattr(cfg, "S3_SESSIONS_DIR", "sessions") or "sessions"
+    ).strip().strip("/") or "sessions"
+    return {
+        "type": "s3",
+        "endpoint": endpoint,
+        "region": region,
+        "bucket": bucket,
+        "prefix": f"{prefix}/" if prefix else "",
+        "sessionsDir": sessions_dir,
+        "accessKey": access_key,
+        "secretKey": secret_key,
+    }
+
+
+def _s3_poll_ms(cfg: Any) -> int:
+    try:
+        value = int(_cfg_get(cfg, "S3_POLL_INTERVAL_MS", 150) or 150)
+    except (TypeError, ValueError):
+        value = 150
+    return max(50, value)
+
+
+def _s3_bypass_outbound(cfg: Any) -> dict | None:
+    """Android: нативный outbound RawlineCore ``s3bypass``.
+
+    Rawline разбирает его как обычный outbound профиля и передаёт storage в
+    свой native carrier (``libs3bypass.so``). Ключи остаются в профиле, но
+    никогда не логируются.
+    """
+    storage = _s3_storage(cfg)
+    if not storage:
+        return None
+    return {
+        "type": "s3bypass",
+        "tag": "0-s3-bypass",
+        "name": "S3 Bypass",
+        "storage": storage,
+        "tuning": {"pollIntervalMs": _s3_poll_ms(cfg)},
+    }
+
+
+def _s3_ios_socks_outbound(cfg: Any) -> dict | None:
+    """iOS-слот: loopback SOCKS к Xray-движку в PacketTunnel.
+
+    Libbox не знает ``s3bypass``, поэтому профиль указывает на локальный
+    порт, который поднимает ``S3Engine`` по заголовку ``X-S3-Config``.
+    """
+    if not _s3_storage(cfg):
+        return None
+    host = str(
+        _cfg_get(cfg, "S3_IOS_SOCKS_HOST", S3_IOS_SOCKS_HOST) or S3_IOS_SOCKS_HOST
+    ).strip()
+    port = int(_cfg_get(cfg, "S3_IOS_SOCKS_PORT", S3_IOS_SOCKS_PORT) or S3_IOS_SOCKS_PORT)
+    return {
+        "type": "socks",
+        "tag": "0-s3-bypass",
+        "server": host,
+        "server_port": port,
+        "version": "5",
+    }
+
+
+def build_s3_engine_config(cfg: Any = None) -> dict | None:
+    """Xray-конфиг для iOS: socks-in на loopback + fedarisha-outbound.
+
+    Отдаётся приложению заголовком ``X-S3-Config`` (base64url JSON) и
+    запускается в PacketTunnel через LibXray. Маршрут всего трафика
+    замыкается на ``s3-bypass`` — приложение выбирает этот профиль только
+    когда sing-box отправил соединение в loopback SOCKS.
+    """
+    cfg = cfg or config
+    storage = _s3_storage(cfg)
+    if not storage:
+        return None
+    host = str(
+        _cfg_get(cfg, "S3_IOS_SOCKS_HOST", S3_IOS_SOCKS_HOST) or S3_IOS_SOCKS_HOST
+    ).strip()
+    port = int(_cfg_get(cfg, "S3_IOS_SOCKS_PORT", S3_IOS_SOCKS_PORT) or S3_IOS_SOCKS_PORT)
+    return {
+        "log": {"loglevel": "warning"},
+        "inbounds": [
+            {
+                "tag": "s3-socks",
+                "protocol": "socks",
+                "listen": host,
+                "port": port,
+                "settings": {"auth": "noauth", "udp": True},
+            }
+        ],
+        "outbounds": [
+            {
+                "tag": "s3-bypass",
+                "protocol": "fedarisha",
+                "settings": {
+                    "storage": storage,
+                    "tuning": {"pollIntervalMs": _s3_poll_ms(cfg)},
+                },
+            },
+            {"tag": "direct", "protocol": "freedom"},
+            {"tag": "block", "protocol": "blackhole"},
+        ],
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": [
+                {"type": "field", "network": "tcp,udp", "outboundTag": "s3-bypass"}
+            ],
+        },
+    }
+
+
 def _cloud_gateway_outbound(cfg: Any, host: str) -> dict | None:
-    """VLESS+XHTTP через облачный шлюз из белых списков (Yandex/VK Cloud)."""
+    """VLESS+XHTTP через облачный шлюз из белых списков (Yandex/VK Cloud).
+
+    TLS терминируется на балансировщике облачного шлюза, поэтому Reality,
+    fragment и multiplex здесь запрещены — балансировщик рвёт
+    фрагментированный ClientHello и multiplex с HTTP/2 конфликтует.
+    """
     host = (host or "").strip()
     uuid = _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or _cfg_get(cfg, "VLESS_UUID", "")
     if not host or not uuid:
@@ -643,20 +877,11 @@ def _cloud_gateway_outbound(cfg: Any, host: str) -> dict | None:
             "enabled": True,
             "server_name": host,
             "utls": {"enabled": True, "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized")},
-            "fragment": True,
-            "fragment_fallback_delay": "10ms",
         },
         "transport": {
             "type": "http",
             "path": _cfg_get(cfg, "VLESS_XHTTP_PATH", "/xhttp"),
             "host": [host],
-        },
-        "multiplex": {
-            "enabled": True,
-            "protocol": "h2mux",
-            "max_connections": 4,
-            "min_streams": 2,
-            "padding": True,
         },
     }
 
@@ -836,25 +1061,42 @@ def build_smart_subscription(
     personal_uuid = str((user or {}).get("vless_uuid") or "").strip()
 
     primary_tags: list[str] = []
-    # Yandex Serverless — первый приоритет для всех платформ: его домен
+
+    # Российский CDN (EdgeCenter/Gcore) — первый приоритет для всех платформ:
+    # его домен в белых списках операторов, поэтому urltest пробует его раньше
+    # остальных входов. Пустой CDN_HOST выключает маршрут.
+    cdn = _cdn_outbound(cfg)
+    if cdn and "cdn" not in excluded:
+        outbounds.append(cdn)
+        primary_tags.append("0-ru-cdn")
+
+    # Yandex Serverless — второй приоритет для всех платформ: его домен
     # *.containers.yandexcloud.net входит в белые списки операторов, поэтому
-    # под БС urltest должен пробовать его раньше прямых NL-входов.
+    # под БС urltest пробует его раньше прямых NL-входов.
     yc_serverless = _yc_serverless_outbound(cfg)
     if yc_serverless and "yc_serverless" not in excluded:
         outbounds.append(yc_serverless)
         primary_tags.append("0-yc-serverless")
 
-    bs_entry = _bs_entry_outbound(cfg, personal_uuid)
-    if bs_entry and "bs_entry" in excluded:
-        bs_entry = None
-    if bs_entry:
-        outbounds.append(bs_entry)
-        primary_tags.append("0-bs-entry")
+    # S3 Bypass (Timeweb Cloud): Android получает нативный тип RawlineCore,
+    # iOS — loopback SOCKS к Xray-движку, который PacketTunnel поднимает по
+    # заголовку X-S3-Config. Windows и stock-клиенты маршрут не видят.
+    if "s3_bypass" not in excluded:
+        if android:
+            s3_bypass = _s3_bypass_outbound(cfg)
+            if s3_bypass:
+                outbounds.append(s3_bypass)
+                primary_tags.append("0-s3-bypass")
+        elif platform == "ios":
+            s3_socks = _s3_ios_socks_outbound(cfg)
+            if s3_socks:
+                outbounds.append(s3_socks)
+                primary_tags.append("0-s3-bypass")
 
-    # WDTT is the operator's own protocol: keep it first in the selector when the
-    # customer has a panel link, so one subscription still carries the main node.
-    # Android reads the native `wdttplus` outbound; iOS reads the same engine
-    # through the extension's loopback SOCKS5 slot (Libbox has no wdttplus type).
+    # WDTT — собственный протокол оператора, второй выбор в auto-select:
+    # Android читает native `wdttplus`, iOS — тот же движок через loopback
+    # SOCKS5. Клиент без VK-хеша не подключится, поэтому ссылка без хешей
+    # сюда не доходит (resolve_wdtt_link вернёт её без outbound).
     wdtt_blocked = bool(excluded & {"wdtt", "wdttplus", "qwdtt"})
     if wdtt_link and not wdtt_blocked:
         if android:
@@ -866,6 +1108,13 @@ def build_smart_subscription(
             socks = _wdtt_socks_outbound(cfg)
             outbounds.append(socks)
             primary_tags.append(socks["tag"])
+
+    bs_entry = _bs_entry_outbound(cfg, personal_uuid)
+    if bs_entry and "bs_entry" in excluded:
+        bs_entry = None
+    if bs_entry:
+        outbounds.append(bs_entry)
+        primary_tags.append("0-bs-entry")
 
     if ranked_servers and "vless_reality" not in excluded:
         geo_outbound = _geo_node_outbound(ranked_servers[0], cfg)
@@ -888,6 +1137,11 @@ def build_smart_subscription(
     if hysteria2 and "hysteria2" not in excluded:
         outbounds.append(hysteria2)
         primary_tags.append("2-hysteria2")
+
+    mrtt = _mrtt_outbound(cfg)
+    if mrtt and "mrtt" not in excluded:
+        outbounds.append(mrtt)
+        primary_tags.append("0-mrtt")
 
     openflux = _openflux_outbound(cfg, openflux_link)
     if openflux and android and "openflux" not in excluded:
@@ -1159,18 +1413,16 @@ def _stock_outbound_text(text: str) -> str:
             if tag:
                 dropped.add(tag)
             continue
-        # Stock sing-box (включая 1.14) не знает XHTTP-транспорт, хотя Xray-
-        # клиенты (Happ, Xray-core) его понимают. Для проверки остального
-        # профиля вырезаем только этот outbound, как и нативные типы выше.
+        # Stock sing-box (включая 1.14) не знает XHTTP и S3-транспорты, хотя
+        # Xray-клиенты (Happ, RawlineCore) их понимают. Для проверки
+        # остального профиля вырезаем такой outbound, как и нативные типы.
         transport = outbound.get("transport")
-        if (
-            otype == "vless"
-            and isinstance(transport, dict)
-            and str(transport.get("type") or "").strip() == "xhttp"
-        ):
-            if tag:
-                dropped.add(tag)
-            continue
+        if isinstance(transport, dict):
+            transport_type = str(transport.get("type") or "").strip()
+            if transport_type and transport_type not in STOCK_TRANSPORT_TYPES:
+                if tag:
+                    dropped.add(tag)
+                continue
         kept.append(outbound)
     if not dropped:
         return text
@@ -1248,6 +1500,18 @@ class SubGenerator:
     def __init__(self, redis_client: redis.Redis):
         self.redis = redis_client
 
+    async def cdn_status(self) -> str:
+        """Значение health:cdn:status из Redis ("" — проверка ещё не бегала)."""
+        if self.redis is None:
+            return ""
+        try:
+            raw = await self.redis.get("health:cdn:status")
+        except Exception:
+            return ""
+        if raw is None:
+            return ""
+        return raw.decode() if isinstance(raw, bytes) else str(raw)
+
     async def disabled_protocols(self) -> set[str]:
         """Протоколы: отключённые health-checker'ом или вручную админом."""
         if self.redis is None:
@@ -1259,6 +1523,8 @@ class SubGenerator:
             except Exception:
                 continue
             names |= {item.decode() if isinstance(item, bytes) else str(item) for item in raw}
+        if (await self.cdn_status()).strip() == "0":
+            names.add("cdn")
         return names
 
     async def invalidate(self, token: str) -> None:
@@ -1357,6 +1623,19 @@ class SubGenerator:
                 log.debug("wdtt: vk_issued fallback failed for tg %s: %s", user.get("telegram_id"), exc)
             if not _wdtt_link_hashes(link):
                 # No hash yet: retry soon, the plugin may create one on first VLESS use.
+                # Пустой пул VK-токенов — не ошибка генерации: wdttplus просто
+                # не попадёт в профиль, трафик пойдёт через YC_SERVERLESS/OpenFlux.
+                try:
+                    from app.services.wdtt_manager import WDTTTokenManager
+
+                    if not await WDTTTokenManager(self.redis).has_available():
+                        log.info(
+                            "wdtt: нет свободных VK-токенов в пуле — wdttplus пропущен "
+                            "(останутся резервные каналы) для tg %s",
+                            user.get("telegram_id"),
+                        )
+                except Exception as exc:
+                    log.debug("wdtt: проверка пула VK-токенов не удалась: %s", exc)
                 ttl = 120
         if link and self.redis is not None:
             try:
@@ -1404,6 +1683,32 @@ class SubGenerator:
             variant = hashlib.sha256("|".join(profile_parts).encode("utf-8")).hexdigest()[:10]
         cache_key = f"sub:{token}:{platform}" + (f":{variant}" if variant else "")
         cache_key += f":{country}" if country else ""
+        # Падение CDN не должно отдавать 10 минут старый профиль с мёртвым
+        # первым маршрутом: статус входит в ключ, новый профиль придёт сразу.
+        cdn_down = (await self.cdn_status()).strip() == "0"
+        if cdn_down:
+            cache_key += ":cdn-down"
+        excluded = await self.disabled_protocols()
+        # МРТТ сломан — не отдаём канал, который не подключится.
+        # Супервайзер пишет статус в health:mrtt:supervisor и добавляет "mrtt"
+        # в protocols:disabled после 3 неудач, но мы проверяем здесь же, чтобы
+        # не ждать трёх циклов health-check (3 минуты).
+        if self.redis is not None and config.MRTT_ENABLED:
+            try:
+                raw = await self.redis.get("health:mrtt:supervisor")
+                if raw:
+                    state = json.loads(raw)
+                    if not state.get("running"):
+                        excluded.add("mrtt")
+                        log.debug("mrtt: исключён из подписки (supervisor: %s)", state.get("last_error", "не запущен"))
+            except (TypeError, ValueError, Exception):
+                pass
+        # iOS-движку Xray нужен полный конфиг, а не только флаг. Заголовок
+        # собирается на каждом запросе, поэтому кэш тела его не теряет.
+        if platform == "ios" and "s3_bypass" not in excluded and meta is not None:
+            engine = build_s3_engine_config(config)
+            if engine:
+                meta["s3_config"] = engine
         # Последний запрос подписки — для диагностической карточки фидбэка.
         if self.redis is not None and user and user.get("telegram_id"):
             try:
@@ -1425,7 +1730,6 @@ class SubGenerator:
                     # Link has its own Redis key, so a body hit costs one GET more.
                     meta["wdtt_link"] = await self.resolve_wdtt_link(user, platform)
                 return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
-        excluded = await self.disabled_protocols()
         cloud_host = await self.resolve_cloud_host(user)
         # AIVPN provisioning talks SSH to the node and must never sit in the
         # subscription path: with a hundred clients it turns refreshes into timeouts.
