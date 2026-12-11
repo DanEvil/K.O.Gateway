@@ -1,5 +1,5 @@
 /* Service worker: статика из кэша, API/подписки — всегда из сети. */
-const CACHE = 'ko-gateway-v6';
+const CACHE = 'ko-gateway-v7';
 const EMERGENCY_CACHE = 'ko-emergency-v1';
 const ASSETS = [
   '/static/style.css',
