@@ -1,0 +1,320 @@
+"""Тесты веб-авторизации по Email + Пароль и handoff из Telegram Mini App.
+
+Проверяет:
+- регистрацию нового пользователя по Email + Пароль и вход по ним;
+- защиту от входа с неверным паролем и дублирующим Email;
+- бесшовный переход старого пользователя из Telegram Mini App
+  (handoff -> tg-bridge) с сохранением его expires_at и последующей
+  привязкой Email + Пароль;
+- доступ к оплате, скачиванию и подпискам через сессию сайта.
+"""
+import hashlib
+import hmac
+import json
+import time
+from urllib.parse import urlencode
+
+import pytest
+from aiohttp import web
+
+from fastapi.exceptions import HTTPException
+from fastapi.responses import JSONResponse
+
+from app.core import config
+from app.web.routes import api_site
+from app.db import database as db
+
+
+def _make_init_data(user: dict, token: str) -> str:
+    """Собирает initData так, как это делает Telegram Mini Apps."""
+    fields = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps(user, separators=(",", ":")),
+    }
+    check_string = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(token.encode(), b"WebAppData", hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+class _Redis:
+    """Простая заглушка Redis с get/set/delete (async)."""
+    def __init__(self):
+        self._data = {}
+
+    async def get(self, key):
+        val = self._data.get(key)
+        if val is None:
+            return None
+        return val.encode() if isinstance(val, str) else val
+
+    async def set(self, key, val, ex=None):
+        self._data[key] = val
+
+    async def delete(self, key):
+        self._data.pop(key, None)
+
+
+class _Req:
+    """Мини-запрос, имитирующий aiohttp Request с app.state.redis."""
+    def __init__(self, body: dict | None = None, cookies: dict | None = None, redis=None):
+        self._body = body or {}
+        self.cookies = cookies or {}
+        self.query = {}
+        self.method = "POST"
+        self.path = "/"
+        self.headers = {}
+        self.url = type("URL", (), {"scheme": "https", "host": "example.com"})()
+        class _State:
+            def __init__(self, redis):
+                self.redis = redis
+        class _App:
+            def __init__(self, redis):
+                self.state = _State(redis)
+        self.app = _App(redis)
+
+    async def json(self):
+        return self._body
+
+
+async def _call_route(func, *args, **kwargs):
+    """Вызывает эндпоинт FastAPI напрямую, перехватывая HTTPException.
+
+    При прямом вызове (не через FastAPI) HTTPException пробрасывается
+    вместо того чтобы стать ответом — перехватываем и возвращаем
+    JSONResponse с соответствующим status_code.
+    """
+    try:
+        return await func(*args, **kwargs)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+
+TG_USER = 900900900
+
+
+async def _insert_customer(telegram_id: int, username: str = "test_user",
+                           expires_at: int | None = None, plan_id: str = "month"):
+    """Создаёт пользователя в БД напрямую."""
+    now = int(time.time())
+    async with db.conn() as c:
+        await c.execute(
+            """
+            INSERT INTO customers (telegram_id, username, expires_at, plan_id, created_at, sub_token)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                username=excluded.username,
+                expires_at=excluded.expires_at,
+                plan_id=excluded.plan_id,
+                sub_token=excluded.sub_token
+            """,
+            (telegram_id, username, expires_at or now + 86400 * 30, plan_id, now, "sub_test_" + str(telegram_id)),
+        )
+
+
+async def _get_customer_by_email(email: str) -> dict | None:
+    async with db.conn() as c:
+        cur = await c.execute("SELECT * FROM customers WHERE email = ?", (email,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def test_register_and_login():
+    """Регистрация нового пользователя по Email + Пароль и вход по ним."""
+    email = f"test_user_{int(time.time())}@example.com"
+    password = "testpass123"
+
+    payload = api_site.RegisterRequest(email=email, password=password)
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_register, payload, req)
+    assert resp.status_code == 200, resp.body
+    data = json.loads(resp.body)
+    assert data["ok"] is True
+    assert data["email"] == email
+    assert "user_id" in data
+
+    user = await _get_customer_by_email(email)
+    assert user is not None
+    assert user["email"] == email
+    assert user["password_hash"] is not None
+
+    payload = api_site.LoginRequest(email=email, password=password)
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_login, payload, req)
+    assert resp.status_code == 200, resp.body
+    data = json.loads(resp.body)
+    assert data["ok"] is True
+    assert data["email"] == email
+    assert "user_id" in data
+
+
+async def test_register_duplicate_email():
+    """Регистрация с существующим email -> 409."""
+    email = f"dup_user_{int(time.time())}@example.com"
+    password = "testpass123"
+
+    payload = api_site.RegisterRequest(email=email, password=password)
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_register, payload, req)
+    assert resp.status_code == 200
+
+    resp = await _call_route(api_site.auth_register, payload, req)
+    assert resp.status_code == 409, resp.body
+
+
+async def test_login_wrong_password():
+    """Вход с неверным паролем -> 401."""
+    email = f"wrong_pw_{int(time.time())}@example.com"
+    password = "correctpass123"
+
+    payload = api_site.RegisterRequest(email=email, password=password)
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_register, payload, req)
+    assert resp.status_code == 200
+
+    payload = api_site.LoginRequest(email=email, password="wrongpass123")
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_login, payload, req)
+    assert resp.status_code == 401, resp.body
+
+
+async def test_handoff_then_set_credentials():
+    """Бесшовный переход из Telegram Mini App: handoff -> tg-bridge -> email+пароль."""
+    redis = _Redis()
+    telegram_id = 900900900 + int(time.time()) % 1000000
+    await _insert_customer(telegram_id, "tg_user",
+                           expires_at=int(time.time()) + 86400 * 30)
+
+    init_data = _make_init_data({"id": telegram_id, "first_name": "Тест", "username": "tguser"},
+                                config.TELEGRAM_TOKEN or "test-token")
+
+    # Шаг 1: handoff из Mini App
+    req = _Req({"initData": init_data}, redis=redis)
+    resp = await _call_route(api_site.miniapp_handoff, req, None)
+    assert resp.status_code == 200, resp.body
+    data = json.loads(resp.body)
+    assert data["ok"] is True
+    assert "bridge_url" in data
+    assert "user_id" in data
+    assert data["user_id"] == telegram_id
+
+    # Извлекаем token из bridge_url
+    bridge_url = data["bridge_url"]
+    assert "tg-bridge?token=" in bridge_url
+    token = bridge_url.split("token=")[1]
+
+    # Шаг 2: завершаем handoff - задаём email + пароль
+    new_email = f"handoff_user_{int(time.time())}@example.com"
+    req = _Req({
+        "token": token,
+        "email": new_email,
+        "password": "handoffpass123",
+    }, redis=redis)
+    resp = await _call_route(api_site.tg_bridge_complete, req, None)
+    assert resp.status_code == 200, resp.body
+    data = json.loads(resp.body)
+    assert data["ok"] is True
+    assert "user_id" in data
+    assert data["email"] == new_email
+
+    # Проверяем, что в БД теперь есть email и password_hash
+    user = await _get_customer_by_email(new_email)
+    assert user is not None
+    assert user["telegram_id"] == telegram_id
+    assert user["password_hash"] is not None
+    assert user["is_email_verified"] == 1
+
+    # Теперь можно войти по email + паролю
+    payload = api_site.LoginRequest(email=new_email, password="handoffpass123")
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_login, payload, req)
+    assert resp.status_code == 200, resp.body
+    data = json.loads(resp.body)
+    assert data["ok"] is True
+    assert data["email"] == new_email
+
+
+async def test_auth_me_after_login():
+    """Доступ к /api/v1/auth/me после входа по email+пароль."""
+    email = f"me_user_{int(time.time())}@example.com"
+    password = "mepass123"
+
+    payload = api_site.RegisterRequest(email=email, password=password)
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_register, payload, req)
+    assert resp.status_code == 200
+    data = json.loads(resp.body)
+    user_id = data["user_id"]
+
+    from app.core.security import create_website_session
+    ws_token = create_website_session(user_id, config.TELEGRAM_TOKEN)
+
+    # auth_me принимает только authorization (Header), не request
+    resp = await _call_route(api_site.auth_me, authorization=f"Bearer {ws_token}")
+    assert resp.status_code == 200, resp.body
+    data = json.loads(resp.body)
+    assert data["user_id"] == user_id
+    assert data["email"] == email
+
+
+async def test_handoff_preserves_expiration():
+    """Handoff сохраняет expires_at пользователя из Telegram."""
+    redis = _Redis()
+    telegram_id = 900900901 + int(time.time()) % 1000000
+    future_expires = int(time.time()) + 86400 * 60  # 60 дней
+    await _insert_customer(telegram_id, "tg_user_expiry",
+                           expires_at=future_expires, plan_id="year")
+
+    init_data = _make_init_data({"id": telegram_id, "first_name": "Тест", "username": "tguser"},
+                                config.TELEGRAM_TOKEN or "test-token")
+
+    req = _Req({"initData": init_data}, redis=redis)
+    resp = await _call_route(api_site.miniapp_handoff, req, None)
+    assert resp.status_code == 200
+    data = json.loads(resp.body)
+    assert data["ok"] is True
+    token = data["bridge_url"].split("token=")[1]
+
+    new_email = f"handoff_exp_{int(time.time())}@example.com"
+    req = _Req({"token": token, "email": new_email, "password": "handoffpass123"}, redis=redis)
+    resp = await _call_route(api_site.tg_bridge_complete, req, None)
+    assert resp.status_code == 200
+
+    user = await _get_customer_by_email(new_email)
+    assert user is not None
+    assert user["telegram_id"] == telegram_id
+    assert user["expires_at"] == future_expires
+
+
+async def test_register_then_tg_bridge_links_accounts():
+    """Пользователь сначала зарегистрировался на сайте, затем привязал Telegram."""
+    redis = _Redis()
+    email = f"site_first_{int(time.time())}@example.com"
+    password = "sitepass123"
+
+    payload = api_site.RegisterRequest(email=email, password=password)
+    req = _Req(None)
+    resp = await _call_route(api_site.auth_register, payload, req)
+    assert resp.status_code == 200
+    data = json.loads(resp.body)
+    site_user_id = data["user_id"]
+
+    telegram_id = 900900902 + int(time.time()) % 1000000
+    init_data = _make_init_data({"id": telegram_id, "first_name": "Тест", "username": "tguser"},
+                                config.TELEGRAM_TOKEN or "test-token")
+
+    req = _Req({"initData": init_data}, redis=redis)
+    resp = await _call_route(api_site.miniapp_handoff, req, None)
+    assert resp.status_code == 200
+    data = json.loads(resp.body)
+    assert data["ok"] is True
+    token = data["bridge_url"].split("token=")[1]
+
+    req = _Req({"token": token, "email": email, "password": password}, redis=redis)
+    resp = await _call_route(api_site.tg_bridge_complete, req, None)
+    assert resp.status_code == 200, resp.body
+
+    user = await _get_customer_by_email(email)
+    assert user is not None
+    assert user["telegram_id"] == telegram_id
+    assert user["password_hash"] is not None

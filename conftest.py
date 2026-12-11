@@ -27,6 +27,16 @@ import db
 # Инициализируем схему один раз при импорте conftest (event loop pytest ещё не создан)
 asyncio.run(db.init_db())
 
+# Прогоняем Alembic-миграции, чтобы тестовая БД имела актуальную схему
+# (включая колонки email / password_hash / is_email_verified из 0012_email_auth).
+import os as _os
+from alembic.config import Config as _AlembicConfig
+from alembic import command as _alembic_command
+
+_alembic_cfg = _AlembicConfig("alembic.ini")
+_alembic_cfg.set_main_option("sqlalchemy.url", f"sqlite+aiosqlite:///{_os.environ['DB_PATH']}")
+_alembic_command.upgrade(_alembic_cfg, "head")
+
 # Windows-приложение (zapret/bypass) вынесено из backend-репозитория:
 # соответствующие тесты не собираем, чтобы не ломать сбор тестов бэкенда.
 collect_ignore = [
