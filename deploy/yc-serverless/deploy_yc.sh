@@ -2,7 +2,7 @@
 # Deploy the Xray XHTTP relay to Yandex Serverless Containers.
 #
 # Public side:  https://<container-id>.containers.yandexcloud.net (TLS by Yandex)
-# Inside:       VLESS XHTTP packet-up on :8080 -> NL Reality TCP/443
+# Inside:       VLESS XHTTP packet-up on :8080 -> NL Reality TCP (default 444)
 #
 # Required environment:
 #   YC_SERVERLESS_UUID   client UUID accepted by the container inbound
@@ -11,8 +11,11 @@
 #
 # Optional:
 #   NL_SHORT_ID          Reality short id (empty is allowed)
+#   NL_SNI               Reality serverName (default ya.ru)
 #   NL_HOST              NL node address (default 78.17.16.23)
-#   YC_SERVERLESS_PATH   XHTTP path (default /api/v1/sync)
+#   NL_PORT              NL Reality TCP port (default 444)
+#   YC_SERVERLESS_PATH   XHTTP path (default /api/v1/stream)
+#   XHTTP_MODE           XHTTP mode for container inbound (default packet-up)
 #   NAME                 container name (default ko-yc-serverless)
 #   REGISTRY_NAME        registry name (default ko-front)
 #   SA_ID                service account with container-registry.images.puller
@@ -24,13 +27,31 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
+# Ключи берём из .env репозитория; уже заданные переменные окружения приоритетнее.
+ENV_FILE="${ENV_FILE:-$(cd ../.. && pwd)/.env}"
+if [ -f "$ENV_FILE" ]; then
+  for key in YC_SERVERLESS_UUID YC_SERVERLESS_PATH NL_UUID NL_PUBLIC_KEY \
+             NL_SHORT_ID NL_SNI NL_HOST NL_PORT XHTTP_MODE \
+             NAME REGISTRY_NAME TAG SA_ID; do
+    if [ -z "${!key:-}" ] && grep -q "^${key}=" "$ENV_FILE" 2>/dev/null; then
+      value=$(grep "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d'=' -f2-)
+      value="${value%\"}"; value="${value#\"}"
+      value="${value%\'}"; value="${value#\'}"
+      export "$key=$value"
+    fi
+  done
+fi
+
 : "${YC_SERVERLESS_UUID:?YC_SERVERLESS_UUID is required}"
 : "${NL_UUID:?NL_UUID is required}"
 : "${NL_PUBLIC_KEY:?NL_PUBLIC_KEY is required}"
 
 NL_HOST="${NL_HOST:-78.17.16.23}"
+NL_PORT="${NL_PORT:-444}"
 NL_SHORT_ID="${NL_SHORT_ID:-}"
-YC_SERVERLESS_PATH="${YC_SERVERLESS_PATH:-/api/v1/sync}"
+NL_SNI="${NL_SNI:-ya.ru}"
+YC_SERVERLESS_PATH="${YC_SERVERLESS_PATH:-/api/v1/stream}"
+XHTTP_MODE="${XHTTP_MODE:-packet-up}"
 NAME="${NAME:-ko-yc-serverless}"
 REGISTRY_NAME="${REGISTRY_NAME:-ko-front}"
 TAG="${TAG:-$(date +%Y%m%d%H%M%S)}"
@@ -78,7 +99,7 @@ if [ -z "$SA_ID" ]; then
   exit 1
 fi
 
-ENV_SPEC="YC_SERVERLESS_UUID=${YC_SERVERLESS_UUID},NL_UUID=${NL_UUID},NL_PUBLIC_KEY=${NL_PUBLIC_KEY},NL_HOST=${NL_HOST},YC_SERVERLESS_PATH=${YC_SERVERLESS_PATH}"
+ENV_SPEC="YC_SERVERLESS_UUID=${YC_SERVERLESS_UUID},NL_UUID=${NL_UUID},NL_PUBLIC_KEY=${NL_PUBLIC_KEY},NL_HOST=${NL_HOST},NL_PORT=${NL_PORT},NL_SNI=${NL_SNI},YC_SERVERLESS_PATH=${YC_SERVERLESS_PATH},XHTTP_MODE=${XHTTP_MODE}"
 if [ -n "$NL_SHORT_ID" ]; then
   ENV_SPEC="${ENV_SPEC},NL_SHORT_ID=${NL_SHORT_ID}"
 fi
@@ -102,8 +123,10 @@ import sys, json
 data = json.load(sys.stdin)
 print(data.get('domain') or (data['id'] + '.containers.yandexcloud.net'))
 ")
+PUBLIC_URL="https://${DOMAIN}"
 echo
 echo "=== READY ==="
 echo "YC_SERVERLESS_HOST=${DOMAIN}"
+echo "YC_SERVERLESS_URL=${PUBLIC_URL}"
 echo "YC_SERVERLESS_PATH=${YC_SERVERLESS_PATH}"
 echo "YC_SERVERLESS_UUID=${YC_SERVERLESS_UUID}"

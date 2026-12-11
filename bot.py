@@ -127,50 +127,42 @@ async def _notify_no_vk_accounts_once() -> None:
         return
     _vk_no_accounts_notified = True
     await _notify_admin(
-        "⚠️ VK-аккаунты не заданы — VK-хеши (звонки) клиентам не создаются. "
-        "Добавьте профиль VK-аккаунта с cookies."
+        "⚠️ Пул VK-аккаунтов пуст — VK-хеши (звонки) клиентам не создаются. "
+        "Добавьте аккаунт в админке: VK-пул → «Добавить аккаунты»."
     )
 
 
-async def _pick_vk_account(server_id: int | None) -> dict | None:
-    """VK-аккаунт с наименьшим числом выданных хешей (по серверу, при равенстве — всего)."""
-    from app.db.database import list_vk_accounts, vk_issued_counts
+class _VKPoolNotifier:
+    """Адаптер TelegramNotifier -> _notify_admin для пула токенов."""
 
-    accounts = await list_vk_accounts()
-    if not accounts:
-        return None
-    counts_srv = await vk_issued_counts(server_id) if server_id else {}
-    counts_all = await vk_issued_counts(None)
-    return min(
-        accounts,
-        key=lambda a: (counts_srv.get(a["id"], 0), counts_all.get(a["id"], 0), a["id"]),
+    async def send_message(self, text: str) -> None:
+        await _notify_admin(text)
+
+
+def get_vk_token_manager():
+    """Менеджер пула с Redis и алертами админам (лениво, без глобального состояния)."""
+    from app.services.wdtt_manager import WDTTTokenManager
+
+    return WDTTTokenManager(
+        redis_client=globals().get("redis_client"),
+        notifier=_VKPoolNotifier(),
     )
 
 
 async def _create_vk_hash_rotated(client, server_id: int, pwd: str) -> str | None:
-    """Создаёт один VK-вызов через наименее загруженный VK-профиль.
+    """Создаёт один VK-вызов через пул ``vk_tokens`` (наименее загруженный).
 
-    Перед вызовом загружает cookies этого профиля в панель (POST vk/cookies)
-    и фиксирует выданный хеш в vk_issued. None при сбое.
+    Ошибка VK отправляет токен в 30-минутный карантин и передаёт вызов
+    резервному аккаунту; выданный хеш фиксируется в vk_issued. None, если
+    свободных токенов нет.
     """
-    from app.db.database import record_vk_issued
-
-    account = await _pick_vk_account(server_id)
-    if not account:
-        return None
-    try:
-        async with _vk_cookies_lock:
-            await client.set_vk_cookies(account["cookies"])
-            vk_hash = await client.create_vk_call(pwd)
-        for piece in client._clean_hash_pieces(vk_hash):
-            await record_vk_issued(server_id, account["id"], pwd, piece)
-        return vk_hash
-    except Exception as e:
-        _log.warning(
-            "VK-вызов через аккаунт #%s (%s) не удался: %s",
-            account["id"], account.get("label"), e,
-        )
-        return None
+    manager = get_vk_token_manager()
+    return await manager.issue_vk_hash(
+        client,
+        pwd,
+        server_id=server_id,
+        cookies_lock=_vk_cookies_lock,
+    )
 
 
 async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
@@ -179,7 +171,7 @@ async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
 
     - если задан WDTT_VK_HASH — ничего не делает (общий хеш задаётся при создании);
     - добивает недостающие хеши до target, каждый — с наименее загруженного
-      VK-аккаунта (ротация cookies в панели + запись в vk_issued);
+      VK-аккаунта пула ``vk_tokens`` (ротация cookies в панели + запись в vk_issued);
     - панель сама ограничивает максимум в 4 звонка на профиль (vkhash.Max).
 
     Сбой не прерывает выдачу — в ссылках останется плейсхолдер VK_HASH.
@@ -193,9 +185,8 @@ async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
         missing = max(0, target - len(existing))
         if missing <= 0:
             return
-        from app.db.database import list_vk_accounts
-
-        if not await list_vk_accounts():
+        capacity = await get_vk_token_manager().capacity()
+        if capacity["total"] == 0:
             await _notify_no_vk_accounts_once()
 
         new_hashes: list[str] = []

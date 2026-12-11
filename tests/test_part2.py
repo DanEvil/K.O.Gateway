@@ -282,7 +282,7 @@ def test_hysteria2_second_echelon_and_low_data_reject():
         HYSTERIA2_PASSWORD="secret",
         HYSTERIA2_OBFS="salamander",
         HYSTERIA2_OBFS_PASSWORD="obfs",
-        CDN_HOST="cdn.example.test",
+        CDN_HOST="",
     )
     profile = json.loads(sg.build_smart_subscription(
         "android", "K.O.", cfg=type("C", (), {k: v for k, v in cfg.items()})(),
@@ -299,7 +299,9 @@ def test_hysteria2_second_echelon_and_low_data_reject():
 
 
 def test_ios_ws_in_primary():
-    cfg = dict(CFG, CDN_HOST="cdn.example.test")
+    # r-vless-ws — легаси WS-вход через VLESS_HOST; российский CDN теперь
+    # отдельный маршрут 0-ru-cdn и проверяется в tests/test_cdn_route.py.
+    cfg = dict(CFG, CDN_HOST="", VLESS_HOST="ws.example.test")
     profile = json.loads(sg.build_smart_subscription(
         "ios", "K.O.", cfg=type("C", (), {k: v for k, v in cfg.items()})()
     ))

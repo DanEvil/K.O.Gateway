@@ -47,6 +47,10 @@ enum AppConfig {
     /// SOCKS5, который iOS-профиль (`outbound 1-wdtt`) ждёт от движка WDTT.
     static let wdttSocksAddr = "127.0.0.1:19001"
 
+    /// SOCKS5, который iOS-профиль (`outbound 0-s3-bypass`) ждёт от
+    /// Xray-движка с fedarisha-аутбаундом.
+    static let s3SocksAddr = "127.0.0.1:19002"
+
     private enum Key {
         static let subscriptionURL = "subscriptionURL"
         static let cachedConfig = "cachedConfigJSON"
@@ -58,6 +62,7 @@ enum AppConfig {
         static let trafficTotal = "trafficTotalBytes"
         static let wdttLink = "wdttLink"
         static let wdttEnabled = "wdttEnabled"
+        static let s3Config = "s3Config"
     }
 
     static var defaults: UserDefaults {
@@ -133,6 +138,37 @@ enum AppConfig {
         return fallback.path
     }
 
+    /// Полный Xray-конфиг для S3-движка из заголовка X-S3-Config.
+    /// Сервер кодирует его base64url без padding.
+    static var s3Config: String? {
+        get { defaults.string(forKey: Key.s3Config) }
+        set { defaults.set(newValue, forKey: Key.s3Config) }
+    }
+
+    /// Декодированный JSON конфига Xray (nil — заголовка не было).
+    static func s3EngineJSON() -> String? {
+        guard let raw = s3Config else { return nil }
+        return decodeS3Config(raw)
+    }
+
+    /// base64url (без padding) → JSON-строка Xray-конфига.
+    static func decodeS3Config(_ raw: String) -> String? {
+        guard !raw.isEmpty else { return nil }
+        var text = raw
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let padding = (4 - text.count % 4) % 4
+        if padding > 0 {
+            text += String(repeating: "=", count: padding)
+        }
+        guard let data = Data(base64Encoded: text),
+              let json = String(data: data, encoding: .utf8),
+              json.contains("\"outbounds\"") else {
+            return nil
+        }
+        return json
+    }
+
     static func daysLeft(now: Date = Date()) -> Int {
         guard expireTimestamp > 0 else { return 0 }
         let seconds = TimeInterval(expireTimestamp) - now.timeIntervalSince1970
@@ -166,7 +202,8 @@ enum AppConfig {
 
     static func effectiveConfigJSON() -> String? {
         guard let raw = cachedConfigJSON else { return nil }
-        let withWdtt = applyWDTTState(raw)
+        let withS3 = applyS3State(raw)
+        let withWdtt = applyWDTTState(withS3)
         return applyRoutingMode(withWdtt)
     }
 
@@ -194,6 +231,42 @@ enum AppConfig {
         }
         root["outbounds"] = cleaned
         if var route = root["route"] as? [String: Any], (route["final"] as? String) == "1-wdtt" {
+            route["final"] = "auto-select"
+            root["route"] = route
+        }
+        guard let output = try? JSONSerialization.data(withJSONObject: root, options: []),
+              let text = String(data: output, encoding: .utf8) else {
+            return configJSON
+        }
+        return text
+    }
+
+    /// Убирает loopback-слот `0-s3-bypass`, если сервер не прислал
+    /// X-S3-Config. Без конфига Xray-движок не поднимется, и urltest
+    /// потерял бы время на мёртвом SOCKS.
+    static func applyS3State(_ configJSON: String,
+                             enabled: Bool? = nil) -> String {
+        let active = enabled ?? (s3EngineJSON() != nil)
+        guard !active,
+              let data = configJSON.data(using: .utf8),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let outbounds = root["outbounds"] as? [[String: Any]] else {
+            return configJSON
+        }
+        var cleaned: [[String: Any]] = []
+        for var outbound in outbounds {
+            let tag = outbound["tag"] as? String
+            if tag == "0-s3-bypass" {
+                continue
+            }
+            if var children = outbound["outbounds"] as? [String] {
+                children.removeAll { $0 == "0-s3-bypass" }
+                outbound["outbounds"] = children
+            }
+            cleaned.append(outbound)
+        }
+        root["outbounds"] = cleaned
+        if var route = root["route"] as? [String: Any], (route["final"] as? String) == "0-s3-bypass" {
             route["final"] = "auto-select"
             root["route"] = route
         }

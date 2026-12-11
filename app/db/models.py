@@ -148,6 +148,30 @@ class PushSubscription(Base):
     created_at: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class VKToken(Base):
+    """VK-аккаунт пула: cookies либо access_token для создания звонков.
+
+    ``access_token`` хранится через EncryptedString (Fernet). ``assigned_users``
+    — сколько VK-звонков выдано через этот аккаунт; ``cooldown_until`` —
+    карантин после ошибки VK (флуд-контроль, капча, невалидная сессия).
+    """
+
+    __tablename__ = "vk_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    label: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    access_token: Mapped[str] = mapped_column(EncryptedString(), nullable=False)
+    auth_kind: Mapped[str] = mapped_column(Text, nullable=False, default="cookies")
+    assigned_users: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_users: Mapped[int] = mapped_column(Integer, nullable=False, default=12)
+    error_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
 class Promocode(Base):
     """Промокод: скидка процентом и/или бонусные дни."""
 

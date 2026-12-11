@@ -1205,6 +1205,181 @@ async def h_admin_backfill_vk(request: web.Request) -> web.Response:
     )
 
 
+# ---------- пул VK-токенов (админка) ----------
+
+VK_TOKEN_ADD_LIMIT = 100
+
+
+def _vk_token_public(token: dict) -> dict:
+    """Публичное представление токена: секрет не уходит в браузер."""
+    from app.db.database import VK_REAUTH_MARKER
+
+    secret = str(token.get("access_token") or "")
+    preview = (secret[:6] + "…") if len(secret) > 6 else ("•" * len(secret))
+    last_error = str(token.get("last_error") or "")
+    return {
+        "id": int(token["id"]),
+        "label": token.get("label") or "",
+        "auth_kind": token.get("auth_kind") or "cookies",
+        "assigned_users": int(token.get("assigned_users") or 0),
+        "max_users": int(token.get("max_users") or 0),
+        "error_count": int(token.get("error_count") or 0),
+        "cooldown_until": str(token.get("cooldown_until") or "") or None,
+        "is_active": bool(token.get("is_active")),
+        "last_used_at": str(token.get("last_used_at") or "") or None,
+        "last_error": last_error,
+        "needs_refresh": last_error.startswith(VK_REAUTH_MARKER),
+        "secret_preview": preview,
+    }
+
+
+def _vk_detect_auth_kind(secret: str) -> str:
+    """Прямой бессрочный токен VK (Kate Mobile / Android, scope=offline)."""
+    value = str(secret or "").strip()
+    return "token" if value.startswith(("vk1.a.", "vk1.")) else "cookies"
+
+
+def _parse_vk_token_lines(
+    raw_lines: list[str] | str, default_max_users: int
+) -> list[dict]:
+    """Строки ``label|cookies|max_users`` или прямой токен ``vk1.a....`` -> пул.
+
+    Строка без разделителя, начинающаяся с ``vk1.``, принимается как готовый
+    access_token и получает метку из хвоста токена — обмен cookies через
+    веб-сессию для неё не нужен.
+    """
+    if isinstance(raw_lines, str):
+        raw_lines = raw_lines.splitlines()
+    items: list[dict] = []
+    seen: set[str] = set()
+    for line in raw_lines[:VK_TOKEN_ADD_LIMIT]:
+        text = str(line or "").strip()
+        if not text or text.startswith("#"):
+            continue
+        parts = [part.strip() for part in text.split("|")]
+        if len(parts) < 2:
+            if _vk_detect_auth_kind(text) == "token":
+                label = f"vk-{text[-8:]}"
+                secret = text
+                max_users = default_max_users
+            else:
+                continue
+        else:
+            label = parts[0]
+            if len(parts) > 2 and parts[-1].isdigit():
+                secret = "|".join(parts[1:-1])
+                max_users = max(1, int(parts[-1]))
+            else:
+                secret = "|".join(parts[1:])
+                max_users = default_max_users
+        if not label or not secret or label in seen:
+            continue
+        seen.add(label)
+        items.append({
+            "label": label,
+            "access_token": secret,
+            "auth_kind": _vk_detect_auth_kind(secret),
+            "max_users": max_users,
+        })
+    return items
+
+
+async def h_admin_vk_tokens(request: web.Request) -> web.Response:
+    """GET /api/v1/admin/vk-tokens — пул аккаунтов, нагрузка, карантин. Только админ."""
+    uid = user_id_from_request(request)
+    deny = _admin_only(uid)
+    if deny:
+        return deny
+    from app.services.wdtt_manager import WDTTTokenManager
+
+    manager = WDTTTokenManager()
+    tokens = await manager.list_tokens()
+    return web.json_response({
+        "tokens": [_vk_token_public(token) for token in tokens],
+        "pool": await manager.capacity(),
+    })
+
+
+async def h_admin_vk_tokens_add(request: web.Request) -> web.Response:
+    """POST /api/v1/admin/vk-tokens — массово добавить аккаунты.
+
+    Тело: ``{"tokens": ["label|cookies", ...]}`` или ``{"text": "label|cookies\\n…"}``
+    и необязательный ``default_max_users``. Только админ.
+    """
+    uid = user_id_from_request(request)
+    deny = _admin_only(uid)
+    if deny:
+        return deny
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "bad json"}, status=400)
+    try:
+        default_max_users = int(body.get("default_max_users") or 12)
+    except (TypeError, ValueError):
+        default_max_users = 12
+    default_max_users = max(1, min(default_max_users, 10_000))
+    raw = body.get("tokens") or body.get("lines") or body.get("text") or ""
+    items = _parse_vk_token_lines(raw, default_max_users)
+    if not items:
+        return web.json_response(
+            {"error": "Добавьте строки вида «метка|cookies» или прямой токен vk1.a...."},
+            status=400,
+        )
+    from app.services.wdtt_manager import WDTTTokenManager
+
+    saved = await WDTTTokenManager().add_tokens(items, default_max_users=default_max_users)
+    log.info("api-admin tg=%s добавил VK-токенов в пул: %s", uid, len(saved))
+    return web.json_response({
+        "ok": True,
+        "added": len(saved),
+        "tokens": [_vk_token_public(token) for token in saved],
+    })
+
+
+async def _vk_token_id_from_body(request: web.Request) -> tuple[int | None, web.Response | None]:
+    try:
+        body = await request.json()
+        token_id = int(body.get("id"))
+    except Exception:
+        return None, web.json_response({"error": "bad json или id"}, status=400)
+    if token_id <= 0:
+        return None, web.json_response({"error": "bad id"}, status=400)
+    return token_id, None
+
+
+async def h_admin_vk_tokens_reset(request: web.Request) -> web.Response:
+    """POST /api/v1/admin/vk-tokens/reset {id} — снять карантин и обнулить ошибки."""
+    uid = user_id_from_request(request)
+    deny = _admin_only(uid)
+    if deny:
+        return deny
+    token_id, error = await _vk_token_id_from_body(request)
+    if error:
+        return error
+    from app.services.wdtt_manager import WDTTTokenManager
+
+    await WDTTTokenManager().reset(token_id)
+    log.info("api-admin tg=%s сбросил карантин VK-токена #%s", uid, token_id)
+    return web.json_response({"ok": True, "id": token_id})
+
+
+async def h_admin_vk_tokens_remove(request: web.Request) -> web.Response:
+    """POST /api/v1/admin/vk-tokens/remove {id} — убрать аккаунт из выдачи."""
+    uid = user_id_from_request(request)
+    deny = _admin_only(uid)
+    if deny:
+        return deny
+    token_id, error = await _vk_token_id_from_body(request)
+    if error:
+        return error
+    from app.services.wdtt_manager import WDTTTokenManager
+
+    await WDTTTokenManager().remove(token_id)
+    log.info("api-admin tg=%s снял VK-токен #%s с выдачи", uid, token_id)
+    return web.json_response({"ok": True, "id": token_id})
+
+
 # ---------- управление администраторами (через админ-панель) ----------
 
 async def h_admin_admins(request: web.Request) -> web.Response:
@@ -1412,6 +1587,10 @@ def register_v1_routes(app: web.Application, prefix: str = "/api/v1") -> None:
     app.router.add_post(f"{prefix}/admin/servers", h_admin_add_server)
     app.router.add_get(f"{prefix}/admin/installs", h_admin_installs)
     app.router.add_post(f"{prefix}/admin/backfill-vk", h_admin_backfill_vk)
+    app.router.add_get(f"{prefix}/admin/vk-tokens", h_admin_vk_tokens)
+    app.router.add_post(f"{prefix}/admin/vk-tokens", h_admin_vk_tokens_add)
+    app.router.add_post(f"{prefix}/admin/vk-tokens/reset", h_admin_vk_tokens_reset)
+    app.router.add_post(f"{prefix}/admin/vk-tokens/remove", h_admin_vk_tokens_remove)
     app.router.add_get(f"{prefix}/admin/admins", h_admin_admins)
     app.router.add_post(f"{prefix}/admin/admins", h_admin_add_admin)
     app.router.add_post(f"{prefix}/admin/admins/remove", h_admin_remove_admin)

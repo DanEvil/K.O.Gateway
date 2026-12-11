@@ -6,6 +6,7 @@ import time
 import uuid as uuid_module
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import URL, event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
@@ -480,7 +481,25 @@ async def init_db() -> None:
         vk_hash       TEXT NOT NULL,
         created_at    INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS vk_tokens (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        label          TEXT NOT NULL UNIQUE,
+        access_token   TEXT NOT NULL,
+        auth_kind      TEXT NOT NULL DEFAULT 'cookies',
+        assigned_users INTEGER NOT NULL DEFAULT 0,
+        max_users      INTEGER NOT NULL DEFAULT 12,
+        error_count    INTEGER NOT NULL DEFAULT 0,
+        cooldown_until DATETIME,
+        is_active      INTEGER NOT NULL DEFAULT 1,
+        created_at     DATETIME NOT NULL,
+        last_used_at   DATETIME,
+        last_error     TEXT
+        );
         """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_vk_tokens_active ON vk_tokens(is_active, cooldown_until)"
         )
         await db.execute("CREATE INDEX IF NOT EXISTS idx_vk_issued_server ON vk_issued(server_id, vk_account_id)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_vk_issued_user ON vk_issued(user_password)")
@@ -1728,6 +1747,228 @@ async def vk_hashes_for_user(user_password: str) -> list[str]:
             "SELECT vk_hash FROM vk_issued WHERE user_password = ? ORDER BY id", (user_password,)
         )).fetchall()
         return [r["vk_hash"] for r in rows]
+
+
+# ---------- пул VK-токенов (v2): нагрузка, карантин, ошибки ----------
+#
+# access_token — секрет Fernet (cookies JSON для auth_kind='cookies' или
+# access_token VK для auth_kind='token'). Время — naive UTC datetime: SQLite
+# и PostgreSQL сравнивают одинаково, без строковых сюрпризов.
+
+VK_TOKEN_COOLDOWN_SECONDS = 30 * 60
+VK_TOKEN_MAX_ERROR_LEN = 500
+# Метка «аккаунт разлогинился»: error_code 5/7 от VK API. Держится в
+# last_error, чтобы админка показала статус, а add_vk_tokens/reset сняли его.
+VK_REAUTH_MARKER = "[reauth]"
+VK_REAUTH_CODES = (5, 7)
+
+
+def _vk_utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _vk_encrypt(value: str) -> str:
+    return DataEncryptor(DB_ENCRYPTION_KEY).encrypt(value) or value
+
+
+def _vk_decrypt(value: str | None) -> str:
+    return DataEncryptor(DB_ENCRYPTION_KEY).decrypt(value) or ""
+
+
+def _vk_row(row) -> dict:
+    item = dict(row)
+    item["access_token"] = _vk_decrypt(item.get("access_token"))
+    item["is_active"] = bool(item.get("is_active", 0))
+    item["needs_refresh"] = str(item.get("last_error") or "").startswith(VK_REAUTH_MARKER)
+    return item
+
+
+async def add_vk_tokens(items: list[dict], default_max_users: int = 12) -> list[dict]:
+    """Массово добавить/обновить VK-аккаунты пула по label.
+
+    Повторная загрузка того же label обновляет секрет, лимит и снимает
+    карантин (удобно после перевыпуска cookies). Пустые label/секрет
+    отбрасываются.
+    """
+    saved: list[dict] = []
+    now = _vk_utcnow()
+    async with conn() as db:
+        for raw in items:
+            label = str(raw.get("label") or "").strip()
+            secret = str(raw.get("access_token") or raw.get("secret") or "").strip()
+            if not label or not secret:
+                continue
+            try:
+                max_users = int(raw.get("max_users") or default_max_users)
+            except (TypeError, ValueError):
+                max_users = default_max_users
+            max_users = max(1, min(max_users, 10_000))
+            auth_kind = str(raw.get("auth_kind") or "cookies").strip().lower()
+            if auth_kind not in ("cookies", "token"):
+                auth_kind = "cookies"
+            await db.execute(
+                "INSERT INTO vk_tokens "
+                "(label, access_token, auth_kind, assigned_users, max_users, error_count, "
+                " cooldown_until, is_active, created_at) "
+                "VALUES (?, ?, ?, 0, ?, 0, NULL, 1, ?) "
+                "ON CONFLICT(label) DO UPDATE SET "
+                " access_token = excluded.access_token, auth_kind = excluded.auth_kind, "
+                " max_users = excluded.max_users, is_active = 1, cooldown_until = NULL, "
+                " error_count = 0, last_error = NULL",
+                (label, _vk_encrypt(secret), auth_kind, max_users, now),
+            )
+            row = await (await db.execute(
+                "SELECT * FROM vk_tokens WHERE label = ?", (label,)
+            )).fetchone()
+            if row:
+                saved.append(_vk_row(row))
+    return saved
+
+
+async def list_vk_tokens(active_only: bool = False) -> list[dict]:
+    async with conn() as db:
+        query = "SELECT * FROM vk_tokens"
+        if active_only:
+            query += " WHERE is_active = 1"
+        query += " ORDER BY id"
+        rows = await (await db.execute(query)).fetchall()
+        return [_vk_row(row) for row in rows]
+
+
+async def get_vk_token(token_id: int) -> dict | None:
+    async with conn() as db:
+        row = await (await db.execute(
+            "SELECT * FROM vk_tokens WHERE id = ?", (int(token_id),)
+        )).fetchone()
+        return _vk_row(row) if row else None
+
+
+async def acquire_vk_token(exclude_ids: tuple[int, ...] = ()) -> dict | None:
+    """Занять слот у наименее загруженного токена (атомарно).
+
+    Кандидаты: active, карантин истёк, assigned_users < max_users. Сортировка
+    по доле загрузки, затем по абсолютной нагрузке и id. Инкремент условный:
+    параллельные воркеры не превысят max_users.
+    """
+    now = _vk_utcnow()
+    excluded = tuple(int(x) for x in exclude_ids if x is not None)
+    for _ in range(3):
+        placeholders = ""
+        params: list = [now]
+        if excluded:
+            placeholders = " AND id NOT IN (" + ",".join("?" for _ in excluded) + ")"
+            params.extend(excluded)
+        async with conn() as db:
+            row = await (await db.execute(
+                "SELECT * FROM vk_tokens "
+                "WHERE is_active = 1 AND (cooldown_until IS NULL OR cooldown_until <= ?) "
+                "AND assigned_users < max_users" + placeholders +
+                " ORDER BY (CAST(assigned_users AS REAL) / max_users) ASC, "
+                "assigned_users ASC, id ASC LIMIT 1",
+                tuple(params),
+            )).fetchone()
+            if not row:
+                return None
+            token_id = int(row["id"])
+            cursor = await db.execute(
+                "UPDATE vk_tokens SET assigned_users = assigned_users + 1, last_used_at = ? "
+                "WHERE id = ? AND assigned_users < max_users",
+                (now, token_id),
+            )
+            if int(getattr(cursor, "rowcount", 0) or 0) == 1:
+                fresh = await (await db.execute(
+                    "SELECT * FROM vk_tokens WHERE id = ?", (token_id,)
+                )).fetchone()
+                return _vk_row(fresh) if fresh else None
+        # Гонка: слот заняли между SELECT и UPDATE — пробуем следующего.
+    return None
+
+
+async def release_vk_token(token_id: int) -> None:
+    async with conn() as db:
+        await db.execute(
+            "UPDATE vk_tokens SET assigned_users = "
+            "CASE WHEN assigned_users > 0 THEN assigned_users - 1 ELSE 0 END "
+            "WHERE id = ?",
+            (int(token_id),),
+        )
+
+
+async def quarantine_vk_token(
+    token_id: int,
+    message: str = "",
+    cooldown_seconds: int = VK_TOKEN_COOLDOWN_SECONDS,
+) -> None:
+    """Увеличить error_count и поставить токен на паузу (по умолчанию 30 мин)."""
+    until = _vk_utcnow() + timedelta(seconds=max(60, int(cooldown_seconds)))
+    async with conn() as db:
+        await db.execute(
+            "UPDATE vk_tokens SET error_count = error_count + 1, cooldown_until = ?, "
+            "last_error = ? WHERE id = ?",
+            (until, str(message)[:VK_TOKEN_MAX_ERROR_LEN], int(token_id)),
+        )
+
+
+async def mark_vk_token_reauth(token_id: int, error_code: int, message: str = "") -> None:
+    """Сессия VK истекла: до замены токена аккаунт не выдаётся клиентам.
+
+    ``error_code`` 5/7 означает, что cookies/токен больше не авторизуют
+    запросы. Выводим аккаунт из пула и оставляем метку, по которой админка
+    показывает «нужно обновить». add_vk_tokens/reset_vk_token возвращают
+    запись в строй после перевыпуска секрета.
+    """
+    note = f"{VK_REAUTH_MARKER} error_code: {int(error_code)}"
+    if message:
+        note += f": {str(message)[:VK_TOKEN_MAX_ERROR_LEN]}"
+    now = _vk_utcnow()
+    async with conn() as db:
+        await db.execute(
+            "UPDATE vk_tokens SET is_active = 0, cooldown_until = ?, "
+            "error_count = error_count + 1, last_error = ? WHERE id = ?",
+            (now, note[:VK_TOKEN_MAX_ERROR_LEN], int(token_id)),
+        )
+
+
+async def reset_vk_token(token_id: int) -> None:
+    """Снять карантин, обнулить ошибки и вернуть токен в пул."""
+    async with conn() as db:
+        await db.execute(
+            "UPDATE vk_tokens SET cooldown_until = NULL, error_count = 0, "
+            "last_error = NULL, is_active = 1 WHERE id = ?",
+            (int(token_id),),
+        )
+
+
+async def deactivate_vk_token(token_id: int) -> None:
+    """Убрать токен из выдачи, сохранив историю выданных хешей."""
+    async with conn() as db:
+        await db.execute(
+            "UPDATE vk_tokens SET is_active = 0, cooldown_until = NULL WHERE id = ?",
+            (int(token_id),),
+        )
+
+
+async def vk_token_capacity() -> dict:
+    """Сводка пула: всего/активных/доступных слотов и суммарная ёмкость."""
+    now = _vk_utcnow()
+    async with conn() as db:
+        row = await (await db.execute(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active, "
+            "COALESCE(SUM(CASE WHEN is_active = 1 "
+            "  AND (cooldown_until IS NULL OR cooldown_until <= ?) THEN 1 ELSE 0 END), 0) AS ready, "
+            "COALESCE(SUM(CASE WHEN is_active = 1 THEN assigned_users ELSE 0 END), 0) AS assigned, "
+            "COALESCE(SUM(CASE WHEN is_active = 1 THEN max_users ELSE 0 END), 0) AS capacity "
+            "FROM vk_tokens",
+            (now,),
+        )).fetchone()
+    return {
+        "total": int(row["total"] or 0),
+        "active": int(row["active"] or 0),
+        "ready": int(row["ready"] or 0),
+        "assigned": int(row["assigned"] or 0),
+        "capacity": int(row["capacity"] or 0),
+    }
 
 
 # ---------- коды привязки сайта ----------

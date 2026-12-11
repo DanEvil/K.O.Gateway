@@ -1,0 +1,55 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "s3-in",
+      "protocol": "fedarisha",
+      "settings": {
+        "storage": {
+          "type": "s3",
+          "bucket": "REPLACE_BUCKET",
+          "endpoint": "https://s3.twcstorage.ru",
+          "region": "ru-1",
+          "accessKey": "REPLACE_ACCESS_KEY",
+          "secretKey": "REPLACE_SECRET_KEY",
+          "prefix": "wdtt/",
+          "sessionsDir": "sessions"
+        },
+        "tuning": {
+          "pollIntervalMs": 150,
+          "writeIntervalMs": 100,
+          "idleTimeoutSec": 300,
+          "maxFileSizeBytes": 4194304
+        },
+        "clients": [
+          {
+            "id": "main",
+            "email": "main"
+          }
+        ]
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom"
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole"
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {
+        "type": "field",
+        "network": "tcp,udp",
+        "outboundTag": "direct"
+      }
+    ]
+  }
+}

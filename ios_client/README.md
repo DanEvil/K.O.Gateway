@@ -14,6 +14,10 @@
 - WDTT: ключ `wdtt://` из заголовка `X-WDTT-Link`; Go-движок `WdttCore.xcframework`
   поднимается в расширении и слушает SOCKS5 `127.0.0.1:19001` — профиль
   отправляет туда `socks`-outbound `1-wdtt`.
+- S3 Bypass: конфиг Xray из заголовка `X-S3-Config`; движок `S3Core.xcframework`
+  (Xray-core с протоколом `fedarisha`) слушает SOCKS5 `127.0.0.1:19002` —
+  профиль отправляет туда `socks`-outbound `0-s3-bypass`. Так маршрут
+  работает на iOS, хотя Libbox не знает тип `s3bypass`.
 - Кэш сырого конфига в App Group `group.ru.yourdomain.rawline`.
 - Два режима маршрутизации: «РФ» (правила `direct` из конфига) и «Мир»
   (правила `direct` вырезаются, финал — `auto-select`).
@@ -36,6 +40,7 @@ ios_client/
 │   │   └── Assets.xcassets
 │   ├── PacketTunnel/               # Network Extension
 │   │   ├── PacketTunnelProvider.swift
+│   │   ├── S3Engine.swift          # Xray + fedarisha → SOCKS 19002
 │   │   ├── TunnelPlatformInterface.swift
 │   │   ├── RunBlocking.swift
 │   │   ├── Info.plist
@@ -47,29 +52,36 @@ ios_client/
 ├── scripts/
 │   ├── build_libbox.sh             # сборка Libbox.xcframework
 │   ├── build_wdtt.sh               # сборка WdttCore.xcframework (Go + gomobile)
+│   ├── build_s3core.sh             # сборка S3Core.xcframework (Xray + fedarisha)
 │   ├── configure_signing.py        # bundle id, App Group, профили
 │   └── make_app_icon.py            # генерация AppIcon-1024.png
-└── wdtt/                           # Go-движок WDTT (gomobile, не входит в приложение напрямую)
-    ├── engine.go                   # core.Start, netstack, мост, SOCKS5
-    ├── link.go                     # парсер wdtt:// (colon и base64 JSON)
-    └── socks.go                    # CONNECT + UDP ASSOCIATE
+├── wdtt/                           # Go-движок WDTT (gomobile, не входит в приложение напрямую)
+│   ├── engine.go                   # core.Start, netstack, мост, SOCKS5
+│   ├── link.go                     # парсер wdtt:// (colon и base64 JSON)
+│   └── socks.go                    # CONNECT + UDP ASSOCIATE
+└── s3/                             # Go-обёртка Xray для S3 Bypass (gomobile)
+    ├── engine.go                   # Start/Stop + serial.LoadJSONConfig
+    └── go.mod                      # replace на Fedarisha/Xray-core-fedarisha
 ```
 
 ## Локальная сборка
 
-Нужны macOS, Xcode 15.4, Go 1.25+ и XcodeGen.
+Нужны macOS, Xcode 15.4, Go 1.27+ и XcodeGen.
 
 ```bash
 brew install xcodegen
 bash ios_client/scripts/build_libbox.sh      # соберёт Libbox.xcframework (5–15 мин)
 bash ios_client/scripts/build_wdtt.sh        # соберёт WdttCore.xcframework
+bash ios_client/scripts/build_s3core.sh      # соберёт S3Core.xcframework
 cd ios_client
 xcodegen generate
 open RawlineIOS.xcodeproj
 ```
 
 `Libbox.xcframework` не хранится в репозитории: CI собирает его из
-`SagerNet/sing-box` тега `v1.12.8` тем же скриптом.
+`SagerNet/sing-box` тега `v1.12.8` тем же скриптом. `S3Core.xcframework`
+собирается из форка `Fedarisha/Xray-core-fedarisha` (тег `v26.9.9-1.0.1fed`,
+закреплён pseudo-version в `ios_client/s3/go.mod`).
 
 ## Подпись
 
@@ -120,8 +132,9 @@ open RawlineIOS.xcodeproj
 
 1. Пользователь вставляет ссылку из бота (кнопка «Добавить ссылку подписки»).
 2. `SubscriptionManager.refresh()` делает GET с `x-hwid` и UA клиента.
-3. Тело ответа сохраняется в App Group как есть, из заголовков берутся срок и
-   трафик.
+3. Тело ответа сохраняется в App Group как есть, из заголовков берутся срок,
+   трафик, `X-WDTT-Link` и `X-S3-Config` (base64url JSON Xray-конфига для
+   S3-движка).
 4. При старте туннеля `PacketTunnelProvider` читает конфиг из
    `protocolConfiguration.providerConfiguration["configContent"]`, применяет
    выбранный режим маршрутизации и поднимает `LibboxBoxService`.

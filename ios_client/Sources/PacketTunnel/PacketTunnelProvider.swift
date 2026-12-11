@@ -14,11 +14,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var platformInterface: TunnelPlatformInterface?
     private var didSetup = false
     private var wdttActiveLink: String?
+    private let s3Engine = S3Engine()
 
     override func startTunnel(options: [String: NSObject]?) async throws {
         LibboxClearServiceError()
         let config = try resolveConfig(options)
         startWdtt(from: options)
+        startS3(from: options)
         try setupLibbox()
         LibboxSetMemoryLimit(true)
         do {
@@ -35,6 +37,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func stopTunnel(with reason: NEProviderStopReason) async {
         writeMessage("tunnel stopping, reason: \(reason.rawValue)")
+        s3Engine.stop()
         wdttQueue.async { [weak self] in
             WdttStop()
             self?.wdttActiveLink = nil
@@ -53,6 +56,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let link = (object["wdttLink"] as? String) ?? AppConfig.wdttLink ?? ""
             let root = (object["wdttConfigRoot"] as? String) ?? AppConfig.wdttConfigRoot
             applyWdtt(enabled: enabled, link: link, configRoot: root)
+            let s3Raw = (object["s3Config"] as? String) ?? AppConfig.s3Config ?? ""
+            applyS3(rawConfig: s3Raw)
         }
         guard (object["reload"] as? Bool) == true,
               let config = object["configContent"] as? String,
@@ -123,6 +128,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.wdttActiveLink = nil
                 self.writeMessage("wdtt engine failed: \(WdttLastError())")
             }
+        }
+    }
+
+    // MARK: - S3 engine
+
+    private func startS3(from options: [String: NSObject]?) {
+        let conf = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+        let raw = (options?["s3Config"] as? String)
+            ?? (conf?["s3Config"] as? String)
+            ?? AppConfig.s3Config
+            ?? ""
+        applyS3(rawConfig: raw)
+    }
+
+    /// `rawConfig` — base64url из заголовка X-S3-Config; пустая строка
+    /// выключает маршрут.
+    private func applyS3(rawConfig: String) {
+        let json = AppConfig.decodeS3Config(rawConfig)
+        s3Engine.apply(json)
+        if json == nil {
+            writeMessage("s3 engine disabled: no config")
         }
     }
 

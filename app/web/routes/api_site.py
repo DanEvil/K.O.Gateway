@@ -495,6 +495,66 @@ async def tg_bridge_page(
 
 # ---------- completar handoff (API, вызывается из JS на странице tg-bridge) ----------
 
+# ---------- привязка email + пароль для пользователя из Telegram ----------
+
+@router.post("/api/v1/auth/set-credentials")
+async def auth_set_credentials(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> JSONResponse:
+    """Привязать Email + Пароль к уже авторизованному веб-пользователю.
+
+    Используется тем, кто перешёл из Telegram Mini App по tg-bridge и ещё
+    не задал Email + Пароль для прямого входа на сайт.
+    Требует активной веб-сессии (HttpOnly cookie ksid).
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad json"}, status_code=400)
+
+    token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="Authorization required")
+
+    user_id = verify_website_session(token, config.TELEGRAM_TOKEN)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid session")
+
+    email = str(body.get("email") or "").strip().lower()
+    password = str(body.get("password") or "")
+
+    if not email or not EMAIL_RE.match(email):
+        return JSONResponse(
+            {"error": "Некорректный email"}, status_code=400
+        )
+    if len(password) < PASSWORD_MIN_LEN:
+        return JSONResponse(
+            {"error": f"Пароль должен быть не менее {PASSWORD_MIN_LEN} символов"},
+            status_code=400,
+        )
+
+    # Проверяем, что email ещё не занят другим пользователем
+    existing = await _get_user_by_email(email)
+    if existing and int(existing["telegram_id"]) != user_id:
+        return JSONResponse(
+            {"error": "Этот email уже используется другим аккаунтом"},
+            status_code=409,
+        )
+
+    # Убеждаемся, что у пользователя есть telegram_id (он есть у всех, кто пришёл из Telegram)
+    user = await _get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    password_hash = hash_password(password)
+    await _update_user_email_and_password(user_id, email, password_hash)
+
+    return JSONResponse({"ok": True, "user_id": user_id, "email": email})
+
+
+# ---------- completar handoff (API, вызывается из JS на странице tg-bridge) ----------
+
 @router.post("/api/v1/auth/tg-bridge/complete")
 async def tg_bridge_complete(
     request: Request,

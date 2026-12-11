@@ -19,7 +19,7 @@
         "network": "xhttp",
         "xhttpSettings": {
           "path": "${YC_SERVERLESS_PATH}",
-          "mode": "packet-up"
+          "mode": "${XHTTP_MODE}"
         }
       }
     }
@@ -31,7 +31,7 @@
         "vnext": [
           {
             "address": "${NL_HOST}",
-            "port": 443,
+            "port": "${NL_PORT}",
             "users": [
               {
                 "id": "${NL_UUID}",
@@ -46,7 +46,7 @@
         "network": "tcp",
         "security": "reality",
         "realitySettings": {
-          "serverName": "ya.ru",
+          "serverName": "${NL_SNI}",
           "fingerprint": "chrome",
           "publicKey": "${NL_PUBLIC_KEY}",
           "shortId": "${NL_SHORT_ID}",

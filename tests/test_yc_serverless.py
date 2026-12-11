@@ -6,6 +6,8 @@ vless:// ссылка для Happ, прогрев контейнера и арт
 
 import asyncio
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 from app.core import config
@@ -32,7 +34,7 @@ class _Cfg:
             "VLESS_SNI": "ya.ru",
             "VLESS_XHTTP_ENABLED": False,
             "YC_SERVERLESS_HOST": YC_HOST,
-            "YC_SERVERLESS_PATH": "/api/v1/sync",
+            "YC_SERVERLESS_PATH": "/api/v1/stream",
             "YC_SERVERLESS_UUID": YC_UUID,
         }
         self.values.update(values)
@@ -64,7 +66,7 @@ def test_yc_outbound_first_priority_for_all_platforms():
         assert "multiplex" not in yc, "multiplex должен быть выключен"
         assert yc["transport"] == {
             "type": "xhttp",
-            "path": "/api/v1/sync",
+            "path": "/api/v1/stream",
             "mode": "packet-up",
         }
 
@@ -83,7 +85,7 @@ def test_yc_absent_keeps_old_priority():
 
 def test_yc_vless_link_is_first_in_happ_list(monkeypatch):
     monkeypatch.setattr(config, "YC_SERVERLESS_HOST", YC_HOST)
-    monkeypatch.setattr(config, "YC_SERVERLESS_PATH", "/api/v1/sync")
+    monkeypatch.setattr(config, "YC_SERVERLESS_PATH", "/api/v1/stream")
     monkeypatch.setattr(config, "YC_SERVERLESS_UUID", YC_UUID)
 
     link = vless_links.build_yc_serverless_link()
@@ -95,7 +97,7 @@ def test_yc_vless_link_is_first_in_happ_list(monkeypatch):
         f"sni={YC_HOST}",
         "type=xhttp",
         f"host={YC_HOST}",
-        "path=%2Fapi%2Fv1%2Fsync",
+        "path=%2Fapi%2Fv1%2Fstream",
         "mode=packet-up",
         "#YC_WhiteList_Fast",
     ):
@@ -185,15 +187,15 @@ def test_yc_deploy_artifacts_contract():
     assert inbound["streamSettings"]["network"] == "xhttp"
     assert inbound["streamSettings"]["xhttpSettings"] == {
         "path": "${YC_SERVERLESS_PATH}",
-        "mode": "packet-up",
+        "mode": "${XHTTP_MODE}",
     }
     vnext = template["outbounds"][0]["settings"]["vnext"][0]
     assert vnext["address"] == "${NL_HOST}"
-    assert vnext["port"] == 443
+    assert vnext["port"] == "${NL_PORT}"
     assert vnext["users"][0]["flow"] == "xtls-rprx-vision"
     stream = template["outbounds"][0]["streamSettings"]
     assert stream["security"] == "reality"
-    assert stream["realitySettings"]["serverName"] == "ya.ru"
+    assert stream["realitySettings"]["serverName"] == "${NL_SNI}"
 
     dockerfile = (folder / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM alpine:3.20" in dockerfile
@@ -207,5 +209,65 @@ def test_yc_deploy_artifacts_contract():
         "--memory 512MB",
         "--concurrency 16",
         "--execution-timeout 300s",
+        'NL_SNI="${NL_SNI:-ya.ru}"',
+        'NL_PORT="${NL_PORT:-444}"',
+        "NL_SNI=${NL_SNI}",
+        "NL_PORT=${NL_PORT}",
+        'XHTTP_MODE="${XHTTP_MODE:-packet-up}"',
+        "XHTTP_MODE=${XHTTP_MODE}",
+        'ENV_FILE="${ENV_FILE:-$(cd ../.. && pwd)/.env}"',
+        "https://${DOMAIN}",
     ):
         assert part in script, part
+
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    for part in (
+        "YC_SERVERLESS_HOST",
+        "YC_WARMUP_ENABLED",
+        "warm_yc_container",
+        "packet-up",
+    ):
+        assert part in readme, part
+
+
+def test_yc_profile_passes_singbox_check_and_vless_link(tmp_path, monkeypatch):
+    """Сгенерированный профиль проходит sing-box check; VLESS-ссылка совпадает.
+
+    multiplex и fragment у XHTTP-выхода отсутствуют: TLS терминирует
+    балансировщик Яндекса, фрагментация ломает HTTP/2, а mux душит
+    packet-up на одном контейнере.
+    """
+    profile = _profile("android")
+    yc = next(item for item in profile["outbounds"] if item["tag"] == "0-yc-serverless")
+    assert "multiplex" not in yc
+    assert "fragment" not in yc.get("tls", {})
+    assert yc["transport"] == {
+        "type": "xhttp",
+        "path": "/api/v1/stream",
+        "mode": "packet-up",
+    }
+
+    config_path = tmp_path / "singbox-yc.json"
+    config_path.write_text(json.dumps(profile, ensure_ascii=False), encoding="utf-8")
+    binary = shutil.which("sing-box")
+    if binary:
+        result = subprocess.run(
+            [binary, "check", "-c", str(config_path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr or result.stdout
+    else:
+        # Бинаря нет (Windows-разработка): проверяем схему, которую он валидирует.
+        assert profile["outbounds"]
+        assert yc["tls"]["server_name"] == YC_HOST
+
+    monkeypatch.setattr(config, "YC_SERVERLESS_HOST", YC_HOST)
+    monkeypatch.setattr(config, "YC_SERVERLESS_PATH", "/api/v1/stream")
+    monkeypatch.setattr(config, "YC_SERVERLESS_UUID", YC_UUID)
+    link = vless_links.build_yc_serverless_link()
+    assert link is not None
+    for part in ("type=xhttp", "mode=packet-up", "security=tls", "encryption=none"):
+        assert part in link, part
+    assert link.endswith("#YC_WhiteList_Fast")

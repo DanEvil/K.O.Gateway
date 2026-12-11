@@ -774,6 +774,18 @@ class PromoCreateRequest(BaseModel):
     expires_at: int = 0
 
 
+class VKTokenAddRequest(BaseModel):
+    """Аккаунты VK: строки cookies (remixsid) или прямой токен vk1.a...."""
+
+    tokens: list[str] = Field(default_factory=list)
+    text: str | None = Field(default=None, max_length=200_000)
+    default_max_users: int = Field(default=12, ge=1, le=10_000)
+
+
+class VKTokenIdRequest(BaseModel):
+    id: int = Field(gt=0)
+
+
 class CompensateRequest(BaseModel):
     days: int = Field(default=1, ge=1, le=365)
     user_ids: list[int] = Field(default_factory=list)
@@ -794,6 +806,71 @@ async def admin_events(request: Request, admin_id: int = Depends(require_admin))
 @router.get("/promocodes")
 async def admin_promocodes(request: Request, admin_id: int = Depends(require_admin)) -> dict:
     return {"promocodes": await db_repo.list_promocodes(limit=200)}
+
+
+@router.get("/vk-tokens")
+async def admin_vk_tokens(request: Request, admin_id: int = Depends(require_admin)) -> dict:
+    """Пул VK Creator: аккаунты, нагрузка, карантин, флаг «нужно обновить»."""
+    from app.services.wdtt_manager import WDTTTokenManager
+    from app.web.routes.api_v1 import _vk_token_public
+
+    manager = WDTTTokenManager()
+    return {
+        "tokens": [_vk_token_public(token) for token in await manager.list_tokens()],
+        "pool": await manager.capacity(),
+    }
+
+
+@router.post("/vk-tokens")
+async def admin_vk_tokens_add(
+    payload: VKTokenAddRequest,
+    request: Request,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    """Сохранить cookies или прямой бессрочный токен vk1.a.... (панель VK Creator)."""
+    from app.services.wdtt_manager import WDTTTokenManager
+    from app.web.routes.api_v1 import _parse_vk_token_lines, _vk_token_public
+
+    raw = payload.text or "\n".join(payload.tokens)
+    items = _parse_vk_token_lines(raw, payload.default_max_users)
+    if not items:
+        raise HTTPException(
+            status_code=400,
+            detail="Добавьте строку «метка|cookies» или прямой токен vk1.a....",
+        )
+    saved = await WDTTTokenManager().add_tokens(
+        items, default_max_users=payload.default_max_users
+    )
+    log.info("api-admin tg=%s сохранил VK-аккаунтов: %s", admin_id, len(saved))
+    return {
+        "ok": True,
+        "added": len(saved),
+        "tokens": [_vk_token_public(token) for token in saved],
+    }
+
+
+@router.post("/vk-tokens/reset")
+async def admin_vk_tokens_reset(
+    payload: VKTokenIdRequest,
+    request: Request,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    from app.services.wdtt_manager import WDTTTokenManager
+
+    await WDTTTokenManager().reset(payload.id)
+    return {"ok": True}
+
+
+@router.post("/vk-tokens/remove")
+async def admin_vk_tokens_remove(
+    payload: VKTokenIdRequest,
+    request: Request,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    from app.services.wdtt_manager import WDTTTokenManager
+
+    await WDTTTokenManager().remove(payload.id)
+    return {"ok": True}
 
 
 @router.post("/promocodes")

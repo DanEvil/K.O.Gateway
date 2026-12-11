@@ -64,6 +64,9 @@ targets:
       - framework: Frameworks/WdttCore.xcframework
         embed: true
         codeSign: true
+      - framework: Frameworks/S3Core.xcframework
+        embed: true
+        codeSign: true
 
 schemes:
   RawlineIOS:

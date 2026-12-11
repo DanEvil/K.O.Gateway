@@ -194,22 +194,76 @@ curl -s -A 'sing-box 1.11' https://m.ko-gateway.ru/s/<token>?platform=android | 
 
 ## Резерв без VM (Yandex Serverless Container)
 
-Если VM нет, разверните `deploy/yc-xhttp-front` (нужен `yc` и аккаунт
-Yandex Cloud). Контейнер терминирует TLS на
-`https://<id>.containers.yandexcloud.net`, проксирует XHTTP на NL и отдаёт
-`/s/`, `/api/`, `/static/`, `/connect/` с бота. В боте:
+`deploy/yc-serverless` поднимает в Yandex Cloud Xray-контейнер, который
+терминирует TLS на `https://<id>.containers.yandexcloud.net`, принимает
+VLESS XHTTP `packet-up` и уходит на NL Reality `78.17.16.23:443`. Бот ставит
+этот выход первым в `auto-select` (тег `0-yc-serverless`), а health-checker
+каждые 4 минуты прогревает контейнер, чтобы клиент не ловил холодный старт.
+
+```bash
+cd deploy/yc-serverless
+export YC_SERVERLESS_UUID=<uuid-клиента>
+export NL_UUID=<NODE_UUID с ноды>
+export NL_PUBLIC_KEY=<REALITY_PUBLIC_KEY>
+export NL_SHORT_ID=<REALITY_SHORT_ID>
+export NL_SNI=<DOMAIN>
+./deploy_yc.sh
+```
+
+Скрипт печатает домен контейнера; в `.env` на боте:
 
 ```
-VLESS_XHTTP_ENABLED=true
-VLESS_XHTTP_HOST=<id>.containers.yandexcloud.net
-VLESS_XHTTP_PORT=443
-VLESS_XHTTP_PATH=/xhttp
-VLESS_XHTTP_OF_PATH=/xhttp-of
-SUB_RULESET_BASE=https://<id>.containers.yandexcloud.net
+YC_SERVERLESS_HOST=<id>.containers.yandexcloud.net
+YC_SERVERLESS_PATH=/api/v1/stream
+YC_SERVERLESS_UUID=<uuid-клиента>
+YC_WARMUP_ENABLED=true
 ```
 
-Это медленнее VM, но тоже проходит БС и не требует российского сервера.
-Подробности — в `deploy/yc-xhttp-front/README.md`.
+Пустой `YC_SERVERLESS_HOST` выключает ветку. Подробности, проверка подписки и
+ограничения — в `deploy/yc-serverless/README.md`.
+
+## S3 Bypass (протокол fedarisha)
+
+Резервный маршрут без собственного TCP-входа: Xray-клиент складывает поток в
+бакет Timeweb Cloud, приёмник на NL-ноде читает бакет и выходит в интернет.
+Для оператора это HTTPS к `s3.twcstorage.ru`, то есть обычный российский
+объектный сервис; своего порта на NL у маршрута нет.
+
+Как устроено:
+
+- `fedarisha`-сессии живут в `<S3_PREFIX><S3_USER_ID>/sessions/<id>/`;
+  на приёмнике `storage.prefix = S3_PREFIX`, а `clients[].id = S3_USER_ID`.
+- Android (KOGateway/Rawline) получает нативный outbound `s3bypass` с
+  `storage` и `tuning` — его читает RawlineCore.
+- iOS не умеет `s3bypass`: PacketTunnel поднимает `S3Core.xcframework`
+  (Xray-core fedarisha) с SOCKS-инбаундом `127.0.0.1:19002`, а профиль
+  отправляет туда обычный `socks`-outbound `0-s3-bypass`. Параметры едут
+  заголовком `X-S3-Config` (base64url JSON).
+- Stock-клиенты и Windows маршрут не видят; перед `sing-box check` outbound
+  вырезается по `type`.
+
+`.env` на боте:
+
+```
+S3_BYPASS_ENABLED=true
+S3_ENDPOINT=https://s3.twcstorage.ru
+S3_BUCKET=<bucket>
+S3_ACCESS_KEY=<key>
+S3_SECRET_KEY=<secret>
+S3_REGION=ru-1
+S3_PREFIX=wdtt/
+S3_USER_ID=main
+S3_SESSIONS_DIR=sessions
+S3_POLL_INTERVAL_MS=150
+S3_IOS_SOCKS_PORT=19002
+```
+
+Приёмник — Xray из ветки Fedarisha с inbound-протоколом `fedarisha`
+(`clients: [{id: "<S3_USER_ID>"}]`, `storage.prefix = S3_PREFIX`).
+Готовый конфиг и systemd-юнит: `deploy/fedarisha/` (`server.json.example`,
+`xray-fedarisha.service`, пошаговая установка в `README.md`).
+Health-checker проверяет доступность `S3_ENDPOINT:443` и снимает маршрут
+после трёх сбоев, как у остальных протоколов.
 
 ## Что нужно от оператора
 

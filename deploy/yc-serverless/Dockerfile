@@ -22,4 +22,6 @@ COPY config.template.json /etc/xray/config.template.json
 EXPOSE 8080
 
 # Yandex passes the relay credentials as container environment variables.
-CMD ["/bin/sh", "-c", "envsubst < /etc/xray/config.template.json > /etc/xray/config.json && exec /usr/local/bin/xray run -c /etc/xray/config.json"]
+# envsubst renders the template, then the NL port is normalised to a JSON number
+# because Xray rejects a quoted uint16.
+CMD ["/bin/sh", "-c", "envsubst < /etc/xray/config.template.json | sed -E 's/(\"port\": )\"([0-9]+)\"/\\1\\2/' > /etc/xray/config.json && exec /usr/local/bin/xray run -c /etc/xray/config.json"]

@@ -32,6 +32,7 @@
 - AIVPN — нативный outbound `aivpn`, Base64URL JSON без padding; мёртвый ключ в подписку не попадает;
 - RU exit `4-ru-exit` — только ручной выбор и RU-маршрут (флаг `RU_EXIT_ENABLED`), UUID у каждого клиента свой;
 - резервы: VLESS WS, TrustTunnel, S3 Bypass, AmneziaWG, AnyTLS, DNSTT + `EXTRA_SINGBOX_OUTBOUNDS`;
+- MRTT — нативный outbound `mrtt` (DTLS-SRTP через TURN звонков VK/MAX), добавляется супервайзером с авторестартом;
 - маршрут: RU-домены/GeoIP RU/RU-приложения → RU-плечо или direct, реклама и BitTorrent режутся, остальное → `auto-select`.
 
 ## 3. Каналы и через что ходят
@@ -42,6 +43,7 @@
 | VLESS XHTTP | TLS/XHTTP на NL | работает | напрямую нет; через YC-контейнер да |
 | Hysteria2 | UDP на NL | если включён | режется |
 | WDTT | VK TURN-релей → NL | работает, нужен VK-хэш | негарантированно, зависит от релея/оператора |
+| MRTT | DTLS-SRTP через TURN звонков VK/MAX | — | выглядит как звонок VK/MAX, под БС |
 | OpenFlux | Yandex Docs (`openflux`/`openfluxkey`) | работает | проходит, но медленно |
 | S3/TrustTunnel/AmneziaWG/AnyTLS/DNSTT | серверные резервы | если настроены | по-разному, не основной путь |
 | BS entry | VLESS Reality RU → WireGuard → NL | — | да (Yandex Cloud ASN), не развёрнуто |

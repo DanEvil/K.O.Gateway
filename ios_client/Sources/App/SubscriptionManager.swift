@@ -36,6 +36,7 @@ final class SubscriptionManager: ObservableObject {
     @Published var routingMode: RoutingMode = AppConfig.routingMode
     @Published private(set) var wdttLink: String = AppConfig.wdttLink ?? ""
     @Published var wdttEnabled: Bool = AppConfig.wdttEnabled
+    @Published private(set) var s3Config: String = AppConfig.s3Config ?? ""
 
     private let logger = Logger(subsystem: "ru.yourdomain.rawline", category: "Subscription")
     private var tunnelManager: NETunnelProviderManager?
@@ -279,6 +280,14 @@ final class SubscriptionManager: ObservableObject {
             AppConfig.wdttLink = nil
             wdttLink = ""
         }
+        if let rawS3 = headers.value(forHTTPHeaderField: "X-S3-Config"), !rawS3.isEmpty {
+            AppConfig.s3Config = rawS3
+            s3Config = rawS3
+        } else if !s3Config.isEmpty {
+            // Сервер выключил S3-маршрут: профиль соберётся без него.
+            AppConfig.s3Config = nil
+            s3Config = ""
+        }
         guard let userinfo = headers.value(forHTTPHeaderField: "Subscription-Userinfo") else {
             return
         }
@@ -351,6 +360,7 @@ final class SubscriptionManager: ObservableObject {
             "routingMode": routingMode.rawValue,
             "wdttEnabled": wdttEnabled,
             "wdttLink": wdttLink,
+            "s3Config": s3Config,
         ]
         manager.protocolConfiguration = proto
 
@@ -383,6 +393,7 @@ final class SubscriptionManager: ObservableObject {
             "wdttEnabled": wdttEnabled,
             "wdttLink": wdttLink,
             "wdttConfigRoot": AppConfig.wdttConfigRoot,
+            "s3Config": s3Config,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         do {

@@ -43,6 +43,8 @@ dist/
 
 # Project-specific
 cookies-vk.json
+key.json
+*.json
 orig_web_app.py
 OpenFlux/
 Android/
