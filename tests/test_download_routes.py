@@ -24,6 +24,17 @@ async def test_download_apk_is_attachment_with_android_mime():
     assert Path(pages.APK_PATH).stat().st_size > 0
 
 
+def test_download_routes_allow_head():
+    """HEAD нужен для превью ссылок: иначе запрос проваливается в legacy 404."""
+    allowed = {
+        route.path: route.methods
+        for route in pages.router.routes
+        if getattr(route, "path", "").startswith("/download/")
+    }
+    assert allowed["/download/apk"] == {"GET", "HEAD"}
+    assert allowed["/download/windows"] == {"GET", "HEAD"}
+
+
 async def test_download_windows_is_attachment_zip():
     response = await pages.download_windows()
     headers = {k.lower(): v for k, v in response.headers.items()}

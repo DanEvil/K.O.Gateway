@@ -225,13 +225,13 @@ def _binary_response(path: Path, media_type: str, filename: str) -> FileResponse
     )
 
 
-@router.get("/download/apk", include_in_schema=False)
+@router.api_route("/download/apk", methods=["GET", "HEAD"], include_in_schema=False)
 async def download_apk() -> FileResponse:
     """APK K.O. Gateway с MIME application/vnd.android.package-archive."""
     return _binary_response(APK_PATH, APK_MEDIA_TYPE, APK_NAME)
 
 
-@router.get("/download/windows", include_in_schema=False)
+@router.api_route("/download/windows", methods=["GET", "HEAD"], include_in_schema=False)
 async def download_windows() -> FileResponse:
     """Windows-сборка архивом: MIME application/zip + attachment."""
     return _binary_response(WINDOWS_ZIP_PATH, "application/zip", WINDOWS_ZIP_NAME)
