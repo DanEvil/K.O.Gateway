@@ -71,6 +71,20 @@ def test_wdtt_outbound_defaults_and_bad_links():
     assert out["hashes"] == "h1"
 
 
+def test_wdtt_outbound_parses_qwdtt_export():
+    """Android-подписка может принести qwdtt://config?… — поля те же."""
+    link = (
+        "qwdtt://config?peer=78.17.16.23%3A56000&pass=pw&hashes=h1%2Ch2"
+        "&mode=raw&raw_port=56003&workers=18&obfs=video"
+    )
+    assert sg._wdtt_link_hashes(link) == ["h1", "h2"]
+    out = sg._wdtt_outbound_from_link(link)
+    assert out["peer"] == "78.17.16.23:56000"
+    assert out["password"] == "pw" and out["hashes"] == "h1,h2"
+    assert out["raw_port"] == 56003
+    assert out["engine"] == "qwdtt" and out["legacy"] is True
+
+
 def test_wdtt_link_hash_injection_keeps_name():
     link = "wdtt://9.9.9.9:56000:56001:9000:pw:VK_HASH#Moscow"
     assert sg._wdtt_link_hashes(link) == []

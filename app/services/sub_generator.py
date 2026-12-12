@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import redis.asyncio as redis
 
@@ -57,13 +57,26 @@ def _wdtt_link_body(link: str) -> tuple[str, str, str] | None:
     return (body, sep, name) if body else None
 
 
+def _wdtt_qwdtt_query(link: str) -> dict[str, str] | None:
+    """Поля ``qwdtt://config?...`` (Android-экспорт Rawline) как словарь."""
+    text = str(link or "").strip()
+    if not text.startswith("qwdtt://config?"):
+        return None
+    parsed = parse_qs(urlsplit(text).query)
+    return {key: values[0] for key, values in parsed.items() if values}
+
+
 def _wdtt_link_hashes(link: str) -> list[str]:
     """Реальные VK-хэши из wdtt:// ссылки (colon-формат панели или base64 JSON).
 
     Colon-формат встречается в двух нарезках — с raw-портом и без, — поэтому
     хэш всегда берём как последнее поле перед ``#``. Для base64 смотрим ключ
-    ``hash``. Ошибки разбора не поднимаем: пустой список = «хэшей нет».
+    ``hash``, для ``qwdtt://config?`` — параметр ``hashes``. Ошибки разбора
+    не поднимаем: пустой список = «хэшей нет».
     """
+    qwdtt = _wdtt_qwdtt_query(link)
+    if qwdtt is not None:
+        return _wdtt_hash_pieces(qwdtt.get("hashes") or "")
     split = _wdtt_link_body(link)
     if split is None:
         return []
@@ -129,6 +142,23 @@ def wdtt_workers() -> int:
 
 def _wdtt_link_parts(link: str) -> dict[str, str] | None:
     """Разложить ``wdtt://`` ссылку (colon или base64 JSON) на поля."""
+    qwdtt = _wdtt_qwdtt_query(link)
+    if qwdtt is not None:
+        peer = str(qwdtt.get("peer") or "").strip()
+        host, _sep, dtls = peer.rpartition(":")
+        if not host:
+            host, dtls = peer, ""
+        if not host:
+            return None
+        dtls = dtls or "56000"
+        return {
+            "ip": host,
+            "dtls": dtls,
+            "raw": str(qwdtt.get("raw_port") or _wdtt_raw_port(dtls)),
+            "local": str(qwdtt.get("socks_port") or ""),
+            "pass": str(qwdtt.get("pass") or ""),
+            "hash": str(qwdtt.get("hashes") or ""),
+        }
     split = _wdtt_link_body(link)
     if split is None:
         return None
@@ -202,6 +232,8 @@ def _wdtt_outbound_from_link(link: str) -> dict | None:
         local_port = 9000
     split = _wdtt_link_body(link)
     name = unquote(split[2]) if split and split[1] else ""
+    if not name:
+        name = unquote(str((_wdtt_qwdtt_query(link) or {}).get("name") or ""))
     outbound: dict[str, Any] = {
         "type": "wdttplus",
         "tag": WDTT_OUTBOUND_TAG,
