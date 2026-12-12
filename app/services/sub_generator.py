@@ -38,9 +38,11 @@ MAX_CUSTOM_DOMAINS = 20
 def _wdtt_hash_pieces(value: str) -> list[str]:
     """Кусочки VK-хэша: пустые и плейсхолдер панели ``VK_HASH`` отбрасываем."""
     out: list[str] = []
+    seen: set[str] = set()
     for piece in str(value or "").split(","):
         piece = piece.strip()
-        if piece and piece.upper() != "VK_HASH":
+        if piece and piece.upper() != "VK_HASH" and piece not in seen:
+            seen.add(piece)
             out.append(piece)
     return out
 
