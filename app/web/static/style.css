@@ -72,7 +72,7 @@ body {
   width: 100%;
   max-width: 100%;
   margin: 0 auto;
-  padding-bottom: 8px;
+  padding-bottom: calc(10px + var(--safe-b));
 }
 
 button { font-family: inherit; }
@@ -665,6 +665,178 @@ select:disabled { opacity: .5; }
 .instr-step figcaption { margin-top: .45rem; font-size: .85rem; color: var(--hint); }
 .instr-text { margin: .5rem 0; line-height: 1.55; }
 
+/* ===== SPA: экран входа/регистрации ===== */
+.loading { padding: 48px 20px; text-align: center; color: var(--hint); font-size: 14px; }
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 16px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--soft);
+}
+.tabs .tab {
+  flex: 1;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--hint);
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.tabs .tab.active {
+  background: rgba(255, 255, 255, .09);
+  color: var(--text);
+}
+
+.card form label {
+  display: block;
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: .02em;
+  color: var(--hint);
+}
+.card form input[type="email"],
+.card form input[type="password"],
+.card form input[type="text"] {
+  width: 100%;
+  min-height: 50px;
+  padding: 13px 14px;
+  border: 1px solid var(--border-2);
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px; /* 16px — iOS не приближает страницу при фокусе */
+}
+.card form input::placeholder { color: #6f7480; }
+.card form input:focus {
+  outline: none;
+  border-color: rgba(224, 30, 43, .6);
+  box-shadow: 0 0 0 3px rgba(224, 30, 43, .14);
+}
+.form-row { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.form-row .btn { margin: 4px 0 0; }
+.err { margin-top: 10px; color: var(--err); font-size: 13px; line-height: 1.45; }
+.err:empty { display: none; }
+.email-banner { border-color: rgba(240, 180, 41, .3); }
+.email-banner p { font-size: 13.5px; color: var(--text-2); line-height: 1.5; margin-top: 6px; }
+
+/* ===== SPA: кабинет ===== */
+.app-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.app-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--soft);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+.app-card:active { transform: scale(.99); border-color: var(--border-2); }
+.app-card .app-ico { font-size: 20px; line-height: 1; }
+.app-card .app-sub {
+  color: var(--hint);
+  font-size: 11px;
+  font-weight: 400;
+  text-align: right;
+  line-height: 1.35;
+}
+
+.plans-grid { display: flex; flex-direction: column; }
+.plan-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, .05);
+}
+.plan-row:last-child { border-bottom: 0; }
+.plan-info { flex: 1 1 150px; min-width: 0; }
+.plan-name { font-size: 14.5px; font-weight: 650; }
+.plan-desc { margin-top: 2px; font-size: 12px; color: var(--hint); }
+.plan-price { font-size: 16px; font-weight: 700; white-space: nowrap; }
+.plan-row .btn.sm {
+  flex: 1 1 100%;
+  margin-top: 2px;
+  background: var(--soft);
+  border-color: var(--border-2);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.row-key { padding: 10px 0; border-bottom: 1px solid rgba(255, 255, 255, .05); }
+.row-key:last-child { border-bottom: 0; }
+.row-key .k { display: block; margin-bottom: 5px; font-size: 12px; color: var(--hint); }
+.row-key .v { display: block; min-width: 0; }
+.row-key .link-text {
+  display: block;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  word-break: break-all;
+}
+.copy {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-2);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--link);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.copy:active { transform: scale(.95); }
+
+.wl-grid { display: flex; flex-direction: column; }
+.wl-item { padding: 10px 0; border-bottom: 1px solid rgba(255, 255, 255, .05); }
+.wl-item:last-child { border-bottom: 0; }
+.wl-name { display: block; margin-bottom: 5px; font-size: 13.5px; font-weight: 650; }
+.wl-link { display: block; }
+.wl-link .link-text {
+  display: block;
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  word-break: break-all;
+}
+
+/* ===== SPA: Telegram Mini App экран ===== */
+.miniapp-card { padding: 20px 18px; }
+.miniapp-title { font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+.miniapp-sub { margin-top: 6px; font-size: 13.5px; line-height: 1.55; color: var(--hint); }
+.sub-status {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--soft);
+}
+.sub-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--hint); }
+.sub-value { margin-top: 4px; font-size: 20px; font-weight: 700; }
+.sub-days { margin-top: 2px; font-size: 13.5px; color: var(--text-2); }
+.sub-active { margin-top: 8px; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.sub-active.ok { color: var(--ok); }
+.sub-active.err { color: var(--err); }
+.miniapp-note p { font-size: 13.5px; line-height: 1.55; color: var(--hint); }
+.miniapp-fallback { margin-top: 16px; }
+.miniapp-fallback .note { margin-top: 8px; }
+
 /* ===== адаптив ===== */
 @media (max-width: 359px) {
   .header { padding: calc(14px + var(--safe-t)) 14px 4px; font-size: 19px; }
@@ -691,6 +863,14 @@ select:disabled { opacity: .5; }
   }
   .btn { min-height: 52px; font-size: 15.5px; }
   .site-link { margin: 14px 18px; }
+  .app-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .app-card { grid-template-columns: 1fr; justify-items: start; gap: 6px; }
+  .app-card .app-sub { text-align: left; }
+  .form-row { flex-direction: row; align-items: stretch; }
+  .form-row input { flex: 1; min-width: 0; }
+  .form-row .btn { width: auto; flex: 0 0 auto; margin: 0; }
+  .plan-row { flex-wrap: nowrap; }
+  .plan-row .btn.sm { flex: 0 0 auto; margin: 0; }
 }
 
 @media (min-width: 1024px) {

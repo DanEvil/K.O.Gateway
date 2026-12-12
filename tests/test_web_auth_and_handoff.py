@@ -420,3 +420,23 @@ async def test_register_then_tg_bridge_links_accounts():
     assert user is not None
     assert user["telegram_id"] == telegram_id
     assert user["password_hash"] is not None
+
+async def test_api_v1_status_accepts_ksid_cookie():
+    """Сайт после моста ходит за подпиской с cookie ksid, без Bearer."""
+    from app.core.security import create_website_session
+    from app.web.routes import api_client
+
+    telegram_id = 900900906 + int(time.time()) % 1000000
+    await _insert_customer(telegram_id, "cookie_status_user")
+    token = create_website_session(telegram_id, config.TELEGRAM_TOKEN)
+    req = _Req(None, cookies={"ksid": token})
+    uid = await api_client.current_user(req, authorization=None)
+    assert uid == telegram_id
+
+    # Просроченная/битая cookie — 401.
+    req_bad = _Req(None, cookies={"ksid": "broken.value"})
+    try:
+        await api_client.current_user(req_bad, authorization=None)
+        assert False, "ожидали HTTPException"
+    except HTTPException as exc:
+        assert exc.status_code == 401

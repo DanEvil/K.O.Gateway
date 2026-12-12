@@ -28,10 +28,19 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,}$")
 
 
-async def current_user(authorization: str | None = Header(default=None)) -> int:
-    if not authorization or not authorization.lower().startswith("bearer "):
+async def current_user(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> int:
+    """Bearer из Mini App/приложений либо HttpOnly cookie ksid с сайта."""
+    token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if not token:
+        token = request.cookies.get("ksid") or ""
+    if not token:
         raise HTTPException(status_code=401, detail="Authorization required")
-    uid = verify_session(authorization[7:].strip(), config.TELEGRAM_TOKEN)
+    uid = verify_session(token, config.TELEGRAM_TOKEN)
     if not uid:
         raise HTTPException(status_code=401, detail="Invalid session")
     return uid

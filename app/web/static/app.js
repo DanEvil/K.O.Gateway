@@ -4,7 +4,6 @@
 
   const app = document.getElementById('app');
   const toastEl = document.getElementById('toast');
-  const navbar = document.getElementById('navbar');
 
   let tg = window.Telegram && window.Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
@@ -113,25 +112,6 @@
   function go(viewName, data) {
     view = viewName;
     render();
-  }
-
-  function renderNav() {
-    if (!navbar) return;
-    if (!me || !authed) {
-      navbar.innerHTML = '';
-      return;
-    }
-    const items = [
-      ['home', '🏠', 'Главная'],
-      ['plans', '🛒', 'Тарифы'],
-      ['ref', '🎁', 'Бонусы'],
-      ['help', '📖', 'Помощь'],
-    ];
-    if (me && me.is_admin) items.push(['admin', '🛠', 'Админ']);
-    navbar.innerHTML = items.map(([k, ico, label]) =>
-      `<button class="${view === k ? 'active' : ''}" onclick="go('${k}')"><span class="ico">${ico}</span><span>${label}</span></button>`
-    ).join('');
-    navbar.innerHTML += `<button class="btn secondary" style="margin-top:8px" onclick="authLogout()">Выйти</button>`;
   }
 
   function scrollTop() {
@@ -248,17 +228,71 @@
   async function loadMe() {
     if (!authed) return;
     try {
-      me = await api('/api/v1/auth/me');
+      const [auth, status] = await Promise.all([
+        api('/api/v1/auth/me'),
+        api('/api/v1/status').catch(() => null),
+      ]);
+      me = mergeMe(auth, status);
     } catch (e) {
       me = null;
     }
+  }
+
+  function mergeMe(auth, status) {
+    const merged = { ...(status || {}), ...(auth || {}) };
+    const links = {};
+    if (merged.connect_url) links.unified = merged.connect_url;
+    if (merged.sub_url) links.subscription = merged.sub_url;
+    if (merged.openflux_uri) links.openflux = merged.openflux_uri;
+    merged.links = links;
+    merged.has_subscription = !!(merged.expires_at > 0);
+    merged.active = !!merged.active;
+    merged.bot_url = merged.bot_username ? 'https://t.me/' + merged.bot_username : '';
+    return merged;
+  }
+
+  async function loadPlans() {
+    if (!authed) return;
+    try {
+      const data = await fetch('/api/plans').then((r) => r.json());
+      plansData = data;
+    } catch (_) {
+      plansData = null;
+    }
+    renderPlans();
+  }
+
+  function planLabel(p) {
+    const names = {
+      month: '1 месяц', quarter: '3 месяца', half_year: '6 месяцев', year: '12 месяцев', trial: 'Пробный',
+    };
+    return names[p.id] || p.name || p.id;
+  }
+
+  function renderPlans() {
+    const el = document.getElementById('plans-grid');
+    if (!el) return;
+    if (!plansData || !Array.isArray(plansData.plans)) {
+      el.innerHTML = '<p class="note">Не удалось загрузить тарифы. Откройте бота — там продление в один тап.</p>';
+      return;
+    }
+    const botUrl = (me && me.bot_url) || 'https://t.me/';
+    el.innerHTML = plansData.plans.map((p) => `
+      <div class="plan-row">
+        <div class="plan-info">
+          <div class="plan-name">${esc(planLabel(p))}</div>
+          <div class="plan-desc">${p.days} дней · до ${p.max_devices} устройств</div>
+        </div>
+        <div class="plan-price">${Math.round(p.price)}&nbsp;₽</div>
+        <a class="btn sm" href="${esc(botUrl)}" target="_blank" rel="noopener">Продлить</a>
+      </div>`).join('');
   }
 
   /* ---------- Mini App (Telegram) экран ---------- */
   function miniappHtml() {
     const isSubActive = me && me.has_subscription && me.active;
     const days = me && me.expires_at ? daysLeft(me.expires_at) : '—';
-    const planName = me && me.plan ? me.plan.name : '—';
+    const planName = me && me.plan ? planLabel(me.plan) : 'Нет активной подписки';
 
     return headHtml('K.O. Gateway', 'Ваш личный кабинет на сайте') +
       `<div class="card miniapp-card">
@@ -306,8 +340,7 @@
   }
 
   async function copySiteLink() {
-    const siteUrl = config.SITE_URL || window.location.origin;
-    copy(siteUrl);
+    copy(window.location.origin);
   }
 
   /* ---------- веб-кабинет ---------- */
@@ -316,16 +349,16 @@
 
     const isSubActive = me.has_subscription && me.active;
     const days = me.expires_at ? daysLeft(me.expires_at) : '—';
-    const planName = me.plan ? me.plan.name : '—';
+    const planName = me.plan ? planLabel(me.plan) : 'Нет активной подписки';
     const hasEmail = me.email && me.email.includes('@');
 
     const emailBanner = !hasEmail ? `
       <div class="card email-banner">
         <h3>📧 Задайте Email и пароль</h3>
         <p>Вы вошли через Telegram. Чтобы заходить на сайт напрямую (без Telegram), укажите Email и придумайте пароль:</p>
-        <form id="form-set-creds" style="display:flex;gap:8px;margin-top:10px">
-          <input type="email" id="sc-email" placeholder="Ваш email" required style="flex:1">
-          <input type="password" id="sc-pass" placeholder="Пароль" required style="flex:1">
+        <form id="form-set-creds" class="form-row">
+          <input type="email" id="sc-email" placeholder="Ваш email" required>
+          <input type="password" id="sc-pass" placeholder="Пароль (мин. 6 символов)" required>
           <button class="btn" type="submit">Сохранить</button>
         </form>
         <div class="err" id="sc-err"></div>
@@ -362,7 +395,7 @@
         <h3>🔑 Ключи подключения</h3>
         ${me.links && Object.keys(me.links).length ?
           Object.entries(me.links).map(([k, v]) => {
-            const labels = { unified: 'Единая ссылка', ios: 'iOS', android: 'Android', windows: 'Windows', universal: 'Универсальная (wdtt://)' };
+            const labels = { unified: 'Ссылка подключения', subscription: 'Ссылка подписки', openflux: 'OpenFlux', site: 'Сайт' };
             return `<div class="row-key"><span class="k">${labels[k] || k}</span><span class="v"><span class="link-text">${esc(v)}</span><span class="copy" data-copy="${esc(v)}">копировать</span></span></div>`;
           }).join('') :
           '<p class="note">Ключи появятся после первого запроса подписки.</p>'
@@ -370,21 +403,18 @@
       </div>
     `;
 
-    const whiteListHtml = `
+    const whiteListHtml = (me.call_bridges && Object.keys(me.call_bridges).length) ? `
       <div class="card">
         <h3>🛡 Белые списки (обход DPI)</h3>
         <div class="wl-grid">
-          ${me.call_bridges && Object.keys(me.call_bridges).length ?
-            Object.entries(me.call_bridges).map(([provider, link]) => {
-              const label = provider === 'wbstream' ? 'WB Stream' : provider === 'telemost' ? 'Телемост' : 'VK Call';
-              const icon = provider === 'wbstream' ? '📊' : provider === 'telemost' ? '📞' : '💬';
-              return `<div class="wl-item"><span class="wl-name">${icon} ${label}</span><span class="wl-link"><span class="link-text">${esc(link)}</span><span class="copy" data-copy="${esc(link)}">копировать</span></span></div>`;
-            }).join('') :
-            '<p class="note">Каналы белых списков пока не настроены.</p>'
-          }
+          ${Object.entries(me.call_bridges).map(([provider, link]) => {
+            const label = provider === 'wbstream' ? 'WB Stream' : provider === 'telemost' ? 'Телемост' : 'VK Call';
+            const icon = provider === 'wbstream' ? '📊' : provider === 'telemost' ? '📞' : '💬';
+            return `<div class="wl-item"><span class="wl-name">${icon} ${label}</span><span class="wl-link"><span class="link-text">${esc(link)}</span><span class="copy" data-copy="${esc(link)}">копировать</span></span></div>`;
+          }).join('')}
         </div>
       </div>
-    `;
+    ` : '';
 
     return headHtml('Личный кабинет', 'Управление подпиской') +
       emailBanner +
@@ -404,8 +434,8 @@
 
   /* ---------- рендер ---------- */
   async function render() {
-    renderNav();
     if (!me && authed) await loadMe();
+    if (me) me = mergeMe(me, me); // идемпотентно: пересобрать links/bot_url после set-credentials
 
     let html = '';
     if (isTelegramWebApp()) {
@@ -416,6 +446,7 @@
       html = cabinetHtml();
     }
     if (app) app.innerHTML = html;
+    if (authed) loadPlans();
 
     // привязка обработчиков после рендера
     document.getElementById('form-login')?.addEventListener('submit', handleLogin);
@@ -444,9 +475,8 @@
         const data = await apiTg('/api/auth', { method: 'POST', body: JSON.stringify({ initData: tg.initData }) });
         tgToken = data.token;
         sessionStorage.setItem('wdtt_token', tgToken);
-        me = data.user;
-        // Проверяем, есть ли у пользователя уже веб-сессия (через проверку /api/v1/auth/me без wsToken - не получится, нужно через handoff)
-        // Для Mini App просто показываем экран перехода
+        const status = await apiTg('/api/v1/status').catch(() => null);
+        me = mergeMe(data.user, status);
       } catch (e) {
         // Если initData не валиден, всё равно показываем Mini App экран (без данных подписки)
         me = null;
@@ -457,8 +487,9 @@
 
     // В обычном браузере — проверяем сессию (HttpOnly cookie или Bearer из sessionStorage)
     try {
-      me = await api('/api/v1/auth/me');
+      await api('/api/v1/auth/me');
       authed = true;
+      await loadMe();
     } catch (e) {
       authed = false;
       wsToken = '';
@@ -475,6 +506,11 @@
   window.copySiteLink = copySiteLink;
   window.showLoginForm = showLoginForm;
   window.showRegisterForm = showRegisterForm;
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('.copy[data-copy]');
+    if (el) copy(el.getAttribute('data-copy') || '');
+  });
 
   document.addEventListener('DOMContentLoaded', init);
 })();
