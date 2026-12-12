@@ -1004,7 +1004,6 @@ async def set_customer_profiles(
     telegram_id: int,
     *,
     vless_profile: str | None = None,
-    openflux_profile: str | None = None,
 ) -> None:
     """Ленивый провижининг: сохраняет VLESS-профиль клиента (expires_at не меняется)."""
     async with conn() as db:
@@ -1012,11 +1011,6 @@ async def set_customer_profiles(
             await db.execute(
                 "UPDATE customers SET vless_profile = ? WHERE telegram_id = ?",
                 (vless_profile.strip(), telegram_id),
-            )
-        if openflux_profile is not None:
-            await db.execute(
-                "UPDATE customers SET openflux_profile = ? WHERE telegram_id = ?",
-                (openflux_profile.strip(), telegram_id),
             )
 
 
