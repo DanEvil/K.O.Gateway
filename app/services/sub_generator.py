@@ -1944,17 +1944,24 @@ class SubGenerator:
             if host:
                 link = f"wdtt://{host}:56000:56001:9000:{quote(password, safe='')}"
                 ttl = 300
-        if link.startswith("wdtt://") and not _wdtt_link_hashes(link):
+        if link.startswith("wdtt://"):
             # Panel hash is created at purchase time; vk_issued keeps every piece
-            # that a VK account already issued for this password.
-            try:
-                from app.db.database import vk_hashes_for_user
+            # that a VK account already issued for this password. Панель отдаёт
+            # ios-ссылку с одним хешем (её мобильный лимит), а журнал помнит все —
+            # добираем недостающие, чтобы у всех клиентов был одинаковый запас.
+            current = _wdtt_link_hashes(link)
+            target = max(1, int(getattr(config, "VK_HASHES_PER_USER", 4) or 4))
+            if len(current) < target:
+                try:
+                    from app.db.database import vk_hashes_for_user
 
-                issued = await vk_hashes_for_user(password)
-                if issued:
-                    link = _wdtt_link_with_hashes(link, issued)
-            except Exception as exc:
-                log.debug("wdtt: vk_issued fallback failed for tg %s: %s", user.get("telegram_id"), exc)
+                    issued = await vk_hashes_for_user(password)
+                    filler = [p for p in _wdtt_hash_pieces(",".join(issued)) if p not in current]
+                    if filler:
+                        link = _wdtt_link_with_hashes(link, (current + filler)[:target])
+                except Exception as exc:
+                    log.debug("wdtt: vk_issued fallback failed for tg %s: %s",
+                              user.get("telegram_id"), exc)
             if not _wdtt_link_hashes(link):
                 # No hash yet: retry soon, the plugin may create one on first VLESS use.
                 # Пустой пул VK-токенов — не ошибка генерации: wdttplus просто
