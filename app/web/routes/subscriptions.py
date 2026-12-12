@@ -1847,17 +1847,17 @@ async def handle_connect_links(request: web.Request) -> web.Response:
     if customer.get("wdtt_password"):
         try:
             import bot as b
+            from app.services import sub_generator as sg_mod
 
-            client = await b.get_client(customer.get("server_id"))
-            links = await b.links_json(
-                client,
-                customer["wdtt_password"],
-                customer.get("sub_token") or customer.get("sub_id"),
-            ) or {}
-            payload["wdtt_ios"] = str(links.get("ios") or links.get("universal") or "")
-            payload["wdtt_android"] = str(links.get("android") or links.get("universal") or "")
+            generator = sg_mod.SubGenerator(getattr(b, "redis_client", None))
+            # resolve_wdtt_link сам подставляет VK-хеши из vk_issued и кеширует,
+            # поэтому пользователь копирует готовый ключ, а не заглушку VK_HASH.
+            payload["wdtt_ios"] = await generator.resolve_wdtt_link(customer, "ios")
+            payload["wdtt_android"] = await generator.resolve_wdtt_link(customer, "android")
         except Exception as exc:
             log.debug("connect links: panel unavailable for %s: %s", token[:8], exc)
+    if payload["apk"].startswith("/"):
+        payload["apk"] = f"{base}{payload['apk']}"
     return web.json_response(payload)
 
 
