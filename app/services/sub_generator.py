@@ -154,7 +154,8 @@ def _wdtt_link_parts(link: str) -> dict[str, str] | None:
         return {
             "ip": host,
             "dtls": dtls,
-            "raw": str(qwdtt.get("raw_port") or _wdtt_raw_port(dtls)),
+            "wg": str(qwdtt.get("wg_port") or ""),
+            "raw_direct": str(qwdtt.get("raw_port") or _wdtt_raw_port(dtls)),
             "local": str(qwdtt.get("socks_port") or ""),
             "pass": str(qwdtt.get("pass") or ""),
             "hash": str(qwdtt.get("hashes") or ""),
@@ -167,10 +168,12 @@ def _wdtt_link_parts(link: str) -> dict[str, str] | None:
         fields = body.split(":")
         if len(fields) < 5:
             return None
+        dtls = fields[1].strip()
         return {
             "ip": fields[0].strip(),
-            "dtls": fields[1].strip(),
-            "raw": fields[2].strip(),
+            "dtls": dtls,
+            "wg": fields[2].strip(),
+            "raw_direct": str(_wdtt_raw_port(dtls)),
             "local": fields[3].strip(),
             "pass": unquote(fields[4].strip()),
             "hash": fields[5].strip() if len(fields) > 5 else "",
@@ -192,7 +195,8 @@ def _wdtt_link_parts(link: str) -> dict[str, str] | None:
     return {
         "ip": pick("ip", "add", "server"),
         "dtls": pick("dtls", "dtls_port", "server_port"),
-        "raw": pick("raw", "raw_port"),
+        "wg": pick("wg_port"),
+        "raw_direct": pick("raw_port", "raw"),
         "local": pick("local", "local_port", "socks_port"),
         "pass": pick("pass", "password", "id"),
         "hash": pick("hash", "hashes", "vk_hash"),
@@ -223,13 +227,17 @@ def _wdtt_outbound_from_link(link: str) -> dict | None:
         return None
     dtls = parts["dtls"] or "56000"
     try:
-        wg_port = int(parts["raw"] or 0) or 56001
+        wg_port = int(parts.get("wg") or 0) or 56001
     except (TypeError, ValueError):
         wg_port = 56001
     try:
         local_port = int(parts.get("local") or 0) or 9000
     except (TypeError, ValueError):
         local_port = 9000
+    try:
+        raw_port = int(parts.get("raw_direct") or 0) or _wdtt_raw_port(dtls)
+    except (TypeError, ValueError):
+        raw_port = _wdtt_raw_port(dtls)
     split = _wdtt_link_body(link)
     name = unquote(split[2]) if split and split[1] else ""
     if not name:
@@ -240,7 +248,7 @@ def _wdtt_outbound_from_link(link: str) -> dict | None:
         "peer": f"{host}:{dtls}",
         "wg_port": wg_port,
         "local_port": local_port,
-        "raw_port": _wdtt_raw_port(dtls),
+        "raw_port": raw_port,
         "password": password,
         "hashes": ",".join(hashes),
         "obfs": wdtt_obfs_mode(),
@@ -272,7 +280,7 @@ def _wdtt_link_as_json(link: str, extra: dict[str, Any] | None = None) -> str:
     payload: dict[str, Any] = {
         "ip": parts["ip"],
         "dtls": parts["dtls"],
-        "raw": parts["raw"],
+        "raw": parts["wg"],
         "pass": parts["pass"],
         "hash": parts["hash"],
     }

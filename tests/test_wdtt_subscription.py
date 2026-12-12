@@ -82,6 +82,7 @@ def test_wdtt_outbound_parses_qwdtt_export():
     assert out["peer"] == "78.17.16.23:56000"
     assert out["password"] == "pw" and out["hashes"] == "h1,h2"
     assert out["raw_port"] == 56003
+    assert out["wg_port"] == 56001, "raw_port из qwdtt не должен подменять WG-порт"
     assert out["engine"] == "qwdtt" and out["legacy"] is True
 
 
