@@ -157,6 +157,15 @@ def _wdtt_windows_link(link: str) -> str:
 WDTT_SERVER_NAME_MAX = 64
 
 
+def wdtt_link_is_ready(link: str) -> bool:
+    """В ключе есть настоящий VK-хеш (не плейсхолдер панели ``VK_HASH``).
+
+    Пока хеша нет, любой клиент ответит «ссылка недействительна»: такую
+    ссылку нельзя показывать как готовую к подключению кнопку.
+    """
+    return bool(_wdtt_link_hashes(link))
+
+
 def wdtt_link_with_name(link: str, name: str) -> str:
     """Подписать ``wdtt://`` ссылку именем сервера (фрагмент ``#…``).
 
@@ -2146,10 +2155,11 @@ class SubGenerator:
                 except Exception as exc:
                     log.debug("wdtt: проверка пула VK-токенов не удалась: %s", exc)
                 ttl = 120
-        if link and _wdtt_link_hashes(link):
-            # Windows/PWDTT и iOS (vk-turn-proxy-ios) ждут colon-форму;
-            # Android получает qwdtt://. JSON остаётся только для заголовка
-            # X-WDTT-Link, который читает наш ios_client.
+        if link.startswith("wdtt://"):
+            # Платформенную форму делаем всегда, даже если VK-хеш ещё не выдан:
+            # панель отдаёт local_port=0, а парсеры клиентов ждут рабочий порт.
+            # Неготовую ссылку (плейсхолдер VK_HASH) наружу не отдаём — её
+            # отфильтрует вызывающая сторона по wdtt_link_is_ready().
             if platform == "windows":
                 link = _wdtt_windows_link(link)
             else:

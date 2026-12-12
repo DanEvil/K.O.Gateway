@@ -79,6 +79,14 @@ def test_wdtt_link_with_name_sets_server_name_fragment():
     assert sg.wdtt_link_with_name("garbage", "New") == "garbage"
 
 
+def test_wdtt_link_is_ready_ignores_panel_placeholder():
+    assert sg.wdtt_link_is_ready("wdtt://1.2.3.4:56000:56001:9000:pw:h1")
+    assert sg.wdtt_link_is_ready("wdtt://1.2.3.4:56000:56001:9000:pw:h1,h2")
+    assert not sg.wdtt_link_is_ready("wdtt://1.2.3.4:56000:56001:0:pw:VK_HASH")
+    assert not sg.wdtt_link_is_ready("wdtt://1.2.3.4:56000:56001:9000:pw:")
+    assert not sg.wdtt_link_is_ready("")
+
+
 def test_wdtt_outbound_from_colon_link():
     out = sg._wdtt_outbound_from_link(
         "wdtt://1.2.3.4:56000:56001:9000:user%2Fpass:h1,h2#WDTT"

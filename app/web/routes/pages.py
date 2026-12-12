@@ -315,19 +315,23 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
                     + '">📋 Скопировать ключ WDTT (Windows)</button>'
                 )
             if key_ios:
-                from app.services.sub_generator import wdtt_link_with_name
+                from app.services.sub_generator import wdtt_link_is_ready, wdtt_link_with_name
 
-                ios_deep = wdtt_link_with_name(
-                    key_ios, f"K.O. Gateway {(customer.get('subscription_token') or safe_token or '')[:6]}"
-                )
-                parts.append(
-                    '<p style="margin:16px 0 4px">iOS — одно нажатие:</p>'
-                    '<a class="btn" href="'
-                    + html.escape(ios_deep, quote=True)
-                    + '">📲 Подключить на iPhone (WDTT)</a>'
-                    '<p class="note" style="margin:8px 0 0">Откроется VK Turn Proxy: '
-                    "подтвердите «Import» — сервер добавится в список и станет активным.</p>"
-                )
+                # Без настоящего VK-хеша кнопка ведёт в «Connection Link
+                # Invalid»: такой ключ показываем только текстом-заглушкой.
+                if wdtt_link_is_ready(key_ios):
+                    ios_deep = wdtt_link_with_name(
+                        key_ios,
+                        f"K.O. Gateway {(customer.get('sub_token') or safe_token or '')[:6]}",
+                    )
+                    parts.append(
+                        '<p style="margin:16px 0 4px">iOS — одно нажатие:</p>'
+                        '<a class="btn" href="'
+                        + html.escape(ios_deep, quote=True)
+                        + '">📲 Подключить на iPhone (WDTT)</a>'
+                        '<p class="note" style="margin:8px 0 0">Откроется VK Turn Proxy: '
+                        "подтвердите «Import» — сервер добавится в список и станет активным.</p>"
+                    )
             if parts:
                 wdtt_block = "".join(parts) + vk_note
         except Exception as exc:  # панель может быть недоступна — не роняем страницу

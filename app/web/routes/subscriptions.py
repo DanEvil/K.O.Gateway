@@ -1900,12 +1900,15 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         # Кнопка «Подключить на iPhone (WDTT)»: wdtt:// с именем сервера во
         # фрагменте. vk-turn-proxy-ios добавляет его как новый сервер и делает
         # активным (BackupManager.parseWdttLink + ConnectionLinkPrompt.apply).
+        # Без настоящего VK-хеша кнопку не рисуем — приложение ответит
+        # «Connection Link Invalid».
         try:
-            from app.services.sub_generator import wdtt_link_with_name
+            from app.services.sub_generator import wdtt_link_is_ready, wdtt_link_with_name
 
-            payload["wdtt_ios_deep"] = wdtt_link_with_name(
-                payload["wdtt_ios"], f"{BRAND} {token[:6]}"
-            )
+            if wdtt_link_is_ready(payload["wdtt_ios"]):
+                payload["wdtt_ios_deep"] = wdtt_link_with_name(
+                    payload["wdtt_ios"], f"{BRAND} {token[:6]}"
+                )
         except Exception as exc:
             log.debug("connect links: ios deep link failed for %s: %s", token[:8], exc)
     if payload["apk"].startswith("/"):
