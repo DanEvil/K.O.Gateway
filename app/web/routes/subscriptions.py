@@ -1765,11 +1765,19 @@ cursor:pointer;font-size:14.5px;font-weight:650;text-decoration:none;text-align:
 box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
 .btn.secondary{{background:rgba(255,255,255,.055);color:#f5f5f7;border-color:rgba(255,255,255,.12);font-weight:600}}
 .note{{font-size:11.5px;line-height:1.5;color:#8b8b95;margin-top:18px;text-align:center}}
+.mono{{margin:10px 0 0;padding:12px;border-radius:12px;background:rgba(0,0,0,.32);
+border:1px solid rgba(255,255,255,.07);word-break:break-all;font-size:11.5px;line-height:1.45;
+color:#ff7a84;font-family:ui-monospace,"SF Mono",Consolas,monospace}}
+details.key{{margin-top:14px}}
+details.key summary{{cursor:pointer;font-size:12.5px;color:#ff7a84;font-weight:600;
+list-style:none;padding:6px 0}}
+details.key summary::-webkit-details-marker{{display:none}}
 </style></head><body>
 <div class="card">
 <h1>⚡ Подключение в 1 клик</h1>
 <p class="sub" id="suburl">{sub_esc}</p>
 <div id="btns"></div>
+<div id="wdtt-key"></div>
 <p class="note">Открываем приложение автоматически и сразу добавляем подписку. Если браузер спросит разрешение — подтвердите. Все оплаченные дни сохраняются; ниже есть запасные кнопки.</p>
 </div>
 <script>
@@ -1841,8 +1849,41 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
       }} else if (isAndroid) {{
         if (d.wdtt_android) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_android, 'secondary']);
         if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
+      }} else if (isWindows) {{
+        if (d.wdtt_windows) extra.push(['🧩 Скопировать ключ WDTT (PWDTT)', 'copy:' + d.wdtt_windows, 'secondary']);
+        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
+      }} else {{
+        if (d.wdtt_windows) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_windows, 'secondary']);
+        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
       }}
       if (extra.length) renderBtns(btns.concat(extra));
+      // Ключ показываем текстом: на десктопе кнопки «Открыть приложение»
+      // может не быть, а скопировать ссылку вручную нужно всегда.
+      var wdttKey = isAndroid
+        ? (d.wdtt_android || d.wdtt_windows)
+        : (d.wdtt_ios || d.wdtt_windows);
+      if (wdttKey) {{
+        var det = document.createElement('details');
+        det.className = 'key';
+        var sum = document.createElement('summary');
+        sum.textContent = '🔑 Ключ WDTT — вставить вручную';
+        var box = document.createElement('div');
+        box.className = 'mono';
+        var code = document.createElement('code');
+        code.textContent = wdttKey;
+        box.appendChild(code);
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn secondary';
+        btn.textContent = '📋 Скопировать ключ WDTT';
+        btn.addEventListener('click', function() {{
+          if (navigator.clipboard) navigator.clipboard.writeText(wdttKey);
+        }});
+        det.appendChild(sum);
+        det.appendChild(box);
+        det.appendChild(btn);
+        document.getElementById('wdtt-key').appendChild(det);
+      }}
     }})
     .catch(function() {{}});
   // Безопасно: html строится только из server-side значений — token валидирован
@@ -1883,6 +1924,7 @@ async def handle_connect_links(request: web.Request) -> web.Response:
     payload = {
         "wdtt_ios": "",
         "wdtt_android": "",
+        "wdtt_windows": "",
         "openflux": "",
         "apk": APP_ANDROID_URL,
         "addsub": f"rawline://addsub/{addsub}",
@@ -1915,8 +1957,16 @@ async def handle_connect_links(request: web.Request) -> web.Response:
             generator = sg_mod.SubGenerator(getattr(b, "redis_client", None))
             # resolve_wdtt_link сам подставляет VK-хеши из vk_issued и кеширует,
             # поэтому пользователь копирует готовый ключ, а не заглушку VK_HASH.
-            payload["wdtt_ios"] = await generator.resolve_wdtt_link(customer, "ios")
-            payload["wdtt_android"] = await generator.resolve_wdtt_link(customer, "android")
+            # Три формы параллельно: iOS — JSON, Android — qwdtt, Windows — colon.
+            (
+                payload["wdtt_ios"],
+                payload["wdtt_android"],
+                payload["wdtt_windows"],
+            ) = await asyncio.gather(
+                generator.resolve_wdtt_link(customer, "ios"),
+                generator.resolve_wdtt_link(customer, "android"),
+                generator.resolve_wdtt_link(customer, "windows"),
+            )
         except Exception as exc:
             log.debug("connect links: panel unavailable for %s: %s", token[:8], exc)
     if payload["apk"].startswith("/"):

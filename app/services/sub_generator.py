@@ -2037,10 +2037,10 @@ class SubGenerator:
 
         The panel link carries the live VK hashes; without it the profile still gets a
         host/port/password fallback so WDTT stays present when the panel is slow.
-        Android takes the Android panel link, iOS takes the "iOS — VK Turn Proxy"
-        link (one VK hash, the panel's mobile limit); both are the same wire shape.
+        Android takes the Android panel link and returns ``qwdtt://``; iOS returns
+        base64-JSON; Windows returns the panel colon-form that PWDTT imports.
         """
-        if platform not in ("android", "ios") or not user:
+        if platform not in ("android", "ios", "windows") or not user:
             return ""
         password = str(user.get("wdtt_password") or "").strip()
         server_id = user.get("server_id")
@@ -2060,7 +2060,7 @@ class SubGenerator:
 
             client = await get_client(int(server_id))
             links = await asyncio.wait_for(links_json(client, password), timeout=6)
-            preferred = "ios" if platform == "ios" else "android"
+            preferred = "android" if platform == "android" else platform
             link = str(
                 (links or {}).get(preferred) or (links or {}).get("universal") or ""
             ).strip()
@@ -2110,7 +2110,10 @@ class SubGenerator:
                     log.debug("wdtt: проверка пула VK-токенов не удалась: %s", exc)
                 ttl = 120
         if link and _wdtt_link_hashes(link):
-            link = wdtt_link_for_platform(link, platform)
+            # Windows/PWDTT ждёт панельную colon-форму как есть; iOS получает
+            # base64-JSON, Android — qwdtt://.
+            if platform != "windows":
+                link = wdtt_link_for_platform(link, platform)
         if link and self.redis is not None:
             try:
                 await self.redis.set(cache_key, link, ex=ttl)

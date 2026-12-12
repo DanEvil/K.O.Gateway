@@ -89,6 +89,7 @@ async def test_resolve_wdtt_link_picks_platform_entry(monkeypatch):
         return {
             "ios": "wdtt://ios.example:56000:56001:9000:pw:h1",
             "android": "wdtt://android.example:56000:56001:9000:pw:h1,h2",
+            "windows": "wdtt://win.example:56000:56001:0:pw:h1,h2",
         }
 
     monkeypatch.setattr(bot_mod, "get_client", fake_get_client)
@@ -111,10 +112,12 @@ async def test_resolve_wdtt_link_picks_platform_entry(monkeypatch):
     assert "peer=android.example%3A56000" in android
     assert "hashes=h1%2Ch2" in android
     assert "obfs=video" in android
-    assert windows == ""
+    # Windows/PWDTT: панельная colon-форма без переупаковки.
+    assert windows == "wdtt://win.example:56000:56001:0:pw:h1,h2"
     # Platform-specific cache keys: iOS must not overwrite the Android entry.
     assert "wdtt:link:ios:pw" in generator.redis.values
     assert "wdtt:link:android:pw" in generator.redis.values
+    assert "wdtt:link:windows:pw" in generator.redis.values
 
 
 async def test_smart_subscription_sends_wdtt_header_for_ios(monkeypatch):

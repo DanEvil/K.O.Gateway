@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
@@ -145,6 +146,8 @@ p{color:#8b8b95;margin:0 0 14px;font-size:13.5px}
 a.btn{display:block;text-align:center;padding:14px 18px;border:1px solid transparent;border-radius:14px;background:linear-gradient(180deg,#ef2434,#c2141f);color:#fff;text-decoration:none;font-size:14.5px;font-weight:650;margin-bottom:10px;box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}
 a.ghost{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.12);color:#f5f5f7;font-weight:600;box-shadow:none}
 code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospace,"SF Mono",Consolas,monospace}
+.mono{margin:10px 0 0;padding:12px;border-radius:12px;background:rgba(0,0,0,.32);
+border:1px solid rgba(255,255,255,.07);word-break:break-all;font-size:11.5px;line-height:1.45}
 .apk-meta{color:#8b8b95;font-size:11.5px;margin:-2px 0 12px;text-align:center}
 .tag{display:inline-block;padding:3px 9px;border-radius:999px;background:rgba(224,30,43,.14);color:#ff7a84;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px}
 </style></head><body><div class="wrap">
@@ -155,6 +158,9 @@ code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospac
 <a class="btn ghost" href="/download/apk" download>Скачать K.O. Gateway (.apk)</a>
 <p class="apk-meta">__APK_META__</p>
 <a class="btn ghost" href="/sos?token=__TOKEN__">Оплатить или продлить</a>
+</div>
+<div class="card"><h1>🔑 Ключ WDTT</h1>
+__WDTT_BLOCK__
 </div>
 <div class="card"><h1>iPhone</h1>
 __IOS_BLOCK__</div>
@@ -171,7 +177,14 @@ __AIVPN_BLOCK__
 </details></div>
 <div class="card"><h1>Linux</h1>
 <p>Импортируйте ссылку подписки в sing-box или Hiddify из менеджера пакетов.</p></div>
-</div></body></html>"""
+</div>
+<script>
+document.addEventListener('click', function(e) {
+  var el = e.target.closest('[data-copy]');
+  if (el && navigator.clipboard) navigator.clipboard.writeText(el.getAttribute('data-copy'));
+});
+</script>
+</body></html>"""
 
 
 def _zip_meta() -> str:
@@ -239,15 +252,15 @@ async def download_windows() -> FileResponse:
 async def download_page(token: str = Query(default="", max_length=128)) -> HTMLResponse:
     """Публичная страница установки: APK, импорт ключа, аварийная оплата."""
     safe_token = token if _TOKEN_RE.fullmatch(token or "") else ""
-    aivpn_uri = ""
+    customer = None
     if safe_token:
         try:
             from app.db.database import get_customer_by_subscription_token
 
             customer = await get_customer_by_subscription_token(safe_token)
-            aivpn_uri = str((customer or {}).get("aivpn_uri") or "").strip()
         except Exception as exc:  # страница не должна падать из-за БД
-            log.debug("download: AIVPN-ключ недоступен: %s", exc)
+            log.debug("download: клиент недоступен: %s", exc)
+    aivpn_uri = str((customer or {}).get("aivpn_uri") or "").strip()
     if aivpn_uri:
         from app.services.aivpn import is_valid_aivpn_uri
 
@@ -263,6 +276,42 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
             '<p style="margin:10px 0 8px">Ключ появится после первого '
             "запроса подписки на ноде с AIVPN.</p>"
         )
+    wdtt_block = (
+        '<p style="margin:0">Ключ появится после первой выдачи подписки '
+        "(нужна активная подписка).</p>"
+    )
+    if customer and customer.get("wdtt_password"):
+        try:
+            from app.services.sub_generator import SubGenerator
+            import bot as _bot
+
+            generator = SubGenerator(getattr(_bot, "redis_client", None))
+            key_ios, key_win = await asyncio.gather(
+                generator.resolve_wdtt_link(customer, "ios"),
+                generator.resolve_wdtt_link(customer, "windows"),
+            )
+            parts = []
+            if key_win:
+                parts.append(
+                    '<p style="margin:10px 0 4px">Windows — PWDTT:</p>'
+                    f'<div class="mono"><code>{html.escape(key_win)}</code></div>'
+                    '<button class="btn ghost" data-copy="'
+                    + html.escape(key_win, quote=True)
+                    + '">📋 Скопировать ключ WDTT (Windows)</button>'
+                )
+            if key_ios:
+                parts.append(
+                    '<p style="margin:16px 0 4px">iOS — K.O. Gateway '
+                    "(если автоподключение не сработало):</p>"
+                    f'<div class="mono"><code>{html.escape(key_ios)}</code></div>'
+                    '<button class="btn ghost" data-copy="'
+                    + html.escape(key_ios, quote=True)
+                    + '">📋 Скопировать ключ WDTT (iOS)</button>'
+                )
+            if parts:
+                wdtt_block = "".join(parts)
+        except Exception as exc:  # панель может быть недоступна — не роняем страницу
+            log.debug("download: WDTT-ключ недоступен: %s", exc)
     if config.APP_IOS_KOGATEWAY_URL.strip():
         ios_app_btn = (
             '<a class="btn" href="'
@@ -288,13 +337,14 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         .replace("__APK_META__", html.escape(_apk_meta()))
         .replace("__ZIP_META__", html.escape(_zip_meta()))
         .replace("__AIVPN_BLOCK__", aivpn_block)
+        .replace("__WDTT_BLOCK__", wdtt_block)
         .replace("__IOS_BLOCK__", ios_block)
         .replace("__TOKEN__", html.escape(safe_token, quote=True))
     )
     return HTMLResponse(
         body,
         headers={
-            "Cache-Control": "public, max-age=600",
+            "Cache-Control": "private, max-age=60",
             "X-Robots-Tag": "noindex, nofollow",
         },
     )
