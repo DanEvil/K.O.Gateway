@@ -249,8 +249,8 @@ async def test_auth_me_after_login():
     from app.core.security import create_website_session
     ws_token = create_website_session(user_id, config.TELEGRAM_TOKEN)
 
-    # auth_me принимает только authorization (Header), не request
-    resp = await _call_route(api_site.auth_me, authorization=f"Bearer {ws_token}")
+    # auth_me принимает cookie или Bearer; в тесте — Bearer
+    resp = await _call_route(api_site.auth_me, _Req(None), authorization=f"Bearer {ws_token}")
     assert resp.status_code == 200, resp.body
     data = json.loads(resp.body)
     assert data["user_id"] == user_id
@@ -284,6 +284,108 @@ async def test_handoff_preserves_expiration():
     assert user is not None
     assert user["telegram_id"] == telegram_id
     assert user["expires_at"] == future_expires
+
+
+async def test_auth_me_via_cookie_and_set_credentials_via_cookie():
+    """Cookie-сессия работает без Bearer: /auth/me и set-credentials."""
+    from app.core.security import create_website_session, hash_password  # noqa: F401
+
+    email = f"cookie_user_{int(time.time())}@example.com"
+    payload = api_site.RegisterRequest(email=email, password="cookiepass123")
+    resp = await _call_route(api_site.auth_register, payload, _Req(None))
+    assert resp.status_code == 200
+    user_id = json.loads(resp.body)["user_id"]
+
+    cookie_token = create_website_session(user_id, config.TELEGRAM_TOKEN)
+    cookie_req = _Req(None, cookies={"ksid": cookie_token})
+    resp = await _call_route(api_site.auth_me, cookie_req, None)
+    assert resp.status_code == 200, resp.body
+    data = json.loads(resp.body)
+    assert data["user_id"] == user_id
+    assert data["email"] == email
+
+    # Telegram-пользователь без email привязывает email через cookie-сессию.
+    telegram_id = 900900905 + int(time.time()) % 1000000
+    await _insert_customer(telegram_id, "cookie_tg_user")
+    tg_cookie = create_website_session(telegram_id, config.TELEGRAM_TOKEN)
+    new_email = f"cookie_tg_{int(time.time())}@example.com"
+    req = _Req(
+        {"email": new_email, "password": "cookiepass123"},
+        cookies={"ksid": tg_cookie},
+    )
+    resp = await _call_route(api_site.auth_set_credentials, req, None)
+    assert resp.status_code == 200, resp.body
+    user = await _get_customer_by_email(new_email)
+    assert user is not None
+    assert user["telegram_id"] == telegram_id
+
+
+async def test_tg_bridge_html_renders_without_format_crash():
+    """Страница моста рендерится (CSS-фигурные скобки не ломают str.format)."""
+    html = api_site._TG_BRIDGE_HTML.format(
+        form_html='<form id="form"></form>',
+        api_base="https://auth.example.com",
+        site_url="https://auth.example.com",
+    )
+    assert ":root{color-scheme:dark}" in html
+    assert "/api/v1/auth/tg-bridge/complete" in html
+    assert "{api_base}" not in html
+    assert "{site_url}" not in html
+
+
+async def test_tg_bridge_page_keeps_token_alive_for_complete():
+    """GET /auth/tg-bridge не сжигает handoff-токен, пока форма не отправлена."""
+    redis = _Redis()
+    telegram_id = 900900903 + int(time.time()) % 1000000
+    await _insert_customer(telegram_id, "tg_page_user",
+                           expires_at=int(time.time()) + 86400 * 30)
+
+    token = "handoff_test_" + str(int(time.time()))
+    await redis.set(f"handoff:{token}", str(telegram_id), ex=300)
+
+    req = _Req(redis=redis)
+    resp = await _call_route(api_site.tg_bridge_page, req, token)
+    assert resp.status_code == 200, resp.body
+    body = resp.body.decode() if isinstance(resp.body, (bytes, bytearray)) else str(resp.body)
+    assert "tg-bridge/complete" in body
+    assert "color-scheme" in body
+    # Токен должен остаться живым — иначе complete ниже не сможет его обменять.
+    assert await redis.get(f"handoff:{token}") is not None
+
+    new_email = f"tg_page_{int(time.time())}@example.com"
+    req2 = _Req({"token": token, "email": new_email, "password": "pagepass123"}, redis=redis)
+    resp2 = await _call_route(api_site.tg_bridge_complete, req2, None)
+    assert resp2.status_code == 200, resp2.body
+
+    user = await _get_customer_by_email(new_email)
+    assert user is not None
+    assert user["telegram_id"] == telegram_id
+    # После успешного обмена токен одноразовый.
+    assert await redis.get(f"handoff:{token}") is None
+
+
+async def test_tg_bridge_page_redirects_when_email_exists():
+    """Пользователь с email сразу получает сессию и редирект в кабинет."""
+    redis = _Redis()
+    telegram_id = 900900904 + int(time.time()) % 1000000
+    await _insert_customer(telegram_id, "tg_email_user",
+                           expires_at=int(time.time()) + 86400 * 30)
+    email = f"tg_redirect_{int(time.time())}@example.com"
+    from app.core.security import hash_password
+
+    async with db.conn() as c:
+        await c.execute(
+            "UPDATE customers SET email = ?, password_hash = ? WHERE telegram_id = ?",
+            (email, hash_password("redirectpass123"), telegram_id),
+        )
+
+    token = "handoff_redirect_" + str(int(time.time()))
+    await redis.set(f"handoff:{token}", str(telegram_id), ex=300)
+
+    req = _Req(redis=redis)
+    resp = await _call_route(api_site.tg_bridge_page, req, token)
+    assert resp.status_code == 302, resp.body
+    assert "ksid" in (resp.headers.get("set-cookie") or "").lower()
 
 
 async def test_register_then_tg_bridge_links_accounts():

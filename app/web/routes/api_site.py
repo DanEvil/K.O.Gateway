@@ -100,6 +100,73 @@ async def _update_user_email_and_password(
         )
 
 
+async def _account_has_history(user_id: int) -> bool:
+    """Есть ли у аккаунта оплаты, триалы или оплаченный срок.
+
+    Нужно, чтобы отличить «пустой» сайтовый аккаунт (его можно слить
+    с Telegram) от аккаунта, у которого есть история и который терять нельзя.
+    """
+    async with db.conn() as conn:
+        cur = await conn.execute(
+            "SELECT expires_at FROM customers WHERE telegram_id = ?", (user_id,)
+        )
+        row = await cur.fetchone()
+        if row and int(row["expires_at"] or 0) > 0:
+            return True
+        for table in ("payments", "trials"):
+            cur = await conn.execute(
+                f"SELECT 1 FROM {table} WHERE telegram_id = ? LIMIT 1",
+                (user_id,),
+            )
+            if await cur.fetchone():
+                return True
+    return False
+
+
+async def _merge_site_account_into_telegram(
+    site_row: dict,
+    telegram_id: int,
+    email: str,
+    password_hash: str,
+) -> None:
+    """Перенести Email + Пароль с сайтового аккаунта на Telegram-аккаунт.
+
+    Telegram-аккаунт остаётся каноническим: на него ссылаются платежи,
+    подписки и выдачи. Сайтовая запись освобождает email, чтобы не нарушить
+    уникальный индекс. Срок подписки берётся максимальный из двух.
+    """
+    site_id = int(site_row["telegram_id"])
+    telegram_row = await _get_user_by_id(telegram_id) or {}
+    site_expires = int(site_row.get("expires_at") or 0)
+    tg_expires = int(telegram_row.get("expires_at") or 0)
+    merged_expires = max(site_expires, tg_expires)
+    merged_plan = (
+        site_row.get("plan_id")
+        if site_expires > tg_expires
+        else telegram_row.get("plan_id")
+    )
+    now = int(time.time())
+    async with db.conn() as conn:
+        await conn.execute(
+            "UPDATE customers SET email = NULL, password_hash = NULL, "
+            "is_email_verified = 0 WHERE telegram_id = ?",
+            (site_id,),
+        )
+        await conn.execute(
+            "UPDATE customers SET email = ?, password_hash = ?, "
+            "is_email_verified = 1, expires_at = ?, plan_id = ? "
+            "WHERE telegram_id = ?",
+            (email, password_hash, merged_expires, merged_plan, telegram_id),
+        )
+        for provider, subject in (("email", email), ("telegram", str(telegram_id))):
+            await conn.execute(
+                "INSERT INTO identities (provider, subject, user_id, created_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(provider, subject) DO UPDATE SET user_id = excluded.user_id",
+                (provider, subject, telegram_id, now),
+            )
+
+
 async def _set_telegram_id_for_user(
     user_id: int, telegram_id: int
 ) -> None:
@@ -224,12 +291,17 @@ async def auth_logout() -> JSONResponse:
 
 @router.get("/api/v1/auth/me")
 async def auth_me(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
     """Вернуть данные текущего веб-пользователя по сессионной cookie."""
-    if not authorization or not authorization.lower().startswith("bearer "):
+    token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if not token and request is not None:
+        token = request.cookies.get(WEBSITE_SESSION_COOKIE) or ""
+    if not token:
         raise HTTPException(status_code=401, detail="Authorization required")
-    token = authorization[7:]
     uid = verify_website_session(token, config.TELEGRAM_TOKEN)
     if not uid:
         raise HTTPException(status_code=401, detail="Invalid session")
@@ -346,63 +418,56 @@ _TG_BRIDGE_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Вход через Telegram — K.O. Gateway</title>
 <style>
-:root{color-scheme:dark}
-body{margin:0;background:#090D16;color:#e8eaf0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;box-sizing:border-box}
-.card{max-width:520px;margin:0 auto;background:rgba(23,26,33,.72);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:24px}
-h1{font-size:22px;margin:0 0 8px}p{color:#9aa3b2;font-size:14px;line-height:1.5;margin:12px 0}
-a.btn{display:block;text-align:center;padding:13px;border-radius:12px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;margin-top:10px}
-a.secondary{background:#232833;border:1px solid #323947}
-form{display:flex;flex-direction:column;gap:10px;margin-top:16px}
-input{padding:12px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.3);color:#e8eaf0;font-size:14px}
-.err{color:#ef4444;font-size:13px;margin-top:8px}
-.note{color:#8b8b95;font-size:12.5px;margin-top:12px}
+:root{{color-scheme:dark}}
+body{{margin:0;background:#090D16;color:#e8eaf0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:24px;box-sizing:border-box}}
+.card{{max-width:520px;margin:0 auto;background:rgba(23,26,33,.72);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:24px}}
+h1{{font-size:22px;margin:0 0 8px}}p{{color:#9aa3b2;font-size:14px;line-height:1.5;margin:12px 0}}
+button.btn{{display:block;width:100%;padding:13px;border:0;border-radius:12px;background:#3b82f6;color:#fff;font:inherit;font-weight:600;margin-top:10px;cursor:pointer}}
+form{{display:none;flex-direction:column;gap:10px;margin-top:16px}}
+input{{padding:12px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.3);color:#e8eaf0;font-size:14px}}
+.err{{color:#ef4444;font-size:13px;margin-top:8px}}
+.note{{color:#8b8b95;font-size:12.5px;margin-top:12px}}
 </style></head><body>
 <div class="card">
 <h1>Вход через Telegram</h1>
-<p id="msg" style="color:#9aa3b2">Подключаем ваш аккаунт Telegram…</p>
+<p id="msg">Осталось задать Email и пароль — и кабинет ваш.</p>
 {form_html}
-<p class="note" id="note"></p>
+<p class="note" id="note">Email и пароль нужны, чтобы входить на сайт без Telegram. Ваш оплаченный срок сохраняется.</p>
 </div>
 <script>
 const token = (new URLSearchParams(location.search).get("token") || "");
+const msg = document.getElementById("msg");
+const form = document.getElementById("form");
+const err = document.getElementById("err");
 if (!token) {{
-  document.getElementById("msg").textContent = "Ошибка: не указан токен перехода.";
+  msg.textContent = "Ошибка: не указан токен перехода.";
+}} else if (!form) {{
+  msg.textContent = "Ошибка: форма недоступна, обновите страницу.";
 }} else {{
-  fetch("{api_base}/api/v1/auth/tg-bridge/complete?token=" + encodeURIComponent(token), {{
-    method: "POST",
-    headers: {{"Content-Type": "application/json"}},
-    credentials: "include"
-  }})
-  .then(async r => {{
-    const data = await r.json().catch(() => ({{}}));
-    if (r.ok) {{
-      document.getElementById("msg").textContent = "Готово! Вы вошли в кабинет.";
-      setTimeout(() => location.href = "{site_url}/", 1500);
-    }} else if (data.need_email) {{
-      document.getElementById("msg").textContent = "Укажите email и пароль для входа без Telegram:";
-      document.getElementById("form").style.display = "block";
-      document.getElementById("form").onsubmit = async (e) => {{
-        e.preventDefault();
-        const email = document.getElementById("email").value.trim();
-        const password = document.getElementById("password").value;
-        const resp = await fetch("{api_base}/api/v1/auth/register", {{
-          method: "POST",
-          headers: {{"Content-Type": "application/json"}},
-          credentials: "include",
-          body: JSON.stringify({{email, password}})
-        }});
-        if (resp.ok) {{
-          document.getElementById("msg").textContent = "Аккаунт создан! Вы вошли в кабинет.";
-          setTimeout(() => location.href = "{site_url}/", 1500);
-        }} else {{
-          const err = await resp.json().catch(() => ({{}}));
-          document.getElementById("err").textContent = err.detail || err.error || "Ошибка регистрации";
-        }}
-      }};
-    }} else {{
-      document.getElementById("msg").textContent = data.error || "Ошибка привязки аккаунта.";
+  form.style.display = "flex";
+  form.onsubmit = async (e) => {{
+    e.preventDefault();
+    err.textContent = "";
+    const email = document.getElementById("email").value.trim();
+    const password = document.getElementById("password").value;
+    try {{
+      const resp = await fetch("{api_base}/api/v1/auth/tg-bridge/complete", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        credentials: "include",
+        body: JSON.stringify({{token, email, password}})
+      }});
+      const data = await resp.json().catch(() => ({{}}));
+      if (resp.ok) {{
+        msg.textContent = "Готово! Вы вошли в кабинет.";
+        setTimeout(() => location.href = "{site_url}/", 900);
+      }} else {{
+        err.textContent = data.detail || data.error || "Ошибка привязки аккаунта.";
+      }}
+    }} catch (_e) {{
+      err.textContent = "Сеть недоступна, попробуйте ещё раз.";
     }}
-  }});
+  }};
 }}
 </script>
 </body></html>"""
@@ -427,7 +492,6 @@ async def tg_bridge_page(
             raw = await redis_client.get(f"handoff:{token}")
             if raw:
                 user_id_str = raw.decode() if isinstance(raw, bytes) else str(raw)
-                await redis_client.delete(f"handoff:{token}")
         except Exception:
             log.exception("tg-bridge: не удалось прочитать токен из Redis")
 
@@ -460,6 +524,12 @@ async def tg_bridge_page(
                 site_url = f"{request.url.scheme}://{host}"
         if not site_url:
             site_url = "http://localhost:8080"
+
+        if redis_client is not None:
+            try:
+                await redis_client.delete(f"handoff:{token}")
+            except Exception:
+                log.exception("tg-bridge: не удалось удалить использованный токен")
 
         response = RedirectResponse(f"{site_url}/", status_code=302)
         _set_session_cookie(response, token_ws)
@@ -513,7 +583,9 @@ async def auth_set_credentials(
     except Exception:
         return JSONResponse({"error": "bad json"}, status_code=400)
 
-    token = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
+    token = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else ""
+    if not token and request is not None:
+        token = request.cookies.get(WEBSITE_SESSION_COOKIE) or ""
     if not token:
         raise HTTPException(status_code=401, detail="Authorization required")
 
@@ -592,7 +664,6 @@ async def tg_bridge_complete(
             raw = await redis_client.get(f"handoff:{token}")
             if raw:
                 user_id_str = raw.decode() if isinstance(raw, bytes) else str(raw)
-                await redis_client.delete(f"handoff:{token}")
         except Exception:
             log.exception("tg-bridge complete: не удалось прочитать токен")
 
@@ -610,14 +681,33 @@ async def tg_bridge_complete(
 
     # Проверяем, что email ещё не занят
     existing = await _get_user_by_email(email)
-    if existing and int(existing["telegram_id"]) != user_id:
-        return JSONResponse(
-            {"error": "Этот email уже используется другим аккаунтом"},
-            status_code=409,
-        )
+    merge_site_account = False
+    if existing:
+        existing_uid = existing.get("telegram_id")
+        existing_uid = int(existing_uid) if existing_uid is not None else None
+        if existing_uid != user_id:
+            if existing_uid is not None and await _account_has_history(existing_uid):
+                return JSONResponse(
+                    {"error": "Этот email уже используется другим аккаунтом"},
+                    status_code=409,
+                )
+            # Это сайтовый аккаунт без истории — переносим его на Telegram.
+            merge_site_account = True
 
     password_hash = hash_password(password)
-    await _update_user_email_and_password(user_id, email, password_hash)
+    if merge_site_account:
+        await _merge_site_account_into_telegram(
+            existing, user_id, email, password_hash
+        )
+    else:
+        await _update_user_email_and_password(user_id, email, password_hash)
+
+    # Токен одноразовый: сжигаем его только после успешной привязки.
+    if redis_client is not None:
+        try:
+            await redis_client.delete(f"handoff:{token}")
+        except Exception:
+            log.exception("tg-bridge complete: не удалось удалить использованный токен")
 
     token_ws = create_website_session(user_id, config.TELEGRAM_TOKEN)
     response = JSONResponse({"ok": True, "user_id": user_id, "email": email})

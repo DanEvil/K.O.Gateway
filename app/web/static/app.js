@@ -10,6 +10,7 @@
   if (tg) { tg.ready(); tg.expand(); }
 
   let wsToken = sessionStorage.getItem('ksid') || '';
+  let authed = !!wsToken;
   let tgToken = sessionStorage.getItem('wdtt_token') || '';
   let me = null;
   let plansData = null;
@@ -83,6 +84,7 @@
     if (wsToken) headers['Authorization'] = 'Bearer ' + wsToken;
     const r = await fetch(path, { ...opts, headers: { ...headers, ...(opts.headers || {}) } });
     if (r.status === 401) {
+      authed = false;
       wsToken = '';
       sessionStorage.removeItem('ksid');
       go('login');
@@ -115,7 +117,7 @@
 
   function renderNav() {
     if (!navbar) return;
-    if (!me || !wsToken) {
+    if (!me || !authed) {
       navbar.innerHTML = '';
       return;
     }
@@ -205,9 +207,7 @@
     const err = document.getElementById('le-err');
     try {
       const data = await api('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
-      wsToken = data.token; // actually set-credentials uses different flow, but login returns ws token too
-      // Note: login endpoint sets cookie via response, but we're in fetch mode without credentials
-      // We need to handle this differently - let's check if the response has a token
+      authed = true;
       if (data.token) {
         wsToken = data.token;
         sessionStorage.setItem('ksid', wsToken);
@@ -238,6 +238,7 @@
 
   async function authLogout() {
     try { await api('/api/v1/auth/logout', { method: 'POST' }); } catch (_) {}
+    authed = false;
     wsToken = '';
     sessionStorage.removeItem('ksid');
     me = null;
@@ -245,7 +246,7 @@
   }
 
   async function loadMe() {
-    if (!wsToken) return;
+    if (!authed) return;
     try {
       me = await api('/api/v1/auth/me');
     } catch (e) {
@@ -404,12 +405,12 @@
   /* ---------- рендер ---------- */
   async function render() {
     renderNav();
-    if (!me && wsToken) await loadMe();
+    if (!me && authed) await loadMe();
 
     let html = '';
     if (isTelegramWebApp()) {
       html = miniappHtml();
-    } else if (!wsToken) {
+    } else if (!authed) {
       html = loginHtml();
     } else {
       html = cabinetHtml();
@@ -454,15 +455,15 @@
       return;
     }
 
-    // В обычном браузере — проверяем сессию
-    wsToken = sessionStorage.getItem('ksid') || '';
-    if (wsToken) {
-      try {
-        me = await api('/api/v1/auth/me');
-      } catch (e) {
-        wsToken = '';
-        sessionStorage.removeItem('ksid');
-      }
+    // В обычном браузере — проверяем сессию (HttpOnly cookie или Bearer из sessionStorage)
+    try {
+      me = await api('/api/v1/auth/me');
+      authed = true;
+    } catch (e) {
+      authed = false;
+      wsToken = '';
+      sessionStorage.removeItem('ksid');
+      me = null;
     }
     render();
   }
