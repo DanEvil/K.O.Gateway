@@ -388,7 +388,24 @@ def wdtt_link_for_platform(link: str, platform: str) -> str:
         if not parts or not parts["hash"]:
             return link
         return _wdtt_qwdtt_link(link, obfs, workers)
+    if platform == "ios":
+        # vk-turn-proxy-ios (anton48) принимает wdtt:// только как шесть
+        # colon-полей: ip:dtls:wg:local:pass:hashes. base64-JSON он отвергает
+        # как «Connection Link Invalid». Наш ios_client понимает обе формы.
+        return _wdtt_windows_link(link)
     return _wdtt_link_as_json(link, {"obfs": obfs, "workers": workers})
+
+
+def wdtt_ios_engine_link(link: str) -> str:
+    """base64-JSON для ``X-WDTT-Link`` — форма, которую читает ios_client.
+
+    Ручной ключ на странице отдаётся colon-формой (её требует vk-turn-proxy-ios),
+    а собственный движок берёт obfs/workers только из JSON, поэтому заголовок
+    подписки остаётся JSON-формой.
+    """
+    if not str(link or "").startswith("wdtt://"):
+        return link
+    return _wdtt_link_as_json(link, {"obfs": wdtt_obfs_mode(), "workers": wdtt_workers()})
 
 
 # Системные проверки сети: ОС обязана получать их напрямую, иначе при
@@ -2032,7 +2049,9 @@ class SubGenerator:
         The panel link carries the live VK hashes; without it the profile still gets a
         host/port/password fallback so WDTT stays present when the panel is slow.
         Android takes the Android panel link and returns ``qwdtt://``; iOS returns
-        base64-JSON; Windows returns the panel colon-form that PWDTT imports.
+        the colon form that vk-turn-proxy-ios parses; Windows returns the panel
+        colon-form that PWDTT imports. The iOS network extension still gets
+        base64-JSON through ``X-WDTT-Link`` (``wdtt_ios_engine_link``).
         """
         if platform not in ("android", "ios", "windows") or not user:
             return ""
@@ -2107,8 +2126,9 @@ class SubGenerator:
                     log.debug("wdtt: проверка пула VK-токенов не удалась: %s", exc)
                 ttl = 120
         if link and _wdtt_link_hashes(link):
-            # Windows/PWDTT ждёт панельную colon-форму как есть; iOS получает
-            # base64-JSON, Android — qwdtt://.
+            # Windows/PWDTT и iOS (vk-turn-proxy-ios) ждут colon-форму;
+            # Android получает qwdtt://. JSON остаётся только для заголовка
+            # X-WDTT-Link, который читает наш ios_client.
             if platform == "windows":
                 link = _wdtt_windows_link(link)
             else:
@@ -2204,7 +2224,12 @@ class SubGenerator:
             if cached:
                 if meta is not None:
                     # Link has its own Redis key, so a body hit costs one GET more.
-                    meta["wdtt_link"] = await self.resolve_wdtt_link(user, platform)
+                    link = await self.resolve_wdtt_link(user, platform)
+                    # Display/copy link for iOS is the colon form; the engine
+                    # header keeps the JSON form so obfs/workers survive.
+                    meta["wdtt_link"] = (
+                        wdtt_ios_engine_link(link) if platform == "ios" else link
+                    )
                 return cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
         cloud_host = await self.resolve_cloud_host(user)
         # AIVPN provisioning talks SSH to the node and must never sit in the
@@ -2225,7 +2250,9 @@ class SubGenerator:
                 ranked_servers = None
         wdtt_link = await self.resolve_wdtt_link(user, platform, server_row)
         if meta is not None:
-            meta["wdtt_link"] = wdtt_link
+            meta["wdtt_link"] = (
+                wdtt_ios_engine_link(wdtt_link) if platform == "ios" else wdtt_link
+            )
         body = build_smart_subscription(
             platform, config.BRAND_NAME, user=user, excluded=excluded,
             cloud_host=cloud_host, ranked_servers=ranked_servers, server=server_row,

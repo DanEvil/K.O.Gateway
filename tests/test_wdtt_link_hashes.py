@@ -63,9 +63,36 @@ def _payload(link: str) -> dict:
     return json.loads(base64.b64decode(body + "=" * (-len(body) % 4)))
 
 
-def test_ios_link_carries_video_obfs_and_workers():
+def _split_ios_link(link: str) -> list[str]:
+    """Reproduce BackupManager.parseWdttLink: split(":", maxSplits: 5)."""
+    assert link.startswith("wdtt://")
+    return link[len("wdtt://"):].split(":", 5)
+
+
+def test_ios_link_is_colon_form_for_vk_turn_proxy():
     link = "wdtt://94.156.114.115:56000:56001:9000:userpass-x:h1,h2#K.O. Gateway"
     out = sg.wdtt_link_for_platform(link, "ios")
+    parts = _split_ios_link(out)
+    # vk-turn-proxy-ios отвергает base64-JSON: нужны ровно шесть colon-полей.
+    assert len(parts) == 6
+    assert parts[0] == "94.156.114.115"
+    assert parts[1] == "56000"
+    assert parts[2] == "56001"
+    assert parts[3] == "9000"
+    assert parts[4] == "userpass-x"
+    assert parts[5].startswith("h1,h2")
+    assert out.endswith("#K.O. Gateway")
+
+
+def test_ios_link_fills_zero_local_port():
+    link = "wdtt://94.156.114.115:56000:56001:0:userpass-x:h1"
+    out = sg.wdtt_link_for_platform(link, "ios")
+    assert _split_ios_link(out)[3] == "9000"
+
+
+def test_ios_engine_link_keeps_json_obfs_and_workers():
+    link = "wdtt://94.156.114.115:56000:56001:9000:userpass-x:h1,h2#K.O. Gateway"
+    out = sg.wdtt_ios_engine_link(link)
     assert out.startswith("wdtt://")
     payload = _payload(out)
     assert payload["obfs"] == sg.wdtt_obfs_mode() == "video"

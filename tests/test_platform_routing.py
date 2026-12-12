@@ -99,20 +99,21 @@ async def test_resolve_wdtt_link_picks_platform_entry(monkeypatch):
     ios = await generator.resolve_wdtt_link(user, "ios")
     android = await generator.resolve_wdtt_link(user, "android")
     windows = await generator.resolve_wdtt_link(user, "windows")
-    # iOS: base64-JSON того же шейпа, что читает ios_client/wdtt/link.go.
-    assert ios.startswith("wdtt://") and ":" not in ios[len("wdtt://"):]
-    ios_payload = json.loads(base64.b64decode(ios[len("wdtt://"):] + "=="))
-    assert ios_payload["ip"] == "ios.example"
-    assert ios_payload["dtls"] == "56000"
-    assert ios_payload["hash"] == "h1"
-    assert ios_payload["obfs"] == "video"
+    # iOS: colon-форма из шести полей — её парсит vk-turn-proxy-ios.
+    ios_parts = ios[len("wdtt://"):].split(":", 5)
+    assert len(ios_parts) == 6
+    assert ios_parts[0] == "ios.example"
+    assert ios_parts[1] == "56000"
+    assert ios_parts[4] == "pw"
+    assert ios_parts[5] == "h1"
     # Android: qWDTT query-форма — только она несёт obfs/workers в APK.
     assert android.startswith("qwdtt://config?")
     assert "peer=android.example%3A56000" in android
     assert "hashes=h1%2Ch2" in android
     assert "obfs=video" in android
-    # Windows/PWDTT: панельная colon-форма без переупаковки.
-    assert windows == "wdtt://win.example:56000:56001:0:pw:h1,h2"
+    # Windows/PWDTT: colon-форма; local_port=0 заменяется на 9000, иначе
+    # PWDTT считает ссылку битой.
+    assert windows == "wdtt://win.example:56000:56001:9000:pw:h1,h2"
     # Platform-specific cache keys: iOS must not overwrite the Android entry.
     assert "wdtt:link:ios:pw" in generator.redis.values
     assert "wdtt:link:android:pw" in generator.redis.values
@@ -159,7 +160,18 @@ async def test_smart_subscription_sends_wdtt_header_for_ios(monkeypatch):
 
     assert response.status_code == 200
     header = response.headers.get("x-wdtt-link")
-    assert header and _decode_header(header) == "wdtt://9.9.9.9:56000:56001:9000:pw:h1#Тест"
+    assert header
+    decoded = _decode_header(header)
+    # Ручной ключ iOS — colon-форма, но заголовок для нашего движка остаётся
+    # base64-JSON: только в нём едут obfs/workers.
+    assert decoded.startswith("wdtt://")
+    payload = decoded[len("wdtt://"):].split("#")[0]
+    engine = json.loads(base64.b64decode(payload + "=" * (-len(payload) % 4)))
+    assert engine["ip"] == "9.9.9.9"
+    assert engine["dtls"] == "56000"
+    assert engine["hash"] == "h1"
+    assert engine["obfs"] == sg.wdtt_obfs_mode()
+    assert engine["workers"] == sg.wdtt_workers()
     profile = json.loads(response.text)
     # WDTT на iOS едет заголовком, а не outbound'ом: движок поднимает туннель
     # сам (ios_client/wdtt), поэтому в профиле остаются только sing-box плечи.
