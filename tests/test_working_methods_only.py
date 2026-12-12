@@ -36,7 +36,6 @@ class _Cfg:
             "VLESS_XHTTP_HOST": "",
             "VLESS_XHTTP_PORT": 443,
             "VLESS_XHTTP_PATH": "/xhttp",
-            "OPENFLUX_BASE_LINK": "",
             "EXTRA_SINGBOX_OUTBOUNDS": "",
             "SUB_URLTEST_URL": "",
             "CDN_HOST": "",
@@ -119,7 +118,7 @@ def test_android_has_mrtt_and_aivpn():
 
 
 def test_android_has_s3_and_openflux():
-    """Для Android в подписке есть S3 Bypass и OpenFlux как третий приоритет."""
+    """Для Android в подписке есть S3 Bypass как третий приоритет."""
     from app.services import sub_generator as sg
 
     cfg = _Cfg(
@@ -128,12 +127,10 @@ def test_android_has_s3_and_openflux():
         S3_BUCKET="bucket",
         S3_ACCESS_KEY="key",
         S3_SECRET_KEY="secret",
-        OPENFLUX_BASE_LINK="",  # пустая — openflux не добавляется, S3 есть
     )
     profile = json.loads(sg.build_smart_subscription("android", "K.O.", cfg=cfg))
     tags = [o.get("tag", "") for o in profile["outbounds"] if isinstance(o, dict)]
     assert "0-s3-bypass" in tags, f"S3 Bypass должен быть в подписке: {tags}"
-    # OpenFlux без валидной ссылки не добавляется — это ожидаемо
 
 
 def test_ios_no_wdtt_no_stub():

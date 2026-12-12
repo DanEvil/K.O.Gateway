@@ -4,7 +4,7 @@ import base64
 import json
 from types import SimpleNamespace
 
-from app.services import link_converter, sub_generator as sg
+from app.services import sub_generator as sg
 from app.services.aivpn import (
     AIVPN_DEFAULT_MASKS,
     _key_from_mapping,
@@ -30,7 +30,6 @@ CFG = {
     "VLESS_SHORT_ID": "deadbeef",
     "VLESS_FLOW": "xtls-rprx-vision",
     "VLESS_XHTTP_ENABLED": False,
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "BRAND_NAME": "K.O. Gateway",
@@ -69,14 +68,13 @@ def _decode(key: str) -> dict:
     return json.loads(raw.decode("utf-8"))
 
 
-def _profile(user: dict | None = None, openflux_link: str = "", **overrides) -> dict:
+def _profile(user: dict | None = None, **overrides) -> dict:
     return json.loads(
         sg.build_smart_subscription(
             "android",
             "K.O. Gateway",
             cfg=_Cfg(**overrides),
             user=user or {},
-            openflux_link=openflux_link,
         )
     )
 
@@ -174,27 +172,6 @@ def test_aivpn_unknown_mask_is_dropped():
     profiles = [o for o in profile["outbounds"] if o.get("type") == "aivpn"]
     assert [item["mask"] for item in profiles] == ["auto", "telegram_calls_v1"]
     assert "not_a_real_mask" not in json.dumps(profile)
-
-
-def test_android_openflux_is_native_and_has_no_socks_stub():
-    base = link_converter.encode_openflux(
-        {
-            "name": "base",
-            "transports": [
-                {"type": "yandex", "url": "https://docs.example.test/of", "priority": 1}
-            ],
-            "secret": "0123456789abcdef0123",
-            "context": "https://docs.example.test/of",
-            "codec": "batched",
-        }
-    )
-    profile = _profile(openflux_link=base)
-    out = next(o for o in profile["outbounds"] if o.get("tag") == "2-openflux")
-    assert out["type"] == "openflux"
-    assert out["transports"][0]["type"] == "yandex"
-    assert not [o for o in profile["outbounds"] if o.get("type") == "socks"]
-    assert "127.0.0.1" not in json.dumps(profile)
-    assert "10808" not in json.dumps(profile)
 
 
 def test_personal_uuid_replaces_shared_on_both_ru_nodes():

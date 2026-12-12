@@ -1006,7 +1006,7 @@ async def set_customer_profiles(
     vless_profile: str | None = None,
     openflux_profile: str | None = None,
 ) -> None:
-    """Ленивый провижининг: сохраняет профили VLESS/OpenFlux клиента (expires_at не меняется)."""
+    """Ленивый провижининг: сохраняет VLESS-профиль клиента (expires_at не меняется)."""
     async with conn() as db:
         if vless_profile is not None:
             await db.execute(
@@ -1076,7 +1076,7 @@ DEFAULT_USER_CONNECTIONS = {
 
 
 async def get_user_connections(telegram_id: int) -> dict:
-    """Настройки подключения пользователя (AIVPN-сервер, параметры OpenFlux)."""
+    """Настройки подключения пользователя (AIVPN-сервер)."""
     async with conn() as db:
         row = await (await db.execute(
             "SELECT * FROM user_connections WHERE telegram_id = ?", (telegram_id,)
@@ -2258,20 +2258,6 @@ async def get_app_windows_url() -> str:
     import config
     val = (await get_setting("app_windows_url")) or ""
     return val.strip() or config.APP_WINDOWS_URL or DEFAULT_APP_WINDOWS_URL
-
-
-async def get_openflux_url() -> str:
-    """Эффективный URL документа OpenFlux: из админ-панели (БД) или из конфига по умолчанию."""
-    import config
-    val = (await get_setting("openflux_url")) or ""
-    return val.strip() or config.OPENFLUX_URL or ""
-
-
-async def get_openflux_secret() -> str:
-    """Эффективный секрет шифрования OpenFlux: из админ-панели (БД) или из конфига."""
-    import config
-    val = (await get_setting("openflux_secret")) or ""
-    return val.strip() or config.OPENFLUX_SECRET or ""
 
 
 # ==============================================================================

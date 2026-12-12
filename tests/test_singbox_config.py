@@ -31,7 +31,6 @@ CFG = {
     "VLESS_XHTTP_PATH": "/xhttp",
     "CDN_HOST": "",
     "VLESS_HOST": "ws.example.test",
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "HYSTERIA2_ENABLED": True,

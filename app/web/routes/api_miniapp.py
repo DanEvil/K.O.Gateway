@@ -77,7 +77,7 @@ CLIENT_RELEASE_NOTES = {
     "title": f"K.O. Gateway {CLIENT_APP_VERSION}",
     "summary": "Максимальная стабильность даже при жёстких ограничениях сети.",
     "changes": [
-        "Автоматический прорыв «белых списков»: WDTT Plus, OpenFlux и XHTTP сами переключаются на резервный канал.",
+        "Автоматический прорыв «белых списков»: WDTT Plus и XHTTP сами переключаются на резервный канал.",
         "AIVPN: высокоскоростной режим с маскировкой под звонки и защитой от потери пакетов.",
         "Split Tunneling: банки, Госуслуги, Ozon, Wildberries и Яндекс работают напрямую.",
         "Подключение в 1 клик: импорт подписки из Telegram Mini App и браузера.",
@@ -292,7 +292,6 @@ async def api_me(request: web.Request) -> web.Response:
         "sub_url": "",
         "connect_url": "",
         "windows_ps_command": "",
-        "openflux_uri": "",
         "wdtt_uri": "",
         "aivpn_uri": (
             stored_aivpn
@@ -374,7 +373,6 @@ async def api_me(request: web.Request) -> web.Response:
         result["renew_url"] = f"{site_url}/plans" if site_url else ""
         result["miniapp_url"] = miniapp_url
         result["bot_url"] = f"https://t.me/{result['bot_username']}" if result["bot_username"] else ""
-        of = (customer.get("openflux_profile") or "").strip()
 
         # Call bridges: актуальные ссылки на комнаты звонков
         bridge_manager = get_bridge_manager(getattr(b, "redis_client", None))
@@ -389,15 +387,6 @@ async def api_me(request: web.Request) -> web.Response:
         result["whitelist_bypass_proxy_apk"] = (
             f"{base}/static/downloads/whitelist-bypass.apk" if base else ""
         )
-        if not of and config.OPENFLUX_BASE_LINK:
-            try:
-                from link_converter import personalize_link
-
-                of = personalize_link(config.OPENFLUX_BASE_LINK, name=f"tg{uid}")
-            except Exception:
-                log.warning("openflux link personalization failed for tg %s", uid, exc_info=True)
-        if of:
-            result["openflux_uri"] = of
         # трафик и ссылки из панели
         try:
             client = await b.get_client(customer.get("server_id"))

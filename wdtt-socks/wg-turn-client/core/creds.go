@@ -285,6 +285,42 @@ func isVKCallGone(err error) bool {
 	return strings.Contains(s, "error_code:951") || strings.Contains(s, "Call not found")
 }
 
+// isVKAnonDisabled — VK отключил анонимный вход в звонки (9005/960).
+func isVKAnonDisabled(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "9005") ||
+		strings.Contains(s, "960") && strings.Contains(s, "auth") ||
+		strings.Contains(s, "anonymous calls are disabled") ||
+		strings.Contains(s, "Call requires auth")
+}
+
+// vkCookieFallback — анонимный вход отклонён VK, но cookies уже сохранены
+// (тумблер может быть выключен): пробуем cookie-path без участия пользователя.
+// applied=false означает, что условие не наступило и вызывающий идёт дальше.
+func vkCookieFallback(ctx context.Context, link string, streamID int, cause error) (string, string, []string, bool, error) {
+	if VKUseCookies() || !isVKAnonDisabled(cause) {
+		return "", "", nil, false, nil
+	}
+	header, err := LoadVKCookieHeader()
+	if err != nil || header == "" {
+		return "", "", nil, false, nil
+	}
+	log.Printf("[STREAM %d] [VK Auth] VK закрыл анонимный вход, пробую cookies...", streamID)
+	user, pass, addrs, err := getVKCredsViaCookies(ctx, link, streamID, header)
+	if err != nil {
+		log.Printf("[STREAM %d] [VK Auth] Cookie fallback failed: %v", streamID, err)
+		if isVKParticipantFlood(err) {
+			return "", "", nil, true, fmt.Errorf("VK flood: слишком много join к этому звонку — создайте новый hash и подождите 15–30 мин (%w)", err)
+		}
+		return "", "", nil, true, fmt.Errorf("VK cookies: %w", err)
+	}
+	log.Printf("[STREAM %d] [VK Auth] Cookie fallback succeeded", streamID)
+	return user, pass, addrs, true, nil
+}
+
 // ─── Main credential fetcher (rotates through stable credential sets) ───
 
 func fetchVkCreds(ctx context.Context, link string, streamID int, captchaResultChan chan string, getCaptchaMode func() string, emitCaptchaRequest func(mode, redirectURI, sessionToken string)) (string, string, []string, error) {
@@ -346,6 +382,10 @@ func fetchVkCreds(ctx context.Context, link string, streamID int, captchaResultC
 		return "", "", nil, errVKCallGone
 	}
 
+	if user, pass, addrs, applied, err := vkCookieFallback(ctx, link, streamID, vkCallsErr); applied {
+		return user, pass, addrs, err
+	}
+
 	log.Printf("[STREAM %d] [VK Auth] VK Calls path failed: %v", streamID, vkCallsErr)
 	if isRetryableVKCallsError(vkCallsErr) {
 		return "", "", nil, fmt.Errorf("VK Calls path exhausted retries: %w", vkCallsErr)
@@ -388,6 +428,10 @@ func fetchVkCreds(ctx context.Context, link string, streamID int, captchaResultC
 			case <-time.After(wait):
 			}
 		}
+	}
+
+	if user, pass, addrs, applied, err := vkCookieFallback(ctx, link, streamID, lastErr); applied {
+		return user, pass, addrs, err
 	}
 
 	return "", "", nil, fmt.Errorf("all VK credentials failed: %w", lastErr)

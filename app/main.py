@@ -261,7 +261,7 @@ a.secondary{{background:#232833;border:1px solid #323947}}
 <a class="btn secondary" href="/instruction">Инструкции для Android / iPhone</a></div>
 <div class="card"><h3>Что нового в {html.escape(version)}</h3>
 <ul>
-<li><b>Прорыв белых списков:</b> связка WDTT Plus, OpenFlux и XHTTP сама переключается на резервный канал без обрыва связи.</li>
+<li><b>Прорыв белых списков:</b> связка WDTT Plus и XHTTP сама переключается на резервный канал без обрыва связи.</li>
 <li><b>AIVPN:</b> высокоскоростной режим с маскировкой под голосовые и видеозвонки и защитой от потери пакетов.</li>
 <li><b>Split Tunneling:</b> банки (Сбер, Т-Банк, Альфа, ВТБ), Госуслуги, Ozon, Wildberries и Яндекс работают напрямую.</li>
 <li><b>Подключение в 1 клик:</b> импорт подписки из Telegram Mini App и браузера.</li>
@@ -281,9 +281,8 @@ a.secondary{{background:#232833;border:1px solid #323947}}
 <li>Откройте приложение и добавьте ссылку подписки из кабинета.</li>
 <li>Нажмите «Подключить» — профили загрузятся автоматически.</li>
 </ol></div>
-<div class="card"><h3>iPhone</h3><p>Поставьте Happ из App Store (основной клиент). OpenFlux — по приглашению TestFlight. Ссылку подписки из кабинета добавьте в клиент.</p>
-<a class="btn" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215" target="_blank" rel="noopener">Happ в App Store</a>
-<a class="btn secondary" href="https://testflight.apple.com/join/BwnAcdus" target="_blank" rel="noopener">Приглашение OpenFlux (TestFlight)</a></div>
+<div class="card"><h3>iPhone</h3><p>K.O. Gateway для iOS на движке WDTT — основной клиент: откройте ссылку подключения из кабинета, приложение добавит подписку само. Перед подключением привяжите аккаунт VK в разделе «Лаборатория аккаунтов» — VK отключил анонимный вход в звонки.</p>
+<a class="btn" href="/instruction">Инструкция для iPhone</a></div>
 </body></html>"""
     return HTMLResponse(page)
 
@@ -299,7 +298,7 @@ bot.redis_client = redis_client
 
 
 def _subscription_headers(brand: str, expires_at: int) -> dict[str, str]:
-    # Happ/v2ray-style clients show this header as the profile name. It must be
+    # Subscription clients show this header as the profile name. It must be
     # plain UTF-8: a bare base64 string is displayed literally as a "key".
     return {
         "Profile-Title": brand or "K.O. Gateway",

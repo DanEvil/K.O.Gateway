@@ -30,7 +30,6 @@ PROTOCOLS = [
     "vless_reality",
     "vless_xhttp",
     "vless_ws",
-    "openflux",
     "hysteria2",
     "trusttunnel",
     "s3_bypass",
@@ -310,8 +309,6 @@ class HealthChecker:
             return "hysteria2" in raw or "hy2" in raw
         if protocol == "vless_ws":
             return bool(getattr(config, "CDN_HOST", "") or getattr(config, "VLESS_HOST", ""))
-        if protocol == "openflux":
-            return bool(getattr(config, "OPENFLUX_URL", "") or getattr(config, "OPENFLUX_BASE_LINK", ""))
         if protocol == "aivpn":
             return bool(getattr(config, "AIVPN_ENABLED", False))
         if protocol == "mrtt":
@@ -350,22 +347,7 @@ class HealthChecker:
         configured = True
 
         try:
-            if protocol == "openflux":
-                url = getattr(config, "OPENFLUX_URL", "")
-                if not url:
-                    configured = False
-                    error = "OPENFLUX_URL не задан"
-                else:
-                    if self.session is None:
-                        await self.start()
-                    session = self.session
-                    assert session is not None
-                    probe_started = time.time()
-                    async with session.get(url) as response:
-                        await response.read()
-                        port_ok = response.status < 500
-                        latency = int((time.time() - probe_started) * 1000)
-            elif protocol == "mrtt":
+            if protocol == "mrtt":
                 # MRTT — DTLS/UDP процесс, управляемый супервайзером.
                 # Простая проверка UDP-порта не говорит о работоспособности,
                 # поэтому читаем статус супервайзера из Redis.

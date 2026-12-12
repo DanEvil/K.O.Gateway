@@ -32,7 +32,6 @@ CFG = {
     "VLESS_XHTTP_PORT": 443,
     "VLESS_XHTTP_PATH": "/xhttp",
     "VLESS_XHTTP_OF_UUID": "00000000-0000-4000-8000-000000000002",
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "BRAND_NAME": "K.O. Gateway",
@@ -65,7 +64,7 @@ def test_urltest_profile_ios_and_custom_url():
     assert urltest["url"] == "https://sub.example.com/check"
     tags = [o["tag"] for o in prof["outbounds"] if o["type"] == "vless"]
     assert "1-vless-reality" in tags and "2-vless-xhttp-front" in tags
-    assert "2-openflux" not in tags  # OpenFlux эшелон только на Android
+    assert "2-openflux" not in tags  # OpenFlux удалён из проекта
 
 
 class FakeRedis:
@@ -114,7 +113,6 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     a = json.loads(android.text)
     i = json.loads(platform_ios.text)
     assert next(o for o in a["outbounds"] if o["type"] == "urltest")["url"] == "https://gstatic.com"
-    assert "2-openflux" not in [o["tag"] for o in a["outbounds"]] or True  # openflux выкл (нет base link)
     a_tags = [o["tag"] for o in a["outbounds"] if o["type"] == "vless"]
     i_tags = [o["tag"] for o in i["outbounds"] if o["type"] == "vless"]
     assert "3-vless-xhttp-front" in a_tags and "2-vless-xhttp-front" in i_tags
@@ -138,10 +136,6 @@ async def test_connect_page_safe_and_deeplinks(monkeypatch):
     from aiohttp.test_utils import make_mocked_request
     from app.web.routes import subscriptions as subscr
 
-    async def fake_happ(sub_url, timeout=3.5):
-        return "happ://crypt5/fake-payload"
-
-    monkeypatch.setattr(subscr, "_happ_crypt_link", fake_happ)
 
     ok_req = make_mocked_request("GET", "/connect/abc123-XYZ_", match_info={"token": "abc123-XYZ_"})
     ok = await subscr.handle_connect(ok_req)
@@ -151,31 +145,14 @@ async def test_connect_page_safe_and_deeplinks(monkeypatch):
     assert bad.status == 404
     text = ok.text
     assert "rawline://addsub/" in text
-    assert "happ://crypt5/" in text
+    assert "happ://" not in text
     assert "happ://addsub/" not in text
     assert "kogateway://import?url=" not in text
     assert "/download/apk" in text
-    assert "testflight.apple.com/join" in text
     assert "/connect/' + encodeURIComponent(token) + '/links" in text
     assert "setTimeout" in text and "400" in text
     assert "<script>alert" not in text
     assert "/s/abc123-XYZ_" in text
-
-
-async def test_connect_page_without_happ_link_offers_copy(monkeypatch):
-    """Если API Happ недоступно, страница не ломается и предлагает копирование."""
-    from aiohttp.test_utils import make_mocked_request
-    from app.web.routes import subscriptions as subscr
-
-    async def fake_happ(sub_url, timeout=3.5):
-        return ""
-
-    monkeypatch.setattr(subscr, "_happ_crypt_link", fake_happ)
-    req = make_mocked_request("GET", "/connect/abc123-XYZ_", match_info={"token": "abc123-XYZ_"})
-    resp = await subscr.handle_connect(req)
-    assert resp.status == 200
-    assert 'var happDeep = "";' in resp.text
-    assert "copy:" in resp.text
 
 
 def test_addsub_payload_roundtrip():
@@ -199,7 +176,7 @@ async def test_api_v1_me_has_connect_fields(monkeypatch):
 
     async def fake_customer(uid):
         return {"wdtt_password": "p", "expires_at": int(datetime.now().timestamp()) + 100,
-                "plan_id": "m", "server_id": 1, "sub_token": "tok123", "openflux_profile": "openflux://v1/xyz"}
+                "plan_id": "m", "server_id": 1, "sub_token": "tok123"}
 
     monkeypatch.setattr("db.get_customer", fake_customer, raising=False)
     import db as dbmod
@@ -225,7 +202,6 @@ async def test_api_v1_me_has_connect_fields(monkeypatch):
     assert payload["bot_username"] == "mybot"
     assert payload["sub_url"] == "https://sub.example.com/s/tok123"
     assert payload["connect_url"] == "https://sub.example.com/connect/tok123"
-    assert payload["openflux_uri"] == "openflux://v1/xyz"
 
 
 async def test_status_payload_aivpn_only_for_android_and_windows(monkeypatch):
@@ -251,41 +227,3 @@ async def test_status_payload_aivpn_only_for_android_and_windows(monkeypatch):
     assert (await api_v1.status_payload(7, platform="ios"))["aivpn_uri"] == ""
 
 
-async def test_status_payload_builds_openflux_link_when_profile_is_empty(monkeypatch):
-    """Mini App должен показывать OpenFlux-ссылку даже без сохранённого профиля."""
-    from app.services import link_converter
-    from app.web.routes import api_v1
-
-    base = link_converter.encode_openflux(
-        {
-            "name": "exit",
-            "transports": [{"type": "direct", "host": "78.17.16.23", "port": 56004}],
-        }
-    )
-
-    async def fake_customer(uid):
-        return {
-            "wdtt_password": "p",
-            "expires_at": int(datetime.now().timestamp()) + 100,
-            "plan_id": "m",
-            "server_id": 1,
-            "sub_token": "tok123",
-            "openflux_profile": "",
-        }
-
-    async def no_panel(_sid):
-        raise RuntimeError("panel offline")
-
-    monkeypatch.setattr(api_v1.config, "OPENFLUX_BASE_LINK", base)
-    monkeypatch.setattr(api_v1, "is_admin_uid", lambda uid: False)
-    import db as dbmod
-    monkeypatch.setattr(dbmod, "get_customer", fake_customer)
-    monkeypatch.setattr(dbmod, "get_plan", AsyncMock(return_value=None))
-    monkeypatch.setattr(dbmod, "has_used_trial", AsyncMock(return_value=False))
-    import bot as bmod
-    monkeypatch.setattr(bmod, "get_client", no_panel)
-
-    payload = await api_v1.status_payload(42)
-    link = payload["openflux_uri"]
-    assert link.startswith("openflux://v1/")
-    assert link_converter.decode_openflux(link)["name"] == "tg42"

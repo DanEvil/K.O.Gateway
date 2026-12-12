@@ -290,6 +290,13 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
                 generator.resolve_wdtt_link(customer, "ios"),
                 generator.resolve_wdtt_link(customer, "windows"),
             )
+            vk_note = (
+                '<p class="note" style="margin:12px 0 0">⚠️ VK отключил анонимный вход '
+                "в звонки. Перед подключением привяжите свой аккаунт VK в приложении: "
+                "«Лаборатория аккаунтов» → «Привязать аккаунт VK» (в других клиентах — "
+                "раздел VK/«Вход через VK»). Без этого WDTT покажет "
+                "«ссылка недействительна».</p>"
+            )
             parts = []
             if key_win:
                 parts.append(
@@ -309,7 +316,7 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
                     + '">📋 Скопировать ключ WDTT (iOS)</button>'
                 )
             if parts:
-                wdtt_block = "".join(parts)
+                wdtt_block = "".join(parts) + vk_note
         except Exception as exc:  # панель может быть недоступна — не роняем страницу
             log.debug("download: WDTT-ключ недоступен: %s", exc)
     if config.APP_IOS_KOGATEWAY_URL.strip():
@@ -320,17 +327,12 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         )
     else:
         ios_app_btn = ""
-    # iOS: основной клиент — K.O. Gateway (WDTT), Happ и OpenFlux держим резервом.
+    # iOS: основной клиент — K.O. Gateway на движке WDTT.
     ios_block = (
         '<p>K.O. Gateway для iOS — основной клиент: подписка приносит ключ '
-        "WDTT (маска видеозвонка) автоматически. Если он не подошёл, ниже "
-        "резервные клиенты.</p>"
+        "WDTT (маска видеозвонка) автоматически.</p>"
         + ios_app_btn
         + '<a class="btn ghost" href="/connect/__TOKEN__">Подключить в приложении</a>'
-        + '<a class="btn ghost" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215"'
-        ' target="_blank" rel="noopener">Happ в App Store (резерв)</a>'
-        + '<a class="btn ghost" href="https://testflight.apple.com/join/BwnAcdus"'
-        ' target="_blank" rel="noopener">OpenFlux (TestFlight)</a>'
     )
     body = (
         DOWNLOAD_TEMPLATE

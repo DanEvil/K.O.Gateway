@@ -26,8 +26,6 @@ CFG = {
     "VLESS_XHTTP_HOST": "app.example.test",
     "VLESS_XHTTP_PORT": 443,
     "VLESS_XHTTP_PATH": "/xhttp",
-    "OPENFLUX_BASE_LINK": "",
-    "OPENFLUX_URL": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
 }

@@ -24,7 +24,6 @@ CFG = {
     "VLESS_FLOW": "xtls-rprx-vision",
     "VLESS_XHTTP_ENABLED": False,
     "VLESS_PER_USER": False,
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "BRAND_NAME": "K.O. Gateway",

@@ -27,7 +27,6 @@ CFG = {
     "VLESS_FLOW": "xtls-rprx-vision",
     "VLESS_XHTTP_ENABLED": False,
     "CDN_HOST": "cdn.example.test",
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "HYSTERIA2_ENABLED": False,
@@ -115,7 +114,7 @@ async def test_connect_page_offers_hiddify_import_on_windows():
     assert "hiddify://import/" in resp.text
     assert "#WDTT_VPN" in resp.text
     assert "Hiddify-Windows-Setup.exe" in resp.text
-    assert "Скопировать ссылку" in resp.text
+    assert "Скопировать ключ WDTT" in resp.text
 
 
 async def test_download_page_windows_block_and_aivpn_spoiler():

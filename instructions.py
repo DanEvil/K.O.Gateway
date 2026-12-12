@@ -5,8 +5,7 @@
 
 Приложения:
 - Android: K.O. Gateway (APK, RawlineCore) + AIVPN — config.app_android_url()
-- iOS: Happ из App Store (основной), OpenFlux через TestFlight (резерв при белых
-  списках) и K.O. Gateway для iOS (собственный WDTT-движок)
+- iOS: K.O. Gateway для iOS (собственный WDTT-движок) — единственный клиент
 - Windows: PWDTT (qWDTT) — ссылка из админ-панели (config.APP_WINDOWS_URL)
 
 Фото шагов лежат в app/web/static/instr/ и отдаются как /static/instr/<имя> —
@@ -21,7 +20,7 @@ PLATFORMS = {
         "intro": (
             "Для Android — наше приложение <b>K.O. Gateway</b> (RawlineCore). "
             "Оно принимает ссылку подписки, само обновляет конфиг и держит "
-            "резервные каналы WDTT Plus, OpenFlux, XHTTP и AIVPN.\n\n"
+            "резервные каналы WDTT Plus, XHTTP и AIVPN.\n\n"
             "1. Скачайте K.O. Gateway (APK) по кнопке ниже.\n"
             "2. Нажмите «⚡ Подключить в 1 клик» — подписка импортируется сама.\n"
             "3. Включите туннель.\n\n"
@@ -51,32 +50,23 @@ PLATFORMS = {
     "ios": {
         "title": "🍎 iOS / iPadOS",
         "intro": (
-            "На iOS три рабочих пути — выберите по ситуации.\n\n"
-            "<b>1. Happ (основной, App Store)</b> — импортирует подписку в один клик, "
-            "работает у большинства операторов.\n"
-            "<b>2. OpenFlux (TestFlight)</b> — резерв при жёстких белых списках: "
-            "свой канал без российского сервера, ключ openflux:// выдаётся в профиле.\n"
-            "<b>3. WDTT в K.O. Gateway для iOS</b> — собственный протокол поверх VK TURN. "
-            "Happ и OpenFlux его не понимают: WDTT-канал включает только приложение "
-            "K.O. Gateway для iOS, подписка приносит ключ wdtt:// автоматически. "
-            "При первом включении войдите в VK в приложении: анонимный вход VK закрыл."
+            "На iOS основной клиент — <b>K.O. Gateway</b> на движке WDTT "
+            "(собственный протокол поверх VK TURN).\n\n"
+            "Подписка приносит ключ <code>wdtt://</code> автоматически: добавьте "
+            "ссылку подключения и включите туннель.\n\n"
+            "⚠️ VK закрыл анонимный вход в звонки. Перед первым подключением войдите "
+            "в VK прямо в приложении — иначе WDTT покажет, что ссылка недействительна."
         ),
-        "links": [
-            ("https://apps.apple.com/us/app/happ-proxy-utility/id6504287215", "Happ (App Store)"),
-            (config.APP_IOS_TESTFLIGHT_URL, "TestFlight (App Store)"),
-            (config.APP_IOS_JOIN_URL, "OpenFlux (приглашение TestFlight)"),
-        ]
-        + (
+        "links": (
             [(config.APP_IOS_KOGATEWAY_URL, "K.O. Gateway для iOS (WDTT)")]
             if (config.APP_IOS_KOGATEWAY_URL or "").strip()
             else []
         ),
         "steps": [
-            (None, "Основной путь: установите Happ из App Store по кнопке выше."),
-            (None, "Откройте страницу подключения («⚡ Подключить в 1 клик») и нажмите «⚡ Добавить в Happ»."),
-            (None, "В Happ включите переключатель VPN → разрешите добавление конфигурации → статус «Подключено»."),
-            (None, "Если оператор режет всё, кроме белых списков: установите TestFlight, примите приглашение OpenFlux, скопируйте ключ openflux:// из профиля и вставьте его в OpenFlux."),
-            (None, "Нужен именно WDTT: установите K.O. Gateway для iOS, добавьте ссылку подписки — приложение поднимет WDTT-движок и поставит канал первым в auto-select."),
+            (None, "Установите K.O. Gateway для iOS по кнопке выше (сборка по приглашению)."),
+            (None, "Откройте «⚡ Подключить в 1 клик» — подписка добавится в приложение автоматически."),
+            (None, "Войдите в VK в настройках приложения: без входа VK отклоняет подключение к звонку."),
+            (None, "Включите туннель и разрешите добавление VPN-конфигурации iOS."),
         ],
     },
     "windows": {
@@ -120,11 +110,7 @@ INTRO_PLAIN = (
 
 def _ios_links() -> list[tuple[str, str]]:
     """Ссылки iOS на момент запроса — админка/окружение могут меняться."""
-    links = [
-        ("https://apps.apple.com/us/app/happ-proxy-utility/id6504287215", "Happ (App Store)"),
-        (config.APP_IOS_TESTFLIGHT_URL, "TestFlight (App Store)"),
-        (config.APP_IOS_JOIN_URL, "OpenFlux (приглашение TestFlight)"),
-    ]
+    links = []
     ios_own = (getattr(config, "APP_IOS_KOGATEWAY_URL", "") or "").strip()
     if ios_own:
         links.append((ios_own, "K.O. Gateway для iOS (WDTT)"))

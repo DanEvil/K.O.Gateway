@@ -74,7 +74,7 @@ async def grant_access(*args, **kwargs):
 async def ensure_customer_profiles(customer: dict) -> dict:
     """Ленивый провижининг профилей клиента при первом запросе подписки / открытии Mini App.
 
-    Старые клиенты имеют только аккаунт WDTT. Если профиля на VLESS или OpenFlux
+    Старые клиенты имеют только аккаунт WDTT. Если профиля на VLESS
     ещё нет — создаём его сейчас, на наименее загруженном сервере, и ни в коем
     случае не меняем expires_at (срок подписки) и платёжные данные.
     """
@@ -90,7 +90,6 @@ async def ensure_customer_profiles(customer: dict) -> dict:
         return customer
 
     vless_profile = (customer.get("vless_profile") or "").strip()
-    openflux_profile = (customer.get("openflux_profile") or "").strip()
 
     if not vless_profile and config.VLESS_ENABLED and config.VLESS_SERVER and config.VLESS_UUID:
         try:
@@ -98,21 +97,10 @@ async def ensure_customer_profiles(customer: dict) -> dict:
         except Exception:
             log.warning("lazy VLESS link build failed for tg %s", telegram_id, exc_info=True)
 
-    if not openflux_profile and config.OPENFLUX_BASE_LINK:
-        try:
-            from link_converter import personalize_link
-            openflux_profile = personalize_link(
-                config.OPENFLUX_BASE_LINK, name=f"tg{telegram_id}"
-            )
-        except Exception:
-            log.warning("lazy OpenFlux provisioning failed for tg %s", telegram_id, exc_info=True)
-
-    if vless_profile != (customer.get("vless_profile") or "").strip() or \
-       openflux_profile != (customer.get("openflux_profile") or "").strip():
+    if vless_profile != (customer.get("vless_profile") or "").strip():
         await set_customer_profiles(
             telegram_id,
             vless_profile=vless_profile or None,
-            openflux_profile=openflux_profile or None,
         )
 
     # Если у старого клиента нет аккаунта на панели вообще — заводим на

@@ -29,7 +29,6 @@ CFG = {
     "VLESS_FLOW": "xtls-rprx-vision",
     "VLESS_XHTTP_ENABLED": False,
     "CDN_HOST": "cdn.example.test",
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "HYSTERIA2_ENABLED": False,

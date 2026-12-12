@@ -71,8 +71,6 @@ APP_ANDROID_URL = os.getenv(
     "APP_ANDROID_URL",
     "/download/apk",
 ).strip()
-APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
-APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
 APP_WINDOWS_URL = os.getenv(
     "APP_WINDOWS_URL",
     "https://github.com/ildarmaga/wdtt/releases/download/v1.5.76/pwdtt-client-windows-amd64.exe",
@@ -351,12 +349,6 @@ def _apps_card_html(win_url: str) -> str:
       <div class="apps">
         <a class="app-link" href="{APP_ANDROID_URL}" target="_blank" rel="noopener">
           <span class="app-ico">🤖</span><span>Android<br><small>K.O. Gateway (APK) + AIVPN</small></span>
-        </a>
-        <a class="app-link" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215" target="_blank" rel="noopener">
-          <span class="app-ico">🍎</span><span>iOS · Happ<br><small>App Store</small></span>
-        </a>
-        <a class="app-link" href="{APP_IOS_JOIN_URL}" target="_blank" rel="noopener">
-          <span class="app-ico">🛡</span><span>iOS · OpenFlux<br><small>TestFlight</small></span>
         </a>
         {ios_kogateway_html}
         <a class="app-link" href="{win_url}" target="_blank" rel="noopener">
@@ -1653,69 +1645,13 @@ def _addsub_payload(sub_url: str, name: str) -> str:
     return urllib.parse.quote(base64.b64encode(raw).decode("ascii"), safe="")
 
 
-# Happ iOS понимает только happ://crypt4|5 и happ://routing/* — на любое
-# другое действие (в том числе addsub) отвечает «Неизвестное действие
-# DeepLink». Официальный способ получить crypt5 — их API шифрования.
-HAPP_CRYPT_API = "https://crypto.happ.su/api-v2.php"
-HAPP_CRYPT_TTL = 6 * 3600
-HAPP_CRYPT_FAIL_TTL = 300
-_happ_crypt_cache: dict[str, tuple[float, str]] = {}
-
-
-async def _happ_crypt_link(sub_url: str, timeout: float = 3.5) -> str:
-    """``happ://crypt5/<...>`` для подписки — единственный рабочий deep link Happ.
-
-    Шифрование делает сам Happ (ключ встроен в приложение), поэтому зовём их
-    API; результат кешируем в процессе, чтобы не дёргать внешний сервис на
-    каждый рендер. Ошибка тоже кешируется (короткий TTL), иначе лежащий API
-    добавлял бы таймаут в каждую загрузку страницы. Пустая строка = у клиента
-    остаётся копирование ссылки, страница не ломается.
-
-    Имя профиля внутрь не кладём: API отвечает 500 на ``#`` в URL, а имя
-    клиент и так берёт из заголовка ``profile-title`` подписки.
-    """
-    key = sub_url
-    now = time.time()
-    cached = _happ_crypt_cache.get(key)
-    if cached and cached[0] > now:
-        return cached[1]
-
-    def _remember(value: str, ttl: float) -> str:
-        if len(_happ_crypt_cache) > 1024:
-            _happ_crypt_cache.clear()
-        _happ_crypt_cache[key] = (now + ttl, value)
-        return value
-
-    payload = json.dumps({"url": key}, ensure_ascii=False).encode("utf-8")
-    try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=timeout)
-        ) as session:
-            async with session.post(
-                HAPP_CRYPT_API,
-                data=payload,
-                headers={"Content-Type": "application/json"},
-            ) as resp:
-                if resp.status != 200:
-                    log.debug("happ crypt: http %s", resp.status)
-                    return _remember("", HAPP_CRYPT_FAIL_TTL)
-                body = await resp.json(content_type=None)
-    except Exception as exc:
-        log.debug("happ crypt: %s", exc)
-        return _remember("", HAPP_CRYPT_FAIL_TTL)
-    link = str((body or {}).get("encrypted_link") or "").strip()
-    if not link.startswith("happ://"):
-        return _remember("", HAPP_CRYPT_FAIL_TTL)
-    return _remember(link, HAPP_CRYPT_TTL)
-
-
 async def handle_connect(request: web.Request) -> web.Response:
     """GET /connect/{token} — умная страница автоимпорта подписки.
 
     Определяет устройство по User-Agent на клиенте и делает авторедирект
     в deep-link, который добавляет подписку одним тапом:
     Android -> rawline://addsub/<base64(url#name)> (K.O. Gateway),
-    iPhone/iPad -> happ://crypt5/<...> (Happ; схему addsub Happ не знает).
+    iPhone/iPad -> rawline://addsub/<base64(url#name)> (K.O. Gateway на движке WDTT).
     Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
     """
     from urllib.parse import quote
@@ -1737,11 +1673,9 @@ async def handle_connect(request: web.Request) -> web.Response:
     profile_name = f"K.O. Gateway {token[:6]}"
     addsub = _addsub_payload(sub_url, profile_name)
     app_deep = f"rawline://addsub/{addsub}"
-    # iOS: основной клиент — K.O. Gateway (движок WDTT), Happ остаётся резервом.
+    # iOS: основной клиент — K.O. Gateway на движке WDTT.
     # Ссылка на App Store подставляется из env; пустая = кнопку не рисуем.
     ios_app_url = (config.APP_IOS_KOGATEWAY_URL or "").strip()
-    # Happ не знает addsub — только crypt5. Без него остаётся копирование.
-    happ_deep = await _happ_crypt_link(sub_url)
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1778,6 +1712,7 @@ details.key summary::-webkit-details-marker{{display:none}}
 <p class="sub" id="suburl">{sub_esc}</p>
 <div id="btns"></div>
 <div id="wdtt-key"></div>
+<p class="note">VK отключил анонимный вход в звонки. Если приложение пишет «ссылка недействительна» — откройте настройки приложения, раздел «Лаборатория аккаунтов», добавьте аккаунт VK, войдите и импортируйте ключ заново.</p>
 <p class="note">Открываем приложение автоматически и сразу добавляем подписку. Если браузер спросит разрешение — подтвердите. Все оплаченные дни сохраняются; ниже есть запасные кнопки.</p>
 </div>
 <script>
@@ -1787,38 +1722,42 @@ details.key summary::-webkit-details-marker{{display:none}}
   var token = {json.dumps(token)};
   var apkUrl = {json.dumps(APP_ANDROID_URL)};
   var ua = navigator.userAgent || '';
-  var isIOS = /iPhone|iPad|Darwin|Happ|sing-box|Streisand/i.test(ua);
+  var isIOS = /iPhone|iPad|Darwin/i.test(ua);
   var isAndroid = /Android|Rawline|KOGateway/i.test(ua);
   var isWindows = /Windows NT|Win64|WOW64|v2rayN|Nekoray|Clash|Hiddify/i.test(ua);
   var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
   var appDeep = {json.dumps(app_deep)};
-  var happDeep = {json.dumps(happ_deep)};
   var iosApp = {json.dumps(ios_app_url)};
   var deep = isWindows
     ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
     : appDeep;
   var btns = [];
-  var hasHapp = happDeep.indexOf('happ://') === 0;
   if (isAndroid) {{
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
-    if (hasHapp) btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
-    btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
   }} else if (isIOS) {{
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
-    if (hasHapp) btns.push(['🟣 Добавить в Happ (резерв)', happDeep, 'secondary']);
-    btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     if (iosApp) btns.push(['📲 K.O. Gateway для iOS', iosApp, 'secondary']);
-    btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
-    btns.push(['🛡 OpenFlux (TestFlight) — резерв при белых списках', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
   }} else if (isWindows) {{
     btns.push(['⚡ Импортировать в Hiddify', deep, 'primary']);
-    btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
   }} else {{
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
-    if (hasHapp) btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
-    btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
+  }}
+  function copyText(text) {{
+    if (navigator.clipboard && window.isSecureContext) {{
+      navigator.clipboard.writeText(text);
+      return;
+    }}
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {{ document.execCommand('copy'); }} catch (e) {{}}
+    document.body.removeChild(ta);
   }}
   function renderBtns(list) {{
     var html = '';
@@ -1835,7 +1774,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     document.getElementById('btns').innerHTML = html;
   }}
   renderBtns(btns);
-  // Платформенные ссылки (WDTT/OpenFlux) подтягиваем после отрисовки: панель
+  // Платформенные ссылки WDTT подтягиваем после отрисовки: панель
   // может отвечать пару секунд, а страница уже должна быть кликабельной.
   fetch('/connect/' + encodeURIComponent(token) + '/links', {{ headers: {{ 'Accept': 'application/json' }} }})
     .then(function(r) {{ return r.ok ? r.json() : null; }})
@@ -1845,16 +1784,12 @@ details.key summary::-webkit-details-marker{{display:none}}
       if (isIOS) {{
         if (d.wdtt_ios) extra.push(['🧩 Скопировать ключ WDTT (K.O. Gateway iOS)', 'copy:' + d.wdtt_ios, 'secondary']);
         if (d.ios_kogateway) extra.push(['📲 K.O. Gateway для iOS', d.ios_kogateway, 'secondary']);
-        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
       }} else if (isAndroid) {{
         if (d.wdtt_android) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_android, 'secondary']);
-        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
       }} else if (isWindows) {{
         if (d.wdtt_windows) extra.push(['🧩 Скопировать ключ WDTT (PWDTT)', 'copy:' + d.wdtt_windows, 'secondary']);
-        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
       }} else {{
         if (d.wdtt_windows) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_windows, 'secondary']);
-        if (d.openflux) extra.push(['🛡 Скопировать ключ OpenFlux', 'copy:' + d.openflux, 'secondary']);
       }}
       if (extra.length) renderBtns(btns.concat(extra));
       // Ключ показываем текстом: на десктопе кнопки «Открыть приложение»
@@ -1893,7 +1828,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     if (el && navigator.clipboard) navigator.clipboard.writeText(el.getAttribute('data-copy'));
   }});
   // Открываем клиент сразу: на Android это K.O. Gateway (rawline://addsub),
-  // на iOS — Happ (happ://crypt5). Обе схемы добавляют подписку одним тапом.
+  // на iOS — K.O. Gateway (rawline://addsub). Обе схемы добавляют подписку одним тапом.
   // Если система заблокирует переход без жеста — ниже остаются кнопки.
   setTimeout(function() {{ try {{ if (deep) window.location.href = deep; }} catch (e) {{}} }}, 400);
 }})();
@@ -1907,7 +1842,7 @@ async def handle_connect_links(request: web.Request) -> web.Response:
 
     Токен подписки и есть секрет доступа к каналу, поэтому отдаём по нему те же
     ссылки, что получает клиент: iOS — wdtt:// для K.O. Gateway (движок WDTT),
-    Android — мультихеш, плюс openflux:// для резервного клиента.
+    Android — мультихеш.
     """
     token = (request.match_info.get("token") or "").strip()
     if not token or not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
@@ -1925,30 +1860,13 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         "wdtt_ios": "",
         "wdtt_android": "",
         "wdtt_windows": "",
-        "openflux": "",
         "apk": APP_ANDROID_URL,
         "addsub": f"rawline://addsub/{addsub}",
-        # Happ понимает только crypt5, поэтому ссылку шифрует их API.
-        "addsub_happ": await _happ_crypt_link(sub_url),
         "sub_url": sub_url,
         "ios_kogateway": (config.APP_IOS_KOGATEWAY_URL or "").strip(),
-        "happ_store": "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
-        "openflux_join": APP_IOS_JOIN_URL,
     }
     if not customer:
         return web.json_response(payload)
-    openflux = str(customer.get("openflux_profile") or "").strip()
-    if not openflux and config.OPENFLUX_BASE_LINK:
-        try:
-            from link_converter import personalize_link
-
-            openflux = personalize_link(
-                config.OPENFLUX_BASE_LINK,
-                name=f"tg{customer.get('telegram_id') or token[:8]}",
-            )
-        except Exception:
-            openflux = str(config.OPENFLUX_BASE_LINK or "")
-    payload["openflux"] = openflux
     if customer.get("wdtt_password"):
         try:
             import bot as b

@@ -299,14 +299,14 @@ async def test_vless_links_require_configuration(monkeypatch):
 
 
 def test_personal_uuid_is_used_on_every_transport(monkeypatch):
-    """Per-user UUID должен подставляться во все ссылки, включая OpenFlux."""
+    """Per-user UUID должен подставляться во все VLESS-ссылки."""
     from app.services import vless_links
 
     _configure_vless(monkeypatch)
     monkeypatch.setattr(
         main.config,
         "VLESS_XHTTP_SUB_PATHS",
-        "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (OpenFlux)",
+        "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (резерв)",
     )
     monkeypatch.setattr(
         main.config, "VLESS_XHTTP_OF_UUID", "00000000-0000-4000-8000-000000000099"

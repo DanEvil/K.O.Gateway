@@ -57,8 +57,4 @@ def test_app_links_use_download_endpoints_and_app_store():
 
     assert apps["android"].endswith("/download/apk")
     assert apps["windows"].endswith("/download/windows")
-    assert apps["ios_happ"].startswith("https://apps.apple.com/")
-    assert "happ" in apps["ios_happ"].lower()
-    assert apps["ios_openflux"].startswith("https://testflight.apple.com/join/")
     # Ссылка на сам TestFlight в App Store остаётся только как справочная.
-    assert apps["ios_testflight"].startswith("https://apps.apple.com/")

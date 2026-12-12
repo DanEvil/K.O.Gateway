@@ -46,7 +46,6 @@ class _Cfg:
             "VLESS_XHTTP_HOST": "",
             "VLESS_XHTTP_PORT": 443,
             "VLESS_XHTTP_PATH": "/xhttp",
-            "OPENFLUX_BASE_LINK": "",
             "EXTRA_SINGBOX_OUTBOUNDS": "",
             "SUB_URLTEST_URL": "",
             "CDN_HOST": "",
@@ -260,34 +259,7 @@ def test_s3_bypass_disabled_no_outbound():
 
 
 # ---------------------------------------------------------------------------
-# 5. OpenFlux — native outbound, no 10808 SOCKS stub
 # ---------------------------------------------------------------------------
-
-
-def test_openflux_native_outbound_no_10808_stub():
-    """OpenFlux отдаётся как нативный outbound, а не SOCKS-заглушка 127.0.0.1:10808."""
-    from app.services.link_converter import encode_openflux
-
-    base = encode_openflux(
-        {
-            "name": "exit",
-            "transports": [
-                {"type": "direct", "host": "78.17.16.23", "port": 56004},
-                {"type": "yandex", "url": "https://docs.yandex.ru/view/abc"},
-            ],
-        }
-    )
-    cfg = _Cfg(OPENFLUX_BASE_LINK=base)
-    profile = _profile("android", cfg)
-    openflux = next(o for o in profile["outbounds"] if o.get("tag") == "2-openflux")
-    assert openflux["type"] == "openflux"
-    assert openflux["name"] == "exit", "имя берётся из конфига OpenFlux-ссылки"
-    assert "transports" in openflux
-    # Нет SOCKS-заглушки на 10808
-    assert not any(
-        o.get("type") == "socks" and o.get("server_port") == 10808
-        for o in profile["outbounds"]
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -418,7 +390,6 @@ def test_singbox_check_android_ios_with_all_echelons(tmp_path):
             S3_BUCKET="bucket",
             S3_ACCESS_KEY="key",
             S3_SECRET_KEY="secret",
-            OPENFLUX_BASE_LINK="",
         ))
         path.write_text(json.dumps(profile, ensure_ascii=False), encoding="utf-8")
         result = __import__("subprocess").run(

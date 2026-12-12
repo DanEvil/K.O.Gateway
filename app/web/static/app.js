@@ -243,7 +243,6 @@
     const links = {};
     if (merged.connect_url) links.unified = merged.connect_url;
     if (merged.sub_url) links.subscription = merged.sub_url;
-    if (merged.openflux_uri) links.openflux = merged.openflux_uri;
     merged.links = links;
     merged.has_subscription = !!(merged.expires_at > 0);
     merged.active = !!merged.active;
@@ -368,8 +367,6 @@
     const apps = me.apps || {};
     const apkUrl = apps.android || '/download/apk';
     const winUrl = apps.windows || '/download/windows';
-    const happUrl = apps.ios_happ || 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215';
-    const openfluxUrl = apps.ios_openflux || 'https://testflight.apple.com/join/BwnAcdus';
     const iosKoUrl = apps.ios_kogateway || '';
 
     const appsHtml = `
@@ -379,12 +376,6 @@
           <a class="app-card" href="${esc(apkUrl)}" download>
             <span class="app-ico">🤖</span><span>Android (APK)</span><span class="app-sub">KOGateway + AIVPN</span>
           </a>
-          <a class="app-card" href="${esc(happUrl)}" target="_blank" rel="noopener">
-            <span class="app-ico">🍎</span><span>iOS — Happ</span><span class="app-sub">App Store</span>
-          </a>
-          <a class="app-card" href="${esc(openfluxUrl)}" target="_blank" rel="noopener">
-            <span class="app-ico">🧪</span><span>iOS — OpenFlux</span><span class="app-sub">TestFlight</span>
-          </a>
           ${iosKoUrl ? `
           <a class="app-card" href="${esc(iosKoUrl)}" target="_blank" rel="noopener">
             <span class="app-ico">📲</span><span>iOS — K.O. Gateway</span><span class="app-sub">Сборка по приглашению</span>
@@ -393,7 +384,7 @@
             <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">PWDTT / AIVPN (zip)</span>
           </a>
         </div>
-        <p class="note">Android: скачайте APK и разрешите установку из этого источника. iPhone: сначала поставьте клиент из App Store, потом подключите ключ.</p>
+        <p class="note">Android: скачайте APK и разрешите установку из этого источника. iPhone: подключите ключ WDTT и привяжите аккаунт VK в клиенте.</p>
       </div>
     `;
 
@@ -403,7 +394,7 @@
         <h3>⚡ Подключение</h3>
         <p>Один тап: откроем клиент и добавим туда вашу подписку.</p>
         <a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть приложение и добавить подписку</a>
-        <p class="note">Android — K.O. Gateway, iPhone — Happ, Windows — Hiddify. Если приложение не открылось, на странице будут кнопки и ссылка для копирования.</p>
+        <p class="note">Android — K.O. Gateway, iPhone — клиент WDTT, Windows — Hiddify/PWDTT. Если приложение не открылось, на странице будут кнопки и ссылка для копирования.</p>
       </div>
     ` : '';
 
@@ -420,7 +411,7 @@
         <h3>🔑 Ключи подключения</h3>
         ${me.links && Object.keys(me.links).length ?
           Object.entries(me.links).map(([k, v]) => {
-            const labels = { unified: 'Ссылка подключения', subscription: 'Ссылка подписки', openflux: 'OpenFlux', site: 'Сайт' };
+            const labels = { unified: 'Ссылка подключения', subscription: 'Ссылка подписки', site: 'Сайт' };
             return `<div class="row-key"><span class="k">${labels[k] || k}</span><span class="v"><span class="link-text">${esc(v)}</span><span class="copy" data-copy="${esc(v)}">копировать</span></span></div>`;
           }).join('') :
           '<p class="note">Ключи появятся после первого запроса подписки.</p>'

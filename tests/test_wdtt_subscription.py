@@ -10,8 +10,8 @@ import httpx
 import pytest
 
 import app.main as main
+from app.services import sub_generator as sg
 from app.main import app
-from app.services import link_converter, sub_generator as sg
 from app.services.aivpn import (
     aivpn_link_payload,
     build_aivpn_uri,
@@ -35,7 +35,6 @@ CFG = {
     "VLESS_FLOW": "xtls-rprx-vision",
     "VLESS_PER_USER": False,
     "VLESS_XHTTP_ENABLED": False,
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "BRAND_NAME": "K.O. Gateway",
@@ -304,19 +303,6 @@ async def test_hundred_clients_burst(monkeypatch):
 # Task 1: native OpenFlux and AIVPN outbounds
 # ---------------------------------------------------------------------------
 
-OPENFLUX_CFG = {
-    "name": "base",
-    "transports": [{"type": "yandex", "url": "https://docs.example.test/of", "priority": 1}],
-    "secret": "0123456789abcdef0123",
-    "context": "https://docs.example.test/of",
-    "codec": "batched",
-}
-
-
-def _openflux_link() -> str:
-    return link_converter.encode_openflux(dict(OPENFLUX_CFG))
-
-
 def _aivpn_key() -> str:
     return build_aivpn_uri(
         "1.2.3.4", 8443, "c2VydmVyLXB1YmtleQ", psk="Y2xpZW50LXBzay0wMDE", client_ip="10.8.0.2"
@@ -347,21 +333,6 @@ def test_extract_aivpn_uri_from_cli_output():
     assert extract_aivpn_uri(output) == key
 
 
-def test_android_subscription_carries_native_openflux():
-    profile = json.loads(sg.build_smart_subscription(
-        "android", "K.O. Gateway", cfg=_Cfg(), openflux_link=_openflux_link(),
-    ))
-    out = next(o for o in profile["outbounds"] if o.get("tag") == "2-openflux")
-    assert out["type"] == "openflux"
-    assert out["transports"] == OPENFLUX_CFG["transports"]
-    assert out["secret"] == OPENFLUX_CFG["secret"]
-    assert not any(o.get("type") == "socks" and o.get("server") == "127.0.0.1" for o in profile["outbounds"])
-    ios = json.loads(sg.build_smart_subscription(
-        "ios", "K.O. Gateway", cfg=_Cfg(), openflux_link=_openflux_link(),
-    ))
-    assert "openflux" not in [o.get("type") for o in ios["outbounds"]]
-
-
 def test_android_subscription_carries_aivpn_reserve():
     key = _aivpn_key()
     profile = json.loads(sg.build_smart_subscription(
@@ -387,20 +358,3 @@ def test_dead_aivpn_key_is_not_emitted():
     assert "aivpn" not in [o.get("type") for o in profile["outbounds"]]
 
 
-def test_stock_validation_prunes_openflux_and_aivpn():
-    profile = {
-        "outbounds": [
-            {"type": "selector", "tag": "reserve-manual", "outbounds": ["r-aivpn", "direct"]},
-            {"type": "urltest", "tag": "auto-select", "outbounds": ["2-openflux", "direct"]},
-            {"type": "openflux", "tag": "2-openflux", "transports": [{"type": "yandex"}]},
-            {"type": "aivpn", "tag": "r-aivpn", "key": "aivpn://x"},
-            {"type": "direct", "tag": "direct"},
-        ],
-        "route": {"final": "auto-select"},
-    }
-    cleaned = json.loads(sg._stock_outbound_text(json.dumps(profile)))
-    tags = [o["tag"] for o in cleaned["outbounds"]]
-    assert "2-openflux" not in tags and "r-aivpn" not in tags
-    assert cleaned["route"]["final"] == "auto-select"
-    auto = next(o for o in cleaned["outbounds"] if o["tag"] == "auto-select")
-    assert auto["outbounds"] == ["direct"]

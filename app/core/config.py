@@ -148,24 +148,12 @@ APP_ANDROID_URL = os.getenv(
     "APP_ANDROID_URL",
     "/download/apk",
 ).strip()
-# Основной iOS-клиент — Happ из App Store (бесплатный, читает VLESS/подписку).
-APP_IOS_HAPP_URL = os.getenv(
-    "APP_IOS_HAPP_URL",
-    "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
-).strip()
-APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
-APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
 # K.O. Gateway для iOS (собственный WDTT-движок). Пусто = сборка по приглашению.
 APP_IOS_KOGATEWAY_URL = os.getenv("APP_IOS_KOGATEWAY_URL", "").strip()
 APP_WINDOWS_URL = os.getenv(
     "APP_WINDOWS_URL",
     "https://github.com/ildarmaga/wdtt/releases/download/v1.5.76/pwdtt-client-windows-amd64.exe",
 ).strip()
-
-# OpenFlux
-OPENFLUX_URL = os.getenv("OPENFLUX_URL", "").strip()
-OPENFLUX_SECRET = os.getenv("OPENFLUX_SECRET", "").strip()
-OPENFLUX_BASE_LINK = os.getenv("OPENFLUX_BASE_LINK", "").strip()
 
 # Бот
 DB_PATH = settings.DB_PATH.strip()
@@ -335,7 +323,7 @@ MRTT_PUBLIC_HOST = os.getenv("MRTT_PUBLIC_HOST", "").strip()
 def validate() -> list[str]:
     """Возвращает список ошибок конфигурации (пустой, если всё в порядке)."""
     errors = []
-VLESS_XHTTP_SUB_PATHS = os.getenv("VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (OpenFlux)").strip()
+VLESS_XHTTP_SUB_PATHS = os.getenv("VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway,/xhttp-of:K.O. Gateway (резерв)").strip()
 VLESS_XHTTP_OF_UUID = os.getenv("VLESS_XHTTP_OF_UUID", "").strip()
 OPENFLUX_INSTALL_URL = os.getenv("OPENFLUX_INSTALL_URL", "").strip()
 # Облачный шлюз из белых списков (Yandex Cloud API Gateway / VK Cloud).

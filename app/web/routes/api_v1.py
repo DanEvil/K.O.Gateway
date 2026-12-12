@@ -244,9 +244,6 @@ def ecosystem_payload(windows_url: str | None = None) -> dict:
         "miniapp": {"url": config.MINIAPP_URL},
         "apps": {
             "android": config.app_android_url(),
-            "happ": "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
-            "ios_testflight": config.APP_IOS_TESTFLIGHT_URL,
-            "ios_join": config.APP_IOS_JOIN_URL,
             "ios_kogateway": config.APP_IOS_KOGATEWAY_URL,
             "windows": windows_url or config.APP_WINDOWS_URL,
         },
@@ -329,7 +326,6 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
             else ""
         ),
         "wdtt_uri": "",
-        "openflux_uri": "",
     }
     if customer and customer.get("wdtt_password"):
         exp = int(customer.get("expires_at") or 0)
@@ -372,16 +368,6 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
         result["renew_url"] = f"{site_url}/plans" if site_url else ""
         result["miniapp_url"] = miniapp_url
         result["bot_url"] = f"https://t.me/{result['bot_username']}" if result["bot_username"] else ""
-        of = (customer.get("openflux_profile") or "").strip()
-        if not of and config.OPENFLUX_BASE_LINK:
-            try:
-                from link_converter import personalize_link
-
-                of = personalize_link(config.OPENFLUX_BASE_LINK, name=f"tg{uid}")
-            except Exception:
-                log.warning("openflux link personalization failed for tg %s", uid, exc_info=True)
-        if of:
-            result["openflux_uri"] = of
         try:
             import bot as b  # lazy: избегаем циклического импорта
             client = await b.get_client(customer.get("server_id"))
@@ -771,54 +757,6 @@ async def h_connections(request: web.Request) -> web.Response:
         else ""
     )
 
-    # OpenFlux: отдаём только некритичные параметры транспорта.
-    # URL документа-транспорта и секрет шифрования пользователям НЕ выдаются
-    # (раньше уходили в ответе всем и попадали в настройки клиентов);
-    # задаются на стороне сервера через env OPENFLUX_URL/OPENFLUX_SECRET
-    # или в локальном конфиге клиента.
-    out["openflux"] = {
-        "transport": prefs.get("of_transport") or "yandex",
-        "inbound": prefs.get("of_inbound") or "socks5",
-        "codec": prefs.get("of_codec") or "batched",
-    }
-
-    # Персональная openflux:// ссылка клиента: клонируем базовую ссылку exit-ноды
-    # (link_converter.personalize_link) — у каждого своя (name=tg<id>, свой doc URL
-    # если задан в настройках). Secret общий с exit-нодой и не меняется.
-    # Из этой же ссылки собираем vless:// на xray той же ноды (для Happ/v2rayNG).
-    of_url = (prefs.get("of_url") or "").strip()
-    of_link = ""
-    if config.OPENFLUX_BASE_LINK:
-        try:
-            import link_converter
-            doc = of_url if of_url.startswith(("https://", "http://")) else None
-            of_link = link_converter.personalize_link(
-                config.OPENFLUX_BASE_LINK, name=f"tg{uid}", doc_url=doc)
-            out["openflux"]["link"] = of_link
-        except Exception as e:
-            log.warning("h_connections: персонализация openflux-ссылки не удалась: %s", e)
-    if not of_link and of_url.startswith("openflux://"):
-        of_link = of_url
-    if of_link:
-        try:
-            import link_converter
-            uuid = ((customer or {}).get("vless_uuid") or config.VLESS_UUID or "").strip()
-            if uuid and config.VLESS_SERVER:
-                out["vless_from_openflux"] = link_converter.openflux_to_vless(
-                    of_link,
-                    vless_server=config.VLESS_SERVER,
-                    vless_port=config.VLESS_PORT,
-                    uuid=uuid,
-                    pbk=config.VLESS_PUBLIC_KEY,
-                    sid=config.VLESS_SHORT_ID,
-                    sni=config.VLESS_SNI,
-                    fp=config.VLESS_FINGERPRINT,
-                    flow=config.VLESS_FLOW,
-                    security=config.VLESS_SECURITY,
-                    remark=config.VLESS_REMARK,
-                )
-        except Exception as e:
-            log.warning("h_connections: конвертация openflux->vless не удалась: %s", e)
     return web.json_response(out)
 
 
@@ -1516,10 +1454,7 @@ def _valid_http_url(url: str) -> bool:
 
 
 async def h_admin_settings_get(request: web.Request) -> web.Response:
-    """GET /api/v1/admin/settings — текущие настройки (ссылка PWDTT Windows). Только админ.
-
-    OpenFlux URL/секрет сюда не входят: они не должны покидать сервер.
-    """
+    """GET /api/v1/admin/settings — текущие настройки (ссылка PWDTT Windows). Только админ."""
     uid = user_id_from_request(request)
     deny = _admin_only(uid)
     if deny:

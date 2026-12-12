@@ -32,7 +32,6 @@ CFG = {
     "VLESS_FLOW": "xtls-rprx-vision",
     "VLESS_PER_USER": False,
     "VLESS_XHTTP_ENABLED": False,
-    "OPENFLUX_BASE_LINK": "",
     "EXTRA_SINGBOX_OUTBOUNDS": "",
     "SUB_URLTEST_URL": "",
     "BRAND_NAME": "K.O. Gateway",
@@ -185,14 +184,13 @@ def test_app_android_url_keeps_absolute_override(monkeypatch):
     assert main.config.app_android_url() == "https://cdn.example/KOGateway.apk"
 
 
-def test_ios_instructions_mention_all_three_paths(monkeypatch):
+def test_ios_instructions_mention_kogateway(monkeypatch):
     import instructions as instr
 
     monkeypatch.setattr(instr.config, "APP_IOS_KOGATEWAY_URL", "https://testflight.example/kog")
     plats = instr.platforms_with_windows_app("https://win.example/pwdtt.exe")
     labels = [label for _url, label in plats["ios"]["links"]]
-    assert any("Happ" in label for label in labels)
-    assert any("OpenFlux" in label for label in labels)
     assert any("K.O. Gateway" in label for label in labels)
+    assert not any("Happ" in label for label in labels)
     android_intro = plats["android"]["intro"]
     assert "K.O. Gateway" in android_intro and "AIVPN" in android_intro

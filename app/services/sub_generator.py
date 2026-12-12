@@ -380,7 +380,7 @@ OS_CONNECTIVITY_DOMAINS = [
 URLTEST_IDLE_TIMEOUT = "15m"
 
 # Types a stock sing-box understands. Anything else (native app transports such
-# as wdttplus, trusttunnel, s3bypass, aivpn, openflux) is pruned only for the
+# as wdttplus, trusttunnel, s3bypass, aivpn) is pruned only for the
 # `sing-box check` pass; the shipped profile keeps every outbound.
 STOCK_OUTBOUND_TYPES = {
     "direct", "block", "socks", "http", "shadowsocks", "vmess", "trojan",
@@ -698,35 +698,6 @@ def _vless_ws(tag: str, cfg: Any) -> dict | None:
             "padding": True,
         },
     }
-
-
-def _openflux_outbound(cfg: Any, link: str = "") -> dict | None:
-    """Нативный OpenFlux из `openflux://v1/...`, а не SOCKS-заглушка.
-
-    Клиент умеет поднимать OpenFlux прямо из JSON-подписки: `OpenFlux.parseFromJson`
-    читает transports/secret/context и создаёт локальный мост сам. Поэтому в
-    подписку кладём распакованный конфиг, а не пустой 127.0.0.1:10808.
-    """
-    link = (link or _cfg_get(cfg, "OPENFLUX_BASE_LINK", "")).strip()
-    if not link:
-        return None
-    try:
-        from app.services.link_converter import decode_openflux
-
-        config = decode_openflux(link)
-    except Exception as exc:
-        log.warning("openflux: базовая ссылка не разобрана: %s", exc)
-        return None
-    transports = config.get("transports")
-    if not isinstance(transports, list) or not transports:
-        log.warning("openflux: в базовой ссылке нет transports")
-        return None
-    outbound = dict(config)
-    outbound.pop("type", None)
-    outbound["type"] = "openflux"
-    outbound["tag"] = "2-openflux"
-    outbound.setdefault("name", "OpenFlux")
-    return outbound
 
 
 def _aivpn_mask_list(cfg: Any) -> list[str]:
@@ -1344,7 +1315,6 @@ def build_smart_subscription(
     cloud_host: str = "",
     ranked_servers: list[dict] | None = None,
     server: dict | None = None,
-    openflux_link: str = "",
     wdtt_link: str = "",
 ) -> str:
     """Собрать JSON sing-box с auto-select и reserve-manual.
@@ -1356,7 +1326,7 @@ def build_smart_subscription(
       1) RU_CDN_Fast — VLESS + XHTTP (mode: packet-up) на CDN_HOST:443,
          без multiplex и tls.fragment.
       2) MRTT + AIVPN — нативные ключи RawlineCore.aar.
-      3) S3 Bypass + OpenFlux — fedarisha / openflux://v1/.
+      3) S3 Bypass — fedarisha native outbound (если ключ задан).
 
     Приоритеты для iOS (K.O. Gateway на движке WDTT):
       1) WDTT через loopback-сокет движка (tag 1-wdtt) — единственный
@@ -1403,17 +1373,12 @@ def build_smart_subscription(
                 outbounds.append(aivpn)
                 primary_tags.append(str(aivpn["tag"]))
 
-        # ---------- Android: 3-й приоритет — S3 Bypass + OpenFlux ----------
+        # ---------- Android: 3-й приоритет — S3 Bypass ----------
         if "s3_bypass" not in excluded:
             s3_bypass = _s3_bypass_outbound(cfg)
             if s3_bypass:
                 outbounds.append(s3_bypass)
                 primary_tags.append("0-s3-bypass")
-        if "openflux" not in excluded:
-            openflux = _openflux_outbound(cfg, openflux_link)
-            if openflux:
-                outbounds.append(openflux)
-                primary_tags.append("2-openflux")
 
         # BS Entry (мобильный белый список)
         bs_entry = _bs_entry_outbound(cfg, personal_uuid)
@@ -2080,9 +2045,12 @@ class SubGenerator:
             # that a VK account already issued for this password. Панель отдаёт
             # ios-ссылку с одним хешем (её мобильный лимит), а журнал помнит все —
             # добираем недостающие, чтобы у всех клиентов был одинаковый запас.
+            # Windows/PWDTT — исключение: его colon-парсер ждёт ровно один хеш,
+            # список через запятую он считает битым («ссылка недействительна»),
+            # поэтому отдаём панельную ссылку без добивки.
             current = _wdtt_link_hashes(link)
             target = max(1, int(getattr(config, "VK_HASHES_PER_USER", 4) or 4))
-            if len(current) < target:
+            if platform != "windows" and len(current) < target:
                 try:
                     from app.db.database import vk_hashes_for_user
 
@@ -2096,7 +2064,7 @@ class SubGenerator:
             if not _wdtt_link_hashes(link):
                 # No hash yet: retry soon, the plugin may create one on first VLESS use.
                 # Пустой пул VK-токенов — не ошибка генерации: wdttplus просто
-                # не попадёт в профиль, трафик пойдёт через YC_SERVERLESS/OpenFlux.
+                # не попадёт в профиль, трафик пойдёт через YC_SERVERLESS.
                 try:
                     from app.services.wdtt_manager import WDTTTokenManager
 
@@ -2148,12 +2116,12 @@ class SubGenerator:
                 country = str(found.get("country_code") or "")
             except Exception:
                 balancer = None
-        # Lazy OpenFlux/AIVPN provisioning changes the profile without touching
+        # Lazy AIVPN provisioning changes the profile without touching
         # the token. Fold those fields into the key so a freshly issued key is
         # served on the next refresh instead of waiting out the 10-minute TTL.
         profile_parts = [
             str((user or {}).get(name) or "")
-            for name in ("openflux_profile", "aivpn_uri")
+            for name in ("aivpn_uri",)
         ]
         variant = ""
         if any(profile_parts):
@@ -2227,13 +2195,10 @@ class SubGenerator:
         wdtt_link = await self.resolve_wdtt_link(user, platform, server_row)
         if meta is not None:
             meta["wdtt_link"] = wdtt_link
-        openflux_link = str((user or {}).get("openflux_profile") or "").strip()
-        if not openflux_link:
-            openflux_link = str(getattr(config, "OPENFLUX_BASE_LINK", "") or "").strip()
         body = build_smart_subscription(
             platform, config.BRAND_NAME, user=user, excluded=excluded,
             cloud_host=cloud_host, ranked_servers=ranked_servers, server=server_row,
-            openflux_link=openflux_link, wdtt_link=wdtt_link,
+            wdtt_link=wdtt_link,
         )
         async with _validate_gate():
             valid = await asyncio.to_thread(validate_config, body)

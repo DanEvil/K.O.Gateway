@@ -368,7 +368,6 @@ def test_ios_subscription_has_call_bridge_socks_outbound():
             "VLESS_XHTTP_HOST": "",
             "VLESS_XHTTP_PORT": 443,
             "VLESS_XHTTP_PATH": "/xhttp",
-            "OPENFLUX_BASE_LINK": "",
             "EXTRA_SINGBOX_OUTBOUNDS": "",
             "SUB_URLTEST_URL": "",
             "CDN_HOST": "",

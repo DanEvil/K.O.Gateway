@@ -184,7 +184,6 @@ async def status(request: Request, uid: int = Depends(current_user)) -> dict:
         },
         "sub_url": f"{base}/s/{token}" if token else "",
         "connect_url": f"{base}/connect/{token}" if token else "",
-        "openflux_uri": customer.get("openflux_profile") or "",
         "bot_username": config.TELEGRAM_BOT_USERNAME,
         "site_url": config.SITE_URL or base,
         "apps": _app_links(request),
@@ -198,15 +197,12 @@ def _app_links(request: Request) -> dict:
 
     APK и Windows-архив отдаём через /download/*: там Content-Disposition
     attachment и правильный MIME, иначе вебвью Telegram сохраняет HTML.
-    iOS: Happ (App Store) — основной клиент, OpenFlux — по приглашению TestFlight.
+    iOS: K.O. Gateway для iOS (WDTT-движок).
     """
     site = (config.SITE_URL or str(request.base_url)).rstrip("/")
     return {
         "android": f"{site}/download/apk",
         "windows": f"{site}/download/windows",
-        "ios_happ": config.APP_IOS_HAPP_URL,
-        "ios_openflux": config.APP_IOS_JOIN_URL,
-        "ios_testflight": config.APP_IOS_TESTFLIGHT_URL,
         "ios_kogateway": config.APP_IOS_KOGATEWAY_URL,
     }
 

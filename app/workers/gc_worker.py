@@ -47,7 +47,6 @@ async def gc_expired_keys(*, now: int | None = None, grace_days: int = GC_GRACE_
                 int(row["telegram_id"]),
                 wdtt_password=None,
                 vless_profile=None,
-                openflux_profile=None,
             )
         except Exception as exc:
             log.warning("gc: не удалось очистить профиль tg %s: %s", row["telegram_id"], exc)
