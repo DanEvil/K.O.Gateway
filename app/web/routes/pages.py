@@ -157,9 +157,7 @@ code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospac
 <a class="btn ghost" href="/sos?token=__TOKEN__">Оплатить или продлить</a>
 </div>
 <div class="card"><h1>iPhone</h1>
-<p>Установите Happ из App Store (или OpenFlux по приглашению TestFlight), затем нажмите «Подключить в приложении».</p>
-<a class="btn ghost" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215" target="_blank" rel="noopener">Happ в App Store</a>
-<a class="btn ghost" href="https://testflight.apple.com/join/BwnAcdus" target="_blank" rel="noopener">OpenFlux (TestFlight)</a></div>
+__IOS_BLOCK__</div>
 <div class="card"><h1>🪟 Windows</h1>
 <p>K.O. Gateway для Windows — тот же AIVPN-туннель: скачайте архив, распакуйте и вставьте ключ подключения в приложение.</p>
 __AIVPN_BLOCK__
@@ -265,11 +263,32 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
             '<p style="margin:10px 0 8px">Ключ появится после первого '
             "запроса подписки на ноде с AIVPN.</p>"
         )
+    if config.APP_IOS_KOGATEWAY_URL.strip():
+        ios_app_btn = (
+            '<a class="btn" href="'
+            + html.escape(config.APP_IOS_KOGATEWAY_URL.strip(), quote=True)
+            + '" target="_blank" rel="noopener">Скачать K.O. Gateway для iOS</a>'
+        )
+    else:
+        ios_app_btn = ""
+    # iOS: основной клиент — K.O. Gateway (WDTT), Happ и OpenFlux держим резервом.
+    ios_block = (
+        '<p>K.O. Gateway для iOS — основной клиент: подписка приносит ключ '
+        "WDTT (маска видеозвонка) автоматически. Если он не подошёл, ниже "
+        "резервные клиенты.</p>"
+        + ios_app_btn
+        + '<a class="btn ghost" href="/connect/__TOKEN__">Подключить в приложении</a>'
+        + '<a class="btn ghost" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215"'
+        ' target="_blank" rel="noopener">Happ в App Store (резерв)</a>'
+        + '<a class="btn ghost" href="https://testflight.apple.com/join/BwnAcdus"'
+        ' target="_blank" rel="noopener">OpenFlux (TestFlight)</a>'
+    )
     body = (
         DOWNLOAD_TEMPLATE
         .replace("__APK_META__", html.escape(_apk_meta()))
         .replace("__ZIP_META__", html.escape(_zip_meta()))
         .replace("__AIVPN_BLOCK__", aivpn_block)
+        .replace("__IOS_BLOCK__", ios_block)
         .replace("__TOKEN__", html.escape(safe_token, quote=True))
     )
     return HTMLResponse(

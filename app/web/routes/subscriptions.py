@@ -1737,6 +1737,9 @@ async def handle_connect(request: web.Request) -> web.Response:
     profile_name = f"K.O. Gateway {token[:6]}"
     addsub = _addsub_payload(sub_url, profile_name)
     app_deep = f"rawline://addsub/{addsub}"
+    # iOS: основной клиент — K.O. Gateway (движок WDTT), Happ остаётся резервом.
+    # Ссылка на App Store подставляется из env; пустая = кнопку не рисуем.
+    ios_app_url = (config.APP_IOS_KOGATEWAY_URL or "").strip()
     # Happ не знает addsub — только crypt5. Без него остаётся копирование.
     happ_deep = await _happ_crypt_link(sub_url)
     page = f"""<!DOCTYPE html>
@@ -1782,11 +1785,10 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
   var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
   var appDeep = {json.dumps(app_deep)};
   var happDeep = {json.dumps(happ_deep)};
+  var iosApp = {json.dumps(ios_app_url)};
   var deep = isWindows
     ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
-    : isIOS
-      ? happDeep
-      : appDeep;
+    : appDeep;
   var btns = [];
   var hasHapp = happDeep.indexOf('happ://') === 0;
   if (isAndroid) {{
@@ -1795,12 +1797,10 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
   }} else if (isIOS) {{
-    if (hasHapp) {{
-      btns.push(['⚡ Добавить подписку в Happ', happDeep, 'primary']);
-    }} else {{
-      btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'primary']);
-    }}
+    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
+    if (hasHapp) btns.push(['🟣 Добавить в Happ (резерв)', happDeep, 'secondary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
+    if (iosApp) btns.push(['📲 K.O. Gateway для iOS', iosApp, 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 OpenFlux (TestFlight) — резерв при белых списках', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
   }} else if (isWindows) {{
