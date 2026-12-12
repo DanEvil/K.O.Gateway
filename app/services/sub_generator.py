@@ -141,6 +141,7 @@ def _wdtt_link_parts(link: str) -> dict[str, str] | None:
             "ip": fields[0].strip(),
             "dtls": fields[1].strip(),
             "raw": fields[2].strip(),
+            "local": fields[3].strip(),
             "pass": unquote(fields[4].strip()),
             "hash": fields[5].strip() if len(fields) > 5 else "",
         }
@@ -162,8 +163,72 @@ def _wdtt_link_parts(link: str) -> dict[str, str] | None:
         "ip": pick("ip", "add", "server"),
         "dtls": pick("dtls", "dtls_port", "server_port"),
         "raw": pick("raw", "raw_port"),
+        "local": pick("local", "local_port", "socks_port"),
         "pass": pick("pass", "password", "id"),
         "hash": pick("hash", "hashes", "vk_hash"),
+    }
+
+
+WDTT_OUTBOUND_TAG = "0-wdtt"
+WDTT_IOS_SOCKS_PORT = 19001
+
+
+def _wdtt_outbound_from_link(link: str) -> dict | None:
+    """Нативный Android-outbound ``wdttplus`` из панельной ``wdtt://`` ссылки.
+
+    Без VK-хеша канал не поднимется (Qwdtt.privateConfig требует список
+    хешей), поэтому такая ссылка не превращается в outbound. Поля
+    ``wg_port``/``local_port`` панель уже кладёт в colon-форму; нули
+    заменяются проверенными значениями узла.
+    """
+    parts = _wdtt_link_parts(link)
+    if parts is None:
+        return None
+    host = parts["ip"]
+    password = parts["pass"]
+    if not host or not password:
+        return None
+    hashes = _wdtt_hash_pieces(parts["hash"])[:WDTT_MAX_HASHES]
+    if not hashes:
+        return None
+    dtls = parts["dtls"] or "56000"
+    try:
+        wg_port = int(parts["raw"] or 0) or 56001
+    except (TypeError, ValueError):
+        wg_port = 56001
+    try:
+        local_port = int(parts.get("local") or 0) or 9000
+    except (TypeError, ValueError):
+        local_port = 9000
+    split = _wdtt_link_body(link)
+    name = unquote(split[2]) if split and split[1] else ""
+    outbound: dict[str, Any] = {
+        "type": "wdttplus",
+        "tag": WDTT_OUTBOUND_TAG,
+        "peer": f"{host}:{dtls}",
+        "wg_port": wg_port,
+        "local_port": local_port,
+        "raw_port": _wdtt_raw_port(dtls),
+        "password": password,
+        "hashes": ",".join(hashes),
+        "obfs": wdtt_obfs_mode(),
+        "workers": wdtt_workers(),
+        "engine": "qwdtt",
+        "legacy": True,
+    }
+    if name:
+        outbound["name"] = name
+    return outbound
+
+
+def _wdtt_ios_socks() -> dict:
+    """Libbox не знает ``wdttplus``: iOS ходит на loopback-движок приложения."""
+    return {
+        "type": "socks",
+        "tag": "1-wdtt",
+        "server": "127.0.0.1",
+        "server_port": WDTT_IOS_SOCKS_PORT,
+        "version": "5",
     }
 
 
@@ -1240,6 +1305,7 @@ def build_smart_subscription(
     ranked_servers: list[dict] | None = None,
     server: dict | None = None,
     openflux_link: str = "",
+    wdtt_link: str = "",
 ) -> str:
     """Собрать JSON sing-box с auto-select и reserve-manual.
 
@@ -1267,6 +1333,15 @@ def build_smart_subscription(
     primary_tags: list[str] = []
 
     if android:
+        # ---------- Android: WDTT держит первый слот ----------
+        # Маска видеозвонка — самый устойчивый канал под БС, поэтому он
+        # первым попадает в auto-select. Без VK-хешей outbound не создаётся.
+        if wdtt_link and "wdtt" not in excluded:
+            wdtt_out = _wdtt_outbound_from_link(wdtt_link)
+            if wdtt_out:
+                outbounds.append(wdtt_out)
+                primary_tags.append(str(wdtt_out["tag"]))
+
         # ---------- Android: 1-й приоритет — CDN XHTTP (packet-up) ----------
         cdn_xhttp = _cdn_xhttp_outbound(cfg)
         if cdn_xhttp and "cdn_xhttp" not in excluded:
@@ -1304,6 +1379,11 @@ def build_smart_subscription(
     elif platform == "ios":
         # ---------- iOS: основной канал — чистая vless:// ссылка через CDN ----------
         # (отдаётся отдельно, не в sing-box JSON; см. api_miniapp.py)
+        # WDTT на iOS живёт за loopback-сокетом собственного движка приложения.
+        if wdtt_link and "wdtt" not in excluded and _wdtt_link_hashes(wdtt_link):
+            socks = _wdtt_ios_socks()
+            outbounds.append(socks)
+            primary_tags.append(str(socks["tag"]))
         # CallBridge_iOS_SOCKS — аварийный локальный шлюз для связки с ipa.
         if "call_bridge" not in excluded:
             cb_socks = _call_bridge_ios_socks_outbound(cfg)
@@ -2099,7 +2179,7 @@ class SubGenerator:
         body = build_smart_subscription(
             platform, config.BRAND_NAME, user=user, excluded=excluded,
             cloud_host=cloud_host, ranked_servers=ranked_servers, server=server_row,
-            openflux_link=openflux_link,
+            openflux_link=openflux_link, wdtt_link=wdtt_link,
         )
         async with _validate_gate():
             valid = await asyncio.to_thread(validate_config, body)

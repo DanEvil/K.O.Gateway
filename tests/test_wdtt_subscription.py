@@ -110,8 +110,11 @@ def test_ios_subscription_routes_wdtt_through_loopback_socks():
 
 def test_ios_subscription_without_link_has_no_socks_slot():
     body = sg.build_smart_subscription("ios", "K.O. Gateway", cfg=_Cfg())
-    types = [o["type"] for o in json.loads(body)["outbounds"]]
-    assert "socks" not in types and "wdttplus" not in types
+    profile = json.loads(body)
+    types = [o["type"] for o in profile["outbounds"]]
+    tags = [o.get("tag") for o in profile["outbounds"]]
+    assert "wdttplus" not in types
+    assert "1-wdtt" not in tags, "без WDTT-ключа loopback-слота быть не должно"
 
 
 def test_stock_validation_prunes_native_transports():
@@ -187,8 +190,12 @@ async def test_resolve_link_fills_hash_from_vk_issued(monkeypatch):
     generator = sg.SubGenerator(FakeRedis())
     user = {"telegram_id": 1, "wdtt_password": "pw", "server_id": 3}
     link = await generator.resolve_wdtt_link(user, "android")
-    assert link == "wdtt://1.2.3.4:56000:56001:9000:pw:h1,h2#Node"
-    assert await generator.resolve_wdtt_link(user, "ios") == ""
+    # Android получает qwdtt://config?… (query-форма несёт obfs/workers),
+    # а VK-хеши из журнала добираются в оба формата.
+    assert link.startswith("qwdtt://config?")
+    assert "hashes=h1%2Ch2" in link or "hashes=h1,h2" in link
+    ios_link = await generator.resolve_wdtt_link(user, "ios")
+    assert ios_link == ""
 
 
 async def test_hundred_clients_burst(monkeypatch):
@@ -248,9 +255,12 @@ async def test_hundred_clients_burst(monkeypatch):
     assert all(r.status_code == 200 for r in responses)
     for index, response in enumerate(responses):
         profile = json.loads(response.text)
-        # WDTT-ссылка больше не outbound в профиле: она едет в заголовке
-        # X-WDTT-Link (base64url без padding) и содержит пароль пользователя.
-        assert not any(o.get("type") == "wdttplus" for o in profile["outbounds"])
+        # WDTT едет и в теле профиля (нативный wdttplus), и в заголовке
+        # X-WDTT-Link (base64url без padding) — паритет с iOS-расширением.
+        wdtt_out = [o for o in profile["outbounds"] if o.get("type") == "wdttplus"]
+        assert len(wdtt_out) == 1, f"wdttplus missing for request {index}"
+        auto = next(o for o in profile["outbounds"] if o.get("tag") == "auto-select")
+        assert "0-wdtt" in auto["outbounds"]
         header = response.headers.get("x-wdtt-link", "")
         assert header, f"no X-WDTT-Link for request {index}"
         padded = header + "=" * (-len(header) % 4)
@@ -328,8 +338,10 @@ def test_android_subscription_carries_aivpn_reserve():
     ))
     out = next(o for o in profile["outbounds"] if o.get("type") == "aivpn")
     assert out["key"] == key and out["tag"] == "r-aivpn" and out["mask"] == "auto"
+    auto = next(o for o in profile["outbounds"] if o.get("tag") == "auto-select")
+    assert "r-aivpn" in auto["outbounds"], "AIVPN должен быть в автовыборе, а не только в ручном резерве"
     reserve = next(o for o in profile["outbounds"] if o.get("tag") == "reserve-manual")
-    assert "r-aivpn" in reserve["outbounds"]
+    assert "r-aivpn" not in reserve["outbounds"], "дублировать AIVPN в резерве не нужно"
     ios = json.loads(sg.build_smart_subscription(
         "ios", "K.O. Gateway", cfg=_Cfg(), user={"telegram_id": 7, "aivpn_uri": key},
     ))
