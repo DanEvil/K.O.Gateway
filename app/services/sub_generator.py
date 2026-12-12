@@ -125,6 +125,35 @@ def _wdtt_link_with_hashes(link: str, hashes: list[str] | str) -> str:
     return "wdtt://" + encoded + ("#" + name if sep else "")
 
 
+WDTT_FALLBACK_LOCAL_PORT = 9000
+
+
+def _wdtt_windows_link(link: str) -> str:
+    """Colon-форма для PWDTT: панель отдаёт local_port=0, а парсер ждёт 1..65535.
+
+    Нулевой локальный порт PWDTT считает битой ссылкой («ссылка недействительна»),
+    поэтому подставляем рабочий SOCKS-порт по умолчанию.
+    """
+    split = _wdtt_link_body(link)
+    if split is None:
+        return link
+    body, sep, name = split
+    if ":" not in body:
+        return link
+    fields = body.split(":")
+    if len(fields) < 6:
+        return link
+    try:
+        local = int(fields[3])
+    except (TypeError, ValueError):
+        return link
+    if local > 0:
+        return link
+    fields[3] = str(WDTT_FALLBACK_LOCAL_PORT)
+    out = "wdtt://" + ":".join(fields)
+    return out + ("#" + name if sep else "")
+
+
 def wdtt_obfs_mode() -> str:
     """Wire mask for the WDTT link: ``video`` (PT 96) or ``audio`` (PT 111)."""
     value = str(getattr(config, "WDTT_OBFS_MODE", "video") or "video").strip().lower()
@@ -2080,7 +2109,9 @@ class SubGenerator:
         if link and _wdtt_link_hashes(link):
             # Windows/PWDTT ждёт панельную colon-форму как есть; iOS получает
             # base64-JSON, Android — qwdtt://.
-            if platform != "windows":
+            if platform == "windows":
+                link = _wdtt_windows_link(link)
+            else:
                 link = wdtt_link_for_platform(link, platform)
         if link and self.redis is not None:
             try:

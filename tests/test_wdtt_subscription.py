@@ -46,6 +46,19 @@ class _Cfg:
         return CFG.get(name, "")
 
 
+def test_wdtt_windows_link_fills_zero_local_port():
+    raw = "wdtt://1.2.3.4:56000:56001:0:user%2Fpass:h1,h2#PWDTT"
+    fixed = sg._wdtt_windows_link(raw)
+    fields = fixed[len("wdtt://"):].split("#")[0].split(":")
+    assert fields[:4] == ["1.2.3.4", "56000", "56001", "9000"]
+    assert fields[4] == "user%2Fpass"
+    assert fields[5] == "h1,h2"
+    assert fixed.endswith("#PWDTT")
+    already_ok = "wdtt://1.2.3.4:56000:56001:9000:p:h"
+    assert sg._wdtt_windows_link(already_ok) == already_ok
+    assert sg._wdtt_windows_link("garbage") == "garbage"
+
+
 def test_wdtt_outbound_from_colon_link():
     out = sg._wdtt_outbound_from_link(
         "wdtt://1.2.3.4:56000:56001:9000:user%2Fpass:h1,h2#WDTT"
