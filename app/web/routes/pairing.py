@@ -117,6 +117,11 @@ class PairGrant(BaseModel):
 
 @router.post("/pair/start")
 async def pair_start(request: Request) -> dict:
+    return await create_pair(request)
+
+
+async def create_pair(request: Request) -> dict:
+    """Одна привязка: телевизор, ПК или страница показывают код, телефон его сканирует."""
     store = _store(request)
     if isinstance(store, dict):
         _sweep(store)

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
+import io
+import json
 import logging
 import re
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
 from app.core import config
@@ -175,6 +178,7 @@ __IOS_BLOCK__</div>
 __AIVPN_BLOCK__
 <a class="btn" href="/download/windows" download>Скачать K.O. Gateway для Windows (.zip)</a>
 <p class="apk-meta">__ZIP_META__</p>
+<a class="btn ghost" href="/pair">Подключить Windows по QR с телефона</a>
 <details style="margin-top:12px">
 <summary style="cursor:pointer;font-size:13px;color:#ff7a84">Подписка через Hiddify (все протоколы)</summary>
 <p>Hiddify подхватывает подписку сам: TUN-режим с правами администратора или системный прокси без них. DNS Windows перехватывается в обоих режимах — утечек нет.</p>
@@ -476,6 +480,100 @@ def _legal_page(title: str, body: str) -> HTMLResponse:
             "Cache-Control": "public, max-age=3600",
             "X-Robots-Tag": "index, follow",
         },
+    )
+
+
+PAIR_PAGE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Подключение компьютера — K.O. Gateway</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#0b0d10;color:#e8eaed;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.card{width:min(92vw,460px);background:#14181f;border:1px solid #232a35;border-radius:18px;
+padding:28px 24px;text-align:center;box-shadow:0 18px 60px rgba(0,0,0,.45)}
+h1{font-size:22px;margin:0 0 6px}
+p{margin:0 0 14px;color:#a9b1bd;font-size:15px}
+.qr{background:#fff;border-radius:14px;padding:12px;display:inline-block}
+.qr img{display:block;width:min(72vw,320px);height:auto}
+.status{margin-top:14px;font-size:14px;color:#8f98a6}
+.link{word-break:break-all;background:#0f1319;border:1px solid #232a35;border-radius:10px;
+padding:10px;margin:10px 0;font:13px/1.45 ui-monospace,Consolas,monospace;color:#cbd5e1;text-align:left}
+.b{display:block;width:100%;box-sizing:border-box;margin:10px 0 0;padding:12px 16px;border-radius:10px;
+border:1px solid #2d3748;background:#1b2130;color:#e8eaed;font:inherit;cursor:pointer}
+.b.primary{background:#2563eb;border-color:#2563eb}
+.b:focus{outline:2px solid #6ea8fe;outline-offset:2px}
+[hidden]{display:none!important}
+.done{font-size:15px;color:#7ee2a8;margin-top:10px}
+</style></head><body>
+<div class="card">
+<h1>Подключение компьютера</h1>
+<p>Отсканируйте код приложением K.O. Gateway на телефоне.</p>
+<div class="qr"><img alt="QR" src="data:image/png;base64,__QR__"></div>
+<div class="status" id="st">Ждём телефон…</div>
+<div id="ok" hidden>
+<div class="done">Подключено. Ссылка подписки для Windows:</div>
+<div class="link" id="win"></div>
+<button class="b primary" id="copy">Скопировать ссылку</button>
+<a class="b" href="/download">Скачать клиент для Windows</a>
+<div class="link" id="and"></div>
+</div>
+</div>
+<script>
+const ID=__ID__, SECRET=__SECRET__;
+const st=document.getElementById('st'), ok=document.getElementById('ok');
+const winEl=document.getElementById('win'), andEl=document.getElementById('and');
+function stop(msg){ st.textContent=msg; }
+async function poll(){
+  let data=null;
+  try{
+    const r=await fetch('/api/v1/pair/status?id='+encodeURIComponent(ID)+'&secret='+encodeURIComponent(SECRET),{cache:'no-store'});
+    data=await r.json();
+  }catch(e){ setTimeout(poll,2500); return; }
+  if(!data) return;
+  if(data.status==='ready'){
+    const urls=data.urls||{};
+    winEl.textContent=urls.windows||'';
+    andEl.textContent=urls.android||'';
+    ok.hidden=false; stop('Готово');
+    return;
+  }
+  if(data.status==='expired'){ stop('Код истёк. Обновите страницу.'); return; }
+  setTimeout(poll,2000);
+}
+document.getElementById('copy').addEventListener('click',async()=>{
+  try{ await navigator.clipboard.writeText(winEl.textContent); st.textContent='Ссылка скопирована'; }
+  catch(e){ st.textContent='Скопируйте ссылку вручную'; }
+});
+poll();
+</script>
+</body></html>"""
+
+
+@router.get("/pair", include_in_schema=False)
+async def pair_page(request: Request) -> HTMLResponse:
+    """Windows или любой другой экран: показывает код, телефон его сканирует и отдаёт подписку."""
+    from app.web.routes import pairing
+
+    data = await pairing.create_pair(request)
+    try:
+        import qrcode
+
+        buffer = io.BytesIO()
+        qrcode.make(data["pair_url"], box_size=8, border=3).save(buffer, format="PNG")
+        qr = base64.b64encode(buffer.getvalue()).decode("ascii")
+    except Exception as exc:  # без картинки страница остаётся рабочей
+        log.warning("pair: QR не нарисован: %s", exc)
+        qr = ""
+    page = (
+        PAIR_PAGE.replace("__QR__", qr)
+        .replace("__ID__", json.dumps(data["id"]))
+        .replace("__SECRET__", json.dumps(data["secret"]))
+    )
+    return HTMLResponse(
+        page,
+        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"},
     )
 
 

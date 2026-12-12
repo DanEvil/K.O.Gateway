@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.web.routes import pairing
+from app.web.routes import pairing, pages
 
 
 @pytest.fixture()
@@ -14,6 +14,7 @@ def client(monkeypatch):
     app = FastAPI()
     app.state.redis = None
     app.include_router(pairing.router)
+    app.include_router(pages.router)
 
     async def fake_customer_by_token(token: str):
         if token != "good-token":
@@ -119,3 +120,11 @@ def test_expired_pairing_is_gone(client, monkeypatch):
 
     status = client.get("/api/v1/pair/status", params={"id": body["id"], "secret": body["secret"]})
     assert status.json() == {"status": "expired"}
+
+
+def test_pair_page_draws_the_code_and_polls(client):
+    response = client.get("/pair")
+    assert response.status_code == 200
+    assert "data:image/png;base64," in response.text
+    assert "/api/v1/pair/status" in response.text
+    assert "Ждём телефон" in response.text
