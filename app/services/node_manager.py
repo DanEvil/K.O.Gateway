@@ -32,6 +32,29 @@ _SESSION_COOKIE = "wdtt-panel"
 _CSRF_COOKIE = "wdtt-csrf"
 
 
+def _vk_cookies_json(cookies: str) -> str:
+    """Привести cookies к JSON-массиву, который принимает панель.
+
+    Принимает уже готовый JSON (`[…]`/`{…}`) и строку заголовка
+    `name=value; name2=value2`. Пустые пары и мусор отбрасываются.
+    """
+    text = (cookies or "").strip()
+    if not text or text[0] in "[{":
+        return text
+    pairs: list[dict[str, str]] = []
+    for chunk in text.split(";"):
+        chunk = chunk.strip()
+        if not chunk or "=" not in chunk:
+            continue
+        name, value = chunk.split("=", 1)
+        name = name.strip()
+        if name:
+            pairs.append({"name": name, "value": value.strip()})
+    if not pairs:
+        return text
+    return json.dumps(pairs, ensure_ascii=False)
+
+
 class WdttError(RuntimeError):
     """Панель вернула success=false или HTTP-ошибку (не связанную с сессией)."""
 
@@ -238,10 +261,13 @@ class WdttClient:
         """Загружает cookies VK-профиля в панель (POST /panel/api/vk/cookies).
 
         cookies — JSON-массив [{name,value}...] (cookies-vk.json) или строка
-        вида "remixsid=...; ...". В панели хранится один активный профиль —
-        бот ротирует профили, загружая нужный перед созданием вызова.
+        вида "remixsid=...; ...". Строка нормализуется в JSON: панель ждёт
+        `cookies_json` именно массивом, иначе помечает профиль просроченным.
+        В панели хранится один активный профиль — бот ротирует профили,
+        загружая нужный перед созданием вызова.
         """
-        obj = await self._call("POST", "/panel/api/vk/cookies", json={"cookies_json": cookies})
+        obj = await self._call("POST", "/panel/api/vk/cookies",
+                               json={"cookies_json": _vk_cookies_json(cookies)})
         return obj if isinstance(obj, dict) else {}
 
     async def vk_status(self) -> dict:
