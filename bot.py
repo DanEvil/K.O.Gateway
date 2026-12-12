@@ -165,6 +165,37 @@ async def _create_vk_hash_rotated(client, server_id: int, pwd: str) -> str | Non
     )
 
 
+def _hash_pieces(*sources) -> list[str]:
+    """Склеить хеши из разных источников без повторов, сохранив порядок.
+
+    Источники: список из панели и строки из журнала ``vk_issued`` (в них
+    хеши могут лежать как по одному, так и через запятую).
+    """
+    seen: dict[str, None] = {}
+    for source in sources:
+        if source is None:
+            continue
+        chunks = [source] if isinstance(source, str) else list(source)
+        for chunk in chunks:
+            for piece in str(chunk).split(","):
+                piece = piece.strip()
+                if not piece or piece.upper() == "VK_HASH" or piece in seen:
+                    continue
+                seen[piece] = None
+    return list(seen)
+
+
+async def _ledger_hash_pieces(pwd: str) -> list[str]:
+    """Хеши этого клиента из журнала выдачи (панель может их уже не помнить)."""
+    try:
+        from app.db.database import vk_hashes_for_user
+
+        return _hash_pieces(await vk_hashes_for_user(pwd))
+    except Exception as exc:  # журнал не должен ломать выдачу
+        _log.debug("vk_issued недоступен для %s: %s", pwd[:2], exc)
+        return []
+
+
 async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
                           target: int | None = None) -> None:
     """Гарантирует до VK_HASHES_PER_USER (по умолчанию 4) vk_hash у пользователя.
@@ -174,6 +205,11 @@ async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
       VK-аккаунта пула ``vk_tokens`` (ротация cookies в панели + запись в vk_issued);
     - панель сама ограничивает максимум в 4 звонка на профиль (vkhash.Max).
 
+    Уже выданные хеши считаются по объединению поля панели и журнала
+    ``vk_issued``: панель после перезаписи профиля легко теряет поле, и без
+    журнала бот выпускал по четыре дубля на каждый повторный заход, сжигая
+    лимит VK-аккаунта (а потом ловил капчу).
+
     Сбой не прерывает выдачу — в ссылках останется плейсхолдер VK_HASH.
     """
     if config.WDTT_VK_HASH:
@@ -181,7 +217,8 @@ async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
     target = target or config.VK_HASHES_PER_USER
     try:
         info = await client.get_user_info(pwd) or {}
-        existing = client._clean_hash_pieces(str(info.get("vk_hash") or ""))
+        panel_pieces = client._clean_hash_pieces(str(info.get("vk_hash") or ""))
+        existing = _hash_pieces(panel_pieces, await _ledger_hash_pieces(pwd))
         missing = max(0, target - len(existing))
         if missing <= 0:
             return
@@ -199,10 +236,11 @@ async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
             _log.warning("VK-хеши для %s не созданы (нет рабочих VK-аккаунтов?)", pwd[:2])
             return
         info2 = await client.get_user_info(pwd) or {}
-        merged_pieces = client._clean_hash_pieces(str(info2.get("vk_hash") or ""))
+        panel_after = client._clean_hash_pieces(str(info2.get("vk_hash") or ""))
+        merged_pieces = _hash_pieces(existing, panel_after, new_hashes)[:target]
         if not merged_pieces:
-            merged_pieces = existing + new_hashes
-        merged = ",".join(merged_pieces[:target])
+            return
+        merged = ",".join(merged_pieces)
         await client.update_user(old_password=pwd, password="",
                                  expires_at=int(info.get("expires_at") or 0),
                                  total_gb=int(info.get("total_gb") or 0),
