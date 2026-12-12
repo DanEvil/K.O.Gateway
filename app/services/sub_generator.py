@@ -937,8 +937,36 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
 
     Ссылка ``mrtt://host:port:password`` — параметры подключения к серверу.
     Если MRTT_LINK_PREFIX задан, используется он вместо ``mrtt://``.
+
+    Без серверного TURN-доступа профиль не отдаётся: клиент MRTT к аккаунту
+    VK/MAX привязан не будет, а профиль без ``turn_account`` падает при старте
+    (``MRTT stopped before becoming ready``). Доступ к TURN-серверу идёт через
+    ``MRTT_SERVER_ACCESS`` — JSON вида ``{"pin":"sha256/…","dns":"…","dk":"…"}``,
+    который выдаётся mrtt-server с ``-turn-bindings``.
     """
     if not _cfg_get(cfg, "MRTT_ENABLED", False):
+        return None
+    server_access = str(_cfg_get(cfg, "MRTT_SERVER_ACCESS", "")).strip()
+    server_access_json = None
+    if server_access:
+        try:
+            server_access_json = json.loads(server_access)
+        except (TypeError, ValueError):
+            server_access_json = None
+        if not isinstance(server_access_json, dict):
+            log.warning("mrtt: MRTT_SERVER_ACCESS не JSON-объект — профиль пропущен")
+            return None
+        if not (
+            str(server_access_json.get("pin", "")).startswith("sha256/")
+            and str(server_access_json.get("dns", "")).strip()
+            and str(server_access_json.get("dk", "")).strip()
+        ):
+            log.warning("mrtt: в MRTT_SERVER_ACCESS нет pin/dns/dk — профиль пропущен")
+            return None
+    if server_access_json is None:
+        # Без серверного доступа клиент потребует привязанный VK/MAX-аккаунт
+        # на устройстве и обрушит туннель, если его нет.
+        log.info("mrtt: MRTT_SERVER_ACCESS не задан — профиль не отдаётся")
         return None
     listen = str(_cfg_get(cfg, "MRTT_LISTEN", "0.0.0.0:56000")).strip()
     _, _, port = listen.rpartition(":")
@@ -956,7 +984,7 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
     if not server or server == "0.0.0.0":
         return None
     link = f"{prefix}{server}:{port}" + (f":{password}" if password else "")
-    return {
+    outbound = {
         "type": "mrtt",
         "tag": "0-mrtt",
         "name": "MRTT (VK/MAX TURN)",
@@ -964,8 +992,11 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
         "server_port": port,
         "link": link,
         "password": password,
+        "provider": str(server_access_json.get("provider") or "vk"),
+        "server_access": json.dumps(server_access_json, ensure_ascii=False, separators=(",", ":")),
         "connect_timeout": "2s",
     }
+    return outbound
 
 
 def _call_bridge_ios_socks_outbound(cfg: Any) -> dict | None:

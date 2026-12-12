@@ -330,6 +330,9 @@ MRTT_MAX_KEY_FILE = os.getenv("MRTT_MAX_KEY_FILE", "").strip()
 MRTT_BIN = os.getenv("MRTT_BIN", "/usr/local/bin/mrtt-server").strip()
 MRTT_LINK_PREFIX = os.getenv("MRTT_LINK_PREFIX", "mrtt://").strip()
 MRTT_PUBLIC_HOST = os.getenv("MRTT_PUBLIC_HOST", "").strip()
+# JSON серверного TURN-доступа (pin/dns/dk) от mrtt-server -turn-bindings.
+# Без него профиль MRTT не отдаётся: клиент без аккаунта VK/MAX не поднимется.
+MRTT_SERVER_ACCESS = os.getenv("MRTT_SERVER_ACCESS", "").strip()
 
 def validate() -> list[str]:
     """Возвращает список ошибок конфигурации (пустой, если всё в порядке)."""
