@@ -275,7 +275,6 @@
       el.innerHTML = '<p class="note">Не удалось загрузить тарифы. Откройте бота — там продление в один тап.</p>';
       return;
     }
-    const botUrl = (me && me.bot_url) || 'https://t.me/';
     el.innerHTML = plansData.plans.map((p) => `
       <div class="plan-row">
         <div class="plan-info">
@@ -283,7 +282,7 @@
           <div class="plan-desc">${p.days} дней · до ${p.max_devices} устройств</div>
         </div>
         <div class="plan-price">${Math.round(p.price)}&nbsp;₽</div>
-        <a class="btn sm" href="${esc(botUrl)}" target="_blank" rel="noopener">Продлить</a>
+        <a class="btn sm" href="/buy/${encodeURIComponent(p.id)}">Продлить</a>
       </div>`).join('');
   }
 
