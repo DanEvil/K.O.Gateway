@@ -5,7 +5,7 @@
 
 Приложения:
 - Android: K.O. Gateway (APK, RawlineCore) + AIVPN — config.app_android_url()
-- iOS: K.O. Gateway для iOS (собственный WDTT-движок) — единственный клиент
+- iOS: VK Turn Proxy (TestFlight) — основной клиент, сервер добавляется wdtt://
 - Windows: PWDTT (qWDTT) — ссылка из админ-панели (config.APP_WINDOWS_URL)
 
 Фото шагов лежат в app/web/static/instr/ и отдаются как /static/instr/<имя> —
@@ -67,12 +67,17 @@ PLATFORMS = {
             "копировать вручную ничего не нужно."
         ),
         "links": (
+            [(config.APP_IOS_VKTURN_URL, "Установить VK Turn Proxy (TestFlight)")]
+            if (getattr(config, "APP_IOS_VKTURN_URL", "") or "").strip()
+            else []
+        )
+        + (
             [(config.APP_IOS_KOGATEWAY_URL, "K.O. Gateway для iOS (WDTT)")]
             if (config.APP_IOS_KOGATEWAY_URL or "").strip()
             else []
         ),
         "steps": [
-            (None, "Установите VK Turn Proxy из App Store (или сборку K.O. Gateway по приглашению)."),
+            (None, "Установите VK Turn Proxy: сначала TestFlight из App Store, затем кнопка «Установить VK Turn Proxy (TestFlight)» выше → «Принять» в TestFlight. Если кнопки нет — найдите «VK turn proxy» в TestFlight по приглашению."),
             (None, "❗ Войдите в VK (обязательно): Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…» → войдите в аккаунт. Строка Session должна стать Active — без этого туннель не поднимется."),
             (None, "Откройте на сайте «⚡ Подключение в 1 клик» и нажмите «📲 Подключить на iPhone (WDTT)»: приложение спросит «Import Connection Link?» → «Import». Сервер появится в списке и сразу станет активным."),
             (None, "Включите туннель и разрешите добавление VPN-конфигурации iOS."),
@@ -126,6 +131,9 @@ INTRO_PLAIN = (
 def _ios_links() -> list[tuple[str, str]]:
     """Ссылки iOS на момент запроса — админка/окружение могут меняться."""
     links = []
+    vk_turn = (getattr(config, "APP_IOS_VKTURN_URL", "") or "").strip()
+    if vk_turn:
+        links.append((vk_turn, "Установить VK Turn Proxy (TestFlight)"))
     ios_own = (getattr(config, "APP_IOS_KOGATEWAY_URL", "") or "").strip()
     if ios_own:
         links.append((ios_own, "K.O. Gateway для iOS (WDTT)"))

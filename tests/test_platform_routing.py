@@ -188,6 +188,9 @@ def test_ecosystem_android_points_at_own_apk(monkeypatch):
     assert payload["apps"]["android"] == "https://site.example/static/downloads/KOGateway-arm64-v8a.apk"
     assert payload["apps"]["windows"] == "https://win.example/pwdtt.exe"
     assert "ios_kogateway" in payload["apps"]
+    # Основной клиент iPhone — VK Turn Proxy из TestFlight, он есть всегда.
+    assert payload["apps"]["ios_vkturn"].startswith("https://testflight.apple.com/")
+    assert payload["apps"]["ios_testflight"].startswith("https://apps.apple.com/")
 
 
 def test_app_android_url_keeps_absolute_override(monkeypatch):
@@ -203,6 +206,21 @@ def test_ios_instructions_mention_kogateway(monkeypatch):
     plats = instr.platforms_with_windows_app("https://win.example/pwdtt.exe")
     labels = [label for _url, label in plats["ios"]["links"]]
     assert any("K.O. Gateway" in label for label in labels)
+    assert any("VK Turn Proxy" in label for label in labels)
     assert not any("Happ" in label for label in labels)
     android_intro = plats["android"]["intro"]
     assert "K.O. Gateway" in android_intro and "AIVPN" in android_intro
+
+
+def test_download_page_lists_vk_turn_proxy_for_iphone():
+    """Страница /download предлагает VK Turn Proxy из TestFlight."""
+    import asyncio
+
+    from app.web.routes import pages
+
+    resp = asyncio.run(pages.download_page(token=""))
+    body = resp.body.decode("utf-8")
+    assert pages.config.APP_IOS_VKTURN_URL in body
+    assert "Установить VK Turn Proxy (TestFlight)" in body
+    assert pages.config.APP_IOS_TESTFLIGHT_URL in body
+    assert "Подключить на iPhone (WDTT)" in body

@@ -150,6 +150,17 @@ APP_ANDROID_URL = os.getenv(
 ).strip()
 # K.O. Gateway для iOS (собственный WDTT-движок). Пусто = сборка по приглашению.
 APP_IOS_KOGATEWAY_URL = os.getenv("APP_IOS_KOGATEWAY_URL", "").strip()
+# VK Turn Proxy — основной клиент iPhone: публичная TestFlight-ссылка.
+# Приложение ставится через TestFlight, а сервер добавляется кнопкой wdtt://.
+APP_IOS_VKTURN_URL = os.getenv(
+    "APP_IOS_VKTURN_URL",
+    "https://testflight.apple.com/join/ANm6cmDv",
+).strip()
+# Сам TestFlight из App Store: нужен один раз, до приглашения.
+APP_IOS_TESTFLIGHT_URL = os.getenv(
+    "APP_IOS_TESTFLIGHT_URL",
+    "https://apps.apple.com/app/testflight/id899247664",
+).strip()
 APP_WINDOWS_URL = os.getenv(
     "APP_WINDOWS_URL",
     "https://github.com/ildarmaga/wdtt/releases/download/v1.5.76/pwdtt-client-windows-amd64.exe",

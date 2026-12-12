@@ -168,7 +168,7 @@ border:1px solid rgba(255,255,255,.07);word-break:break-all;font-size:11.5px;lin
 <div class="card"><h1>🔑 Ключ WDTT</h1>
 __WDTT_BLOCK__
 </div>
-<div class="card"><h1>iPhone</h1>
+<div class="card"><h1>📲 iPhone / iPad</h1>
 __IOS_BLOCK__</div>
 <div class="card"><h1>🪟 Windows</h1>
 <p>K.O. Gateway для Windows — тот же AIVPN-туннель: скачайте архив, распакуйте и вставьте ключ подключения в приложение.</p>
@@ -344,12 +344,33 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         )
     else:
         ios_app_btn = ""
-    # iOS: основной клиент — K.O. Gateway на движке WDTT.
+    # iOS: основной клиент — VK Turn Proxy из TestFlight, сервер добавляет
+    # кнопка wdtt:// на странице подключения. Сборка K.O. Gateway — бонус.
+    ios_install_btn = ""
+    if (getattr(config, "APP_IOS_VKTURN_URL", "") or "").strip():
+        ios_install_btn = (
+            '<a class="btn" href="'
+            + html.escape(config.APP_IOS_VKTURN_URL.strip(), quote=True)
+            + '" target="_blank" rel="noopener">Установить VK Turn Proxy '
+            "(TestFlight)</a>"
+        )
+    ios_testflight_note = ""
+    if (getattr(config, "APP_IOS_TESTFLIGHT_URL", "") or "").strip():
+        ios_testflight_note = (
+            '<p class="apk-meta">Нужен TestFlight из App Store: '
+            '<a href="'
+            + html.escape(config.APP_IOS_TESTFLIGHT_URL.strip(), quote=True)
+            + '" target="_blank" rel="noopener" style="color:#ff7a84">'
+            "установить TestFlight</a>. Затем вернитесь и нажмите кнопку выше.</p>"
+        )
     ios_block = (
-        '<p>K.O. Gateway для iOS — основной клиент: подписка приносит ключ '
-        "WDTT (маска видеозвонка) автоматически.</p>"
+        "<p>VK Turn Proxy — клиент iPhone на движке WDTT: сервер добавляется "
+        "одним нажатием, вручную ключ вставлять не нужно.</p>"
+        + ios_install_btn
+        + ios_testflight_note
         + ios_app_btn
-        + '<a class="btn ghost" href="/connect/__TOKEN__">Подключить в приложении</a>'
+        + '<a class="btn ghost" href="/connect/__TOKEN__">Подключить на iPhone '
+        "(WDTT)</a>"
     )
     body = (
         DOWNLOAD_TEMPLATE

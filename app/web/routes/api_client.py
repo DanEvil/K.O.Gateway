@@ -197,12 +197,15 @@ def _app_links(request: Request) -> dict:
 
     APK и Windows-архив отдаём через /download/*: там Content-Disposition
     attachment и правильный MIME, иначе вебвью Telegram сохраняет HTML.
-    iOS: K.O. Gateway для iOS (WDTT-движок).
+    iOS: VK Turn Proxy из TestFlight (основной клиент) + K.O. Gateway, если
+    задан адрес сборки.
     """
     site = (config.SITE_URL or str(request.base_url)).rstrip("/")
     return {
         "android": f"{site}/download/apk",
         "windows": f"{site}/download/windows",
+        "ios_vkturn": config.APP_IOS_VKTURN_URL,
+        "ios_testflight": config.APP_IOS_TESTFLIGHT_URL,
         "ios_kogateway": config.APP_IOS_KOGATEWAY_URL,
     }
 

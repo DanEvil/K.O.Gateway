@@ -1673,9 +1673,10 @@ async def handle_connect(request: web.Request) -> web.Response:
     profile_name = f"K.O. Gateway {token[:6]}"
     addsub = _addsub_payload(sub_url, profile_name)
     app_deep = f"rawline://addsub/{addsub}"
-    # iOS: основной клиент — K.O. Gateway на движке WDTT.
-    # Ссылка на App Store подставляется из env; пустая = кнопку не рисуем.
+    # iOS: основной клиент — VK Turn Proxy из TestFlight (схема wdtt://).
+    # K.O. Gateway на iPhone — сборка по приглашению, ссылка из env.
     ios_app_url = (config.APP_IOS_KOGATEWAY_URL or "").strip()
+    ios_vkturn_url = (getattr(config, "APP_IOS_VKTURN_URL", "") or "").strip()
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1728,6 +1729,7 @@ details.key summary::-webkit-details-marker{{display:none}}
   var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
   var appDeep = {json.dumps(app_deep)};
   var iosApp = {json.dumps(ios_app_url)};
+  var iosVkTurn = {json.dumps(ios_vkturn_url)};
   // iOS: клиент по умолчанию — VK Turn Proxy (схема wdtt://). Ссылку ждём
   // из /links: панель отдаёт готовый ключ с VK-хешами, и только он добавляет
   // сервер в приложение одним тапом. rawline:// оставляем на случай, если
@@ -1740,6 +1742,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
   }} else if (isIOS) {{
+    if (iosVkTurn) btns.push(['📲 Установить VK Turn Proxy (TestFlight)', iosVkTurn, 'secondary']);
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'secondary']);
     if (iosApp) btns.push(['📲 K.O. Gateway для iOS', iosApp, 'secondary']);
     btns.push(['Подключение идёт через VK Turn Proxy: кнопка ниже добавляет сервер в приложение одним тапом.', '', 'note']);

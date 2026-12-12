@@ -367,12 +367,17 @@
     const apps = me.apps || {};
     const apkUrl = apps.android || '/download/apk';
     const winUrl = apps.windows || '/download/windows';
+    const iosVkTurnUrl = apps.ios_vkturn || '';
     const iosKoUrl = apps.ios_kogateway || '';
 
     const appsHtml = `
       <div class="card">
         <h3>📱 Скачать клиенты</h3>
         <div class="app-grid">
+          ${iosVkTurnUrl ? `
+          <a class="app-card" href="${esc(iosVkTurnUrl)}" target="_blank" rel="noopener">
+            <span class="app-ico">📲</span><span>iPhone / iPad — VK Turn Proxy</span><span class="app-sub">WDTT, TestFlight</span>
+          </a>` : ''}
           <a class="app-card" href="${esc(apkUrl)}" download>
             <span class="app-ico">🤖</span><span>Android (APK)</span><span class="app-sub">KOGateway + AIVPN</span>
           </a>
@@ -384,7 +389,7 @@
             <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">PWDTT / AIVPN (zip)</span>
           </a>
         </div>
-        <p class="note">Android: скачайте APK и разрешите установку из этого источника. iPhone: подключите ключ WDTT и привяжите аккаунт VK в клиенте.</p>
+        <p class="note">iPhone: сначала поставьте TestFlight из App Store, затем карточка «VK Turn Proxy» → «Принять» в TestFlight. Сервер добавляется кнопкой «📲 Подключить на iPhone (WDTT)». Android: скачайте APK и разрешите установку из этого источника. Везде до подключения обязателен вход в VK.</p>
       </div>
     `;
 

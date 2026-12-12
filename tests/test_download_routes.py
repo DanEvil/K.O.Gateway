@@ -57,4 +57,9 @@ def test_app_links_use_download_endpoints_and_app_store():
 
     assert apps["android"].endswith("/download/apk")
     assert apps["windows"].endswith("/download/windows")
-    # Ссылка на сам TestFlight в App Store остаётся только как справочная.
+    # Основной клиент iPhone — VK Turn Proxy из TestFlight, TestFlight ставится
+    # из App Store. Оба адреса приходят в мини-апп экраном «Скачать клиенты».
+    assert apps["ios_vkturn"] == pages.config.APP_IOS_VKTURN_URL
+    assert apps["ios_vkturn"].startswith("https://testflight.apple.com/join/")
+    assert apps["ios_testflight"] == pages.config.APP_IOS_TESTFLIGHT_URL
+    assert apps["ios_testflight"].startswith("https://apps.apple.com/")

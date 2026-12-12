@@ -244,6 +244,8 @@ def ecosystem_payload(windows_url: str | None = None) -> dict:
         "miniapp": {"url": config.MINIAPP_URL},
         "apps": {
             "android": config.app_android_url(),
+            "ios_vkturn": config.APP_IOS_VKTURN_URL,
+            "ios_testflight": config.APP_IOS_TESTFLIGHT_URL,
             "ios_kogateway": config.APP_IOS_KOGATEWAY_URL,
             "windows": windows_url or config.APP_WINDOWS_URL,
         },
