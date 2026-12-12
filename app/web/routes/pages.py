@@ -159,6 +159,12 @@ border:1px solid rgba(255,255,255,.07);word-break:break-all;font-size:11.5px;lin
 <p class="apk-meta">__APK_META__</p>
 <a class="btn ghost" href="/sos?token=__TOKEN__">Оплатить или продлить</a>
 </div>
+<div class="card"><span class="tag">Обязательно</span><h1>🔑 Вход в VK</h1>
+<p>VK отключил анонимный вход в звонки. <b>Сначала войдите в VK — без этого WDTT не подключится.</b></p>
+<p><b>Android:</b> «Лаборатория аккаунтов» → «Привязать аккаунт VK» → войдите и дождитесь «Аккаунт VK привязан».</p>
+<p><b>iOS:</b> Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…» → Session должна стать Active.</p>
+<p><b>Windows:</b> в PWDTT нажмите кнопку VK в левом меню и войдите — плашка покажет «Режим: cookies».</p>
+</div>
 <div class="card"><h1>🔑 Ключ WDTT</h1>
 __WDTT_BLOCK__
 </div>
