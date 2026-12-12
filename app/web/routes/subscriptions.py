@@ -1712,7 +1712,7 @@ details.key summary::-webkit-details-marker{{display:none}}
 <p class="sub" id="suburl">{sub_esc}</p>
 <div id="btns"></div>
 <div id="wdtt-key"></div>
-<p class="note">VK отключил анонимный вход в звонки. Если приложение пишет «anonymous calls are disabled» или «ссылка недействительна» — войдите в VK: на iOS <b>Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…»</b>, на Android «Лаборатория аккаунтов» → добавить аккаунт VK. После входа импортируйте ключ заново.</p>
+<p class="note">⚠️ Вход в VK обязателен до подключения: VK отключил анонимный вход в звонки. На iOS — <b>Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…»</b> (Session должна стать Active), на Android — <b>«Лаборатория аккаунтов» → «Привязать аккаунт VK»</b>, в PWDTT на Windows — кнопка VK в левом меню («Режим: cookies»). Без этого WDTT покажет «anonymous calls are disabled» или «ссылка недействительна». После входа импортируйте ключ заново.</p>
 <p class="note">Открываем приложение автоматически и сразу добавляем подписку. Если браузер спросит разрешение — подтвердите. Все оплаченные дни сохраняются; ниже есть запасные кнопки.</p>
 </div>
 <script>

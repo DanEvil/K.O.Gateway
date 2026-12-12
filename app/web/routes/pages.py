@@ -291,11 +291,12 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
                 generator.resolve_wdtt_link(customer, "windows"),
             )
             vk_note = (
-                '<p class="note" style="margin:12px 0 0">⚠️ VK отключил анонимный вход '
-                "в звонки. Перед подключением войдите в VK в приложении: на iOS — "
+                '<p class="note" style="margin:12px 0 0">⚠️ Вход в VK обязателен до '
+                "подключения: VK отключил анонимный вход в звонки. На iOS — "
                 "<b>Settings → VK Account Auth → «Use VK account (cookie) auth» → "
-                "«Log in to VK…»</b>; на Android — «Лаборатория аккаунтов» → "
-                "«Привязать аккаунт VK». Без этого WDTT покажет "
+                "«Log in to VK…»</b> (Session должна стать Active); на Android — "
+                "«Лаборатория аккаунтов» → «Привязать аккаунт VK»; в PWDTT на Windows — "
+                "кнопка VK в левом меню → «Режим: cookies». Без этого WDTT покажет "
                 "«anonymous calls are disabled» или «ссылка недействительна».</p>"
             )
             parts = []
