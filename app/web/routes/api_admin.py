@@ -779,7 +779,7 @@ class VKTokenAddRequest(BaseModel):
 
     tokens: list[str] = Field(default_factory=list)
     text: str | None = Field(default=None, max_length=200_000)
-    default_max_users: int = Field(default=12, ge=1, le=10_000)
+    default_max_users: int = Field(default=config.VK_TOKEN_MAX_USERS, ge=1, le=10_000)
 
 
 class VKTokenIdRequest(BaseModel):

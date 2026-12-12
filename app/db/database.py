@@ -12,7 +12,7 @@ from sqlalchemy import URL, event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from config import DATABASE_URL, DB_ENCRYPTION_KEY, DB_PATH
+from config import DATABASE_URL, DB_ENCRYPTION_KEY, DB_PATH, VK_TOKEN_MAX_USERS
 from app.core.security import DataEncryptor
 
 
@@ -1783,13 +1783,15 @@ def _vk_row(row) -> dict:
     return item
 
 
-async def add_vk_tokens(items: list[dict], default_max_users: int = 12) -> list[dict]:
+async def add_vk_tokens(items: list[dict], default_max_users: int | None = None) -> list[dict]:
     """Массово добавить/обновить VK-аккаунты пула по label.
 
-    Повторная загрузка того же label обновляет секрет, лимит и снимает
-    карантин (удобно после перевыпуска cookies). Пустые label/секрет
-    отбрасываются.
+    Повторная загрузка того же label обновляет секрет и снимает карантин
+    (удобно после перевыпуска cookies). Лимит слотов при обновлении только
+    растёт: обновление cookies не должно срезать уже выданную ёмкость.
+    Пустые label/секрет отбрасываются.
     """
+    default_max_users = int(default_max_users or VK_TOKEN_MAX_USERS)
     saved: list[dict] = []
     now = _vk_utcnow()
     async with conn() as db:
@@ -1813,7 +1815,8 @@ async def add_vk_tokens(items: list[dict], default_max_users: int = 12) -> list[
                 "VALUES (?, ?, ?, 0, ?, 0, NULL, 1, ?) "
                 "ON CONFLICT(label) DO UPDATE SET "
                 " access_token = excluded.access_token, auth_kind = excluded.auth_kind, "
-                " max_users = excluded.max_users, is_active = 1, cooldown_until = NULL, "
+                " max_users = MAX(vk_tokens.max_users, excluded.max_users), "
+                " is_active = 1, cooldown_until = NULL, "
                 " error_count = 0, last_error = NULL",
                 (label, _vk_encrypt(secret), auth_kind, max_users, now),
             )

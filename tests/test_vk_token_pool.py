@@ -123,3 +123,24 @@ async def test_error_code_5_is_also_reauth(pool):
     assert fresh["needs_refresh"] is True
     assert fresh["is_active"] is False
     assert "error_code: 5" in notifier.messages[0]
+
+
+async def test_new_token_gets_slot_limit_for_twelve_clients(pool):
+    token = (await pool.add_vk_tokens([
+        {"label": "fresh", "access_token": COOKIES, "auth_kind": "cookies"},
+    ]))[0]
+    assert token["max_users"] == db.VK_TOKEN_MAX_USERS
+    assert token["max_users"] >= 12 * 4
+
+
+async def test_cookie_refresh_does_not_cut_slot_limit(pool):
+    first = (await pool.add_vk_tokens([
+        {"label": "main", "access_token": COOKIES, "auth_kind": "cookies",
+         "max_users": 120},
+    ]))[0]
+    again = (await pool.add_vk_tokens([
+        {"label": "main", "access_token": COOKIES, "auth_kind": "cookies",
+         "max_users": 12},
+    ]))[0]
+    assert again["id"] == first["id"]
+    assert again["max_users"] == 120

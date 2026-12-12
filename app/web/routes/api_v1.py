@@ -1315,9 +1315,9 @@ async def h_admin_vk_tokens_add(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"error": "bad json"}, status=400)
     try:
-        default_max_users = int(body.get("default_max_users") or 12)
+        default_max_users = int(body.get("default_max_users") or config.VK_TOKEN_MAX_USERS)
     except (TypeError, ValueError):
-        default_max_users = 12
+        default_max_users = config.VK_TOKEN_MAX_USERS
     default_max_users = max(1, min(default_max_users, 10_000))
     raw = body.get("tokens") or body.get("lines") or body.get("text") or ""
     items = _parse_vk_token_lines(raw, default_max_users)

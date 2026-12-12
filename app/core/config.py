@@ -127,6 +127,9 @@ WDTT_RAW_PORT = _as_int("WDTT_RAW_PORT", 0)
 # Мульти-сервер: лимит пользователей на одну панель WDTT (inbound max_users)
 SERVER_MAX_USERS = _as_int("SERVER_MAX_USERS", 100)
 VK_HASHES_PER_USER = _as_int("VK_HASHES_PER_USER", 4)
+# Слотов в одном VK-аккаунте пула. Слот тратится на каждый выпущенный хеш,
+# то есть один клиент занимает VK_HASHES_PER_USER слотов (по умолчанию 4).
+VK_TOKEN_MAX_USERS = _as_int("VK_TOKEN_MAX_USERS", VK_HASHES_PER_USER * 12)
 SSH_CONNECT_TIMEOUT = _as_int("SSH_CONNECT_TIMEOUT", 30)
 PANEL_INSTALL_TIMEOUT = _as_int("PANEL_INSTALL_TIMEOUT", 900)
 PANEL_INSTALLER_URL = os.getenv(

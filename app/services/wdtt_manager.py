@@ -71,7 +71,7 @@ class WDTTTokenManager:
     async def list_tokens(self, active_only: bool = False) -> list[dict]:
         return await db_repo.list_vk_tokens(active_only=active_only)
 
-    async def add_tokens(self, items: list[dict], default_max_users: int = 12) -> list[dict]:
+    async def add_tokens(self, items: list[dict], default_max_users: int | None = None) -> list[dict]:
         saved = await db_repo.add_vk_tokens(items, default_max_users=default_max_users)
         for token in saved:
             await self.invalidate(token["id"])
