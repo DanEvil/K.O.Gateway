@@ -69,7 +69,7 @@ async def test_pwa_assets_and_download_page(client):
     assert sw.status_code == 200 and "ko-gateway" in sw.text
     assert pwa.status_code == 200 and "serviceWorker" in pwa.text
     assert "manifest.json" in index.text and "pwa.js" in index.text
-    assert download.status_code == 200 and "KOGateway-arm64-v8a.apk" in download.text
+    assert download.status_code == 200 and "/download/apk" in download.text
 
 
 async def test_status_and_custom_direct(client):

@@ -8,8 +8,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
 from app.core import config
 from app.db.database import get_site_user_by_referral_code
@@ -152,16 +152,18 @@ code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospac
 <div class="card"><span class="tag">Доступ</span><h1>Доступ без Telegram</h1>
 <p>Ключ: <code>__TOKEN__</code></p>
 <a class="btn" href="/connect/__TOKEN__">Подключить в приложении</a>
-<a class="btn ghost" href="/static/downloads/KOGateway-arm64-v8a.apk" download>Скачать K.O. Gateway (.apk)</a>
+<a class="btn ghost" href="/download/apk" download>Скачать K.O. Gateway (.apk)</a>
 <p class="apk-meta">__APK_META__</p>
 <a class="btn ghost" href="/sos?token=__TOKEN__">Оплатить или продлить</a>
 </div>
 <div class="card"><h1>iPhone</h1>
-<p>Установите Happ или sing-box из App Store, затем нажмите «Подключить в приложении».</p></div>
+<p>Установите Happ из App Store (или OpenFlux по приглашению TestFlight), затем нажмите «Подключить в приложении».</p>
+<a class="btn ghost" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215" target="_blank" rel="noopener">Happ в App Store</a>
+<a class="btn ghost" href="https://testflight.apple.com/join/BwnAcdus" target="_blank" rel="noopener">OpenFlux (TestFlight)</a></div>
 <div class="card"><h1>🪟 Windows</h1>
 <p>K.O. Gateway для Windows — тот же AIVPN-туннель: скачайте архив, распакуйте и вставьте ключ подключения в приложение.</p>
 __AIVPN_BLOCK__
-<a class="btn" href="/static/downloads/KOGateway-Windows.zip" download>Скачать K.O. Gateway для Windows (.zip)</a>
+<a class="btn" href="/download/windows" download>Скачать K.O. Gateway для Windows (.zip)</a>
 <p class="apk-meta">__ZIP_META__</p>
 <details style="margin-top:12px">
 <summary style="cursor:pointer;font-size:13px;color:#ff7a84">Подписка через Hiddify (все протоколы)</summary>
@@ -200,6 +202,39 @@ def _apk_meta() -> str:
         f"{size / (1024 * 1024):.1f} МиБ · установка: скачать → "
         "разрешить установку из этого источника → открыть"
     )
+
+
+APK_NAME = "KOGateway-arm64-v8a.apk"
+APK_MEDIA_TYPE = "application/vnd.android.package-archive"
+WINDOWS_ZIP_NAME = "KOGateway-Windows.zip"
+
+
+def _binary_response(path: Path, media_type: str, filename: str) -> FileResponse:
+    """Файл как вложение: вебвью и мобильные браузеры сохраняют бинарь, не HTML."""
+    if not path.exists() or path.stat().st_size <= 0:
+        raise HTTPException(status_code=404, detail="Файл ещё не загружен на сервер")
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/download/apk", include_in_schema=False)
+async def download_apk() -> FileResponse:
+    """APK K.O. Gateway с MIME application/vnd.android.package-archive."""
+    return _binary_response(APK_PATH, APK_MEDIA_TYPE, APK_NAME)
+
+
+@router.get("/download/windows", include_in_schema=False)
+async def download_windows() -> FileResponse:
+    """Windows-сборка архивом: MIME application/zip + attachment."""
+    return _binary_response(WINDOWS_ZIP_PATH, "application/zip", WINDOWS_ZIP_NAME)
 
 
 @router.get("/download", include_in_schema=False)

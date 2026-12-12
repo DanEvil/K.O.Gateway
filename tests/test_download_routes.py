@@ -1,0 +1,53 @@
+"""Тесты выдачи клиентов: APK/Windows отдаются вложением, iOS — App Store и TestFlight."""
+from pathlib import Path
+
+import pytest
+from fastapi.exceptions import HTTPException
+
+from app.web.routes import api_client, pages
+
+
+class _Req:
+    """Минимальный Request для _app_links: нужен только base_url."""
+
+    base_url = "https://auth.ko-gateway.ru/"
+    headers = {}
+
+
+async def test_download_apk_is_attachment_with_android_mime():
+    response = await pages.download_apk()
+    headers = {k.lower(): v for k, v in response.headers.items()}
+
+    assert response.media_type == "application/vnd.android.package-archive"
+    assert headers["content-disposition"] == 'attachment; filename="KOGateway-arm64-v8a.apk"'
+    assert headers["x-content-type-options"] == "nosniff"
+    assert Path(pages.APK_PATH).stat().st_size > 0
+
+
+async def test_download_windows_is_attachment_zip():
+    response = await pages.download_windows()
+    headers = {k.lower(): v for k, v in response.headers.items()}
+
+    assert response.media_type == "application/zip"
+    assert headers["content-disposition"] == 'attachment; filename="KOGateway-Windows.zip"'
+
+
+async def test_download_apk_missing_file_is_404(monkeypatch, tmp_path):
+    monkeypatch.setattr(pages, "APK_PATH", tmp_path / "missing.apk")
+
+    with pytest.raises(HTTPException) as exc:
+        await pages.download_apk()
+
+    assert exc.value.status_code == 404
+
+
+def test_app_links_use_download_endpoints_and_app_store():
+    apps = api_client._app_links(_Req())
+
+    assert apps["android"].endswith("/download/apk")
+    assert apps["windows"].endswith("/download/windows")
+    assert apps["ios_happ"].startswith("https://apps.apple.com/")
+    assert "happ" in apps["ios_happ"].lower()
+    assert apps["ios_openflux"].startswith("https://testflight.apple.com/join/")
+    # Ссылка на сам TestFlight в App Store остаётся только как справочная.
+    assert apps["ios_testflight"].startswith("https://apps.apple.com/")

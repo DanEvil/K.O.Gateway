@@ -257,7 +257,7 @@ a.secondary{{background:#232833;border:1px solid #323947}}
 </style></head><body>
 <div class="card"><h1>{brand}</h1><p>Прямое скачивание приложения и инструкции — без Telegram.</p>
 <p class="meta">Версия {html.escape(version)} · ARM64 · {html.escape(size)}</p>
-<a class="btn" href="/static/downloads/{ANDROID_APK_NAME}" download>📱 Скачать {brand} ({html.escape(size)})</a>
+<a class="btn" href="/download/apk" download>📱 Скачать {brand} ({html.escape(size)})</a>
 <a class="btn secondary" href="/instruction">Инструкции для Android / iPhone</a></div>
 <div class="card"><h3>Что нового в {html.escape(version)}</h3>
 <ul>
@@ -274,14 +274,15 @@ a.secondary{{background:#232833;border:1px solid #323947}}
 <li>Подписки и настройки сохранятся автоматически.</li>
 </ol>
 <p class="meta">Если ранее стояла тестовая сборка, удалите её перед установкой релиза.</p>
-<a class="btn" href="/static/downloads/{ANDROID_APK_NAME}" download>📲 Скачать {brand} (.apk)</a></div>
+<a class="btn" href="/download/apk" download>📲 Скачать {brand} (.apk)</a></div>
 <div class="card"><h3>Android — 3 шага установки</h3>
 <ol>
 <li>Скачайте APK и разрешите установку из этого источника.</li>
 <li>Откройте приложение и добавьте ссылку подписки из кабинета.</li>
 <li>Нажмите «Подключить» — профили загрузятся автоматически.</li>
 </ol></div>
-<div class="card"><h3>iPhone</h3><p>Установите TestFlight и примите приглашение OpenFlux; ссылку подписки добавьте в Happ или sing-box.</p>
+<div class="card"><h3>iPhone</h3><p>Поставьте Happ из App Store (основной клиент). OpenFlux — по приглашению TestFlight. Ссылку подписки из кабинета добавьте в клиент.</p>
+<a class="btn" href="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215" target="_blank" rel="noopener">Happ в App Store</a>
 <a class="btn secondary" href="https://testflight.apple.com/join/BwnAcdus" target="_blank" rel="noopener">Приглашение OpenFlux (TestFlight)</a></div>
 </body></html>"""
     return HTMLResponse(page)

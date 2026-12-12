@@ -138,6 +138,11 @@ APP_ANDROID_URL = os.getenv(
     "APP_ANDROID_URL",
     "/static/downloads/KOGateway-arm64-v8a.apk",
 ).strip()
+# Основной iOS-клиент — Happ из App Store (бесплатный, читает VLESS/подписку).
+APP_IOS_HAPP_URL = os.getenv(
+    "APP_IOS_HAPP_URL",
+    "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
+).strip()
 APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
 APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
 # K.O. Gateway для iOS (собственный WDTT-движок). Пусто = сборка по приглашению.

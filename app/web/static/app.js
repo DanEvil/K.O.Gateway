@@ -365,20 +365,35 @@
       </div>
     ` : '';
 
+    const apps = me.apps || {};
+    const apkUrl = apps.android || '/download/apk';
+    const winUrl = apps.windows || '/download/windows';
+    const happUrl = apps.ios_happ || 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215';
+    const openfluxUrl = apps.ios_openflux || 'https://testflight.apple.com/join/BwnAcdus';
+    const iosKoUrl = apps.ios_kogateway || '';
+
     const appsHtml = `
       <div class="card">
         <h3>📱 Скачать клиенты</h3>
         <div class="app-grid">
-          <a class="app-card" href="/static/downloads/KOGateway-arm64-v8a.apk" download>
+          <a class="app-card" href="${esc(apkUrl)}" download>
             <span class="app-ico">🤖</span><span>Android (APK)</span><span class="app-sub">KOGateway + AIVPN</span>
           </a>
-          <a class="app-card" href="https://apps.apple.com/app/testflight/id899247664" target="_blank" rel="noopener">
-            <span class="app-ico">🍎</span><span>iOS — Happ</span><span class="app-sub">App Store / TestFlight</span>
+          <a class="app-card" href="${esc(happUrl)}" target="_blank" rel="noopener">
+            <span class="app-ico">🍎</span><span>iOS — Happ</span><span class="app-sub">App Store</span>
           </a>
-          <a class="app-card" href="/static/downloads/KOGateway-Windows.zip" download>
+          <a class="app-card" href="${esc(openfluxUrl)}" target="_blank" rel="noopener">
+            <span class="app-ico">🧪</span><span>iOS — OpenFlux</span><span class="app-sub">TestFlight</span>
+          </a>
+          ${iosKoUrl ? `
+          <a class="app-card" href="${esc(iosKoUrl)}" target="_blank" rel="noopener">
+            <span class="app-ico">📲</span><span>iOS — K.O. Gateway</span><span class="app-sub">Сборка по приглашению</span>
+          </a>` : ''}
+          <a class="app-card" href="${esc(winUrl)}" download>
             <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">PWDTT / AIVPN (zip)</span>
           </a>
         </div>
+        <p class="note">Android: скачайте APK и разрешите установку из этого источника. iPhone: сначала поставьте клиент из App Store, потом подключите ключ.</p>
       </div>
     `;
 

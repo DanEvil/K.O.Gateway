@@ -124,7 +124,8 @@ async def test_download_page_windows_block_and_aivpn_spoiler():
     assert resp.status_code == 200
     body = resp.text
     assert "Hiddify-Windows-Setup.exe" in body
-    assert "KOGateway-Windows.zip" in body
+    assert 'href="/download/windows"' in body
+    assert 'href="/download/apk"' in body
     assert "<details" in body
     assert "aivpn-windows.zip" not in body
 
