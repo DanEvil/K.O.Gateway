@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import ipaddress
 import json
@@ -32,6 +33,81 @@ log = logging.getLogger(__name__)
 
 SUB_CACHE_TTL = 600
 MAX_CUSTOM_DOMAINS = 20
+
+
+def _wdtt_hash_pieces(value: str) -> list[str]:
+    """Кусочки VK-хэша: пустые и плейсхолдер панели ``VK_HASH`` отбрасываем."""
+    out: list[str] = []
+    for piece in str(value or "").split(","):
+        piece = piece.strip()
+        if piece and piece.upper() != "VK_HASH":
+            out.append(piece)
+    return out
+
+
+def _wdtt_link_body(link: str) -> tuple[str, str, str] | None:
+    """Разделить ``wdtt://`` на тело, фрагмент и признак наличия ``#``."""
+    text = str(link or "").strip()
+    if not text.startswith("wdtt://"):
+        return None
+    body, sep, name = text[len("wdtt://"):].partition("#")
+    body = body.strip()
+    return (body, sep, name) if body else None
+
+
+def _wdtt_link_hashes(link: str) -> list[str]:
+    """Реальные VK-хэши из wdtt:// ссылки (colon-формат панели или base64 JSON).
+
+    Colon-формат встречается в двух нарезках — с raw-портом и без, — поэтому
+    хэш всегда берём как последнее поле перед ``#``. Для base64 смотрим ключ
+    ``hash``. Ошибки разбора не поднимаем: пустой список = «хэшей нет».
+    """
+    split = _wdtt_link_body(link)
+    if split is None:
+        return []
+    body, _sep, _name = split
+    if ":" in body:
+        return _wdtt_hash_pieces(body.split(":")[-1])
+    try:
+        raw = base64.b64decode(body + "=" * (-len(body) % 4)).decode("utf-8")
+        payload = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    return _wdtt_hash_pieces(str(payload.get("hash") or ""))
+
+
+def _wdtt_link_with_hashes(link: str, hashes: list[str] | str) -> str:
+    """Подставить выданные VK-хэши в wdtt:// ссылку, сохранив фрагмент."""
+    cleaned = (
+        _wdtt_hash_pieces(",".join(hashes))
+        if isinstance(hashes, (list, tuple))
+        else _wdtt_hash_pieces(str(hashes))
+    )
+    split = _wdtt_link_body(link)
+    if not cleaned or split is None:
+        return link
+    body, sep, name = split
+    if ":" in body:
+        fields = body.split(":")
+        if len(fields) < 6:
+            return link
+        fields[-1] = ",".join(cleaned)
+        out = "wdtt://" + ":".join(fields)
+        return out + ("#" + name if sep else "")
+    try:
+        raw = base64.b64decode(body + "=" * (-len(body) % 4)).decode("utf-8")
+        payload = json.loads(raw)
+    except Exception:
+        return link
+    if not isinstance(payload, dict):
+        return link
+    payload["hash"] = ",".join(cleaned)
+    encoded = base64.b64encode(
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).decode("ascii")
+    return "wdtt://" + encoded + ("#" + name if sep else "")
 
 # Системные проверки сети: ОС обязана получать их напрямую, иначе при
 # включённых белых списках она решает, что мобильный интернет мёртв,
@@ -1866,7 +1942,7 @@ class SubGenerator:
         body = build_smart_subscription(
             platform, config.BRAND_NAME, user=user, excluded=excluded,
             cloud_host=cloud_host, ranked_servers=ranked_servers, server=server_row,
-            wdtt_link=wdtt_link, openflux_link=openflux_link,
+            openflux_link=openflux_link,
         )
         async with _validate_gate():
             valid = await asyncio.to_thread(validate_config, body)

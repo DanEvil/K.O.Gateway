@@ -1,6 +1,7 @@
 """WDTT restored in the smart subscription, and /s/{token} under a 100-client burst."""
 
 import asyncio
+import base64
 import json
 import time
 from datetime import datetime
@@ -247,8 +248,15 @@ async def test_hundred_clients_burst(monkeypatch):
     assert all(r.status_code == 200 for r in responses)
     for index, response in enumerate(responses):
         profile = json.loads(response.text)
-        wdtt = next(o for o in profile["outbounds"] if o["type"] == "wdttplus")
-        assert wdtt["password"] == f"pw-{index}"
+        # WDTT-ссылка больше не outbound в профиле: она едет в заголовке
+        # X-WDTT-Link (base64url без padding) и содержит пароль пользователя.
+        assert not any(o.get("type") == "wdttplus" for o in profile["outbounds"])
+        header = response.headers.get("x-wdtt-link", "")
+        assert header, f"no X-WDTT-Link for request {index}"
+        padded = header + "=" * (-len(header) % 4)
+        decoded = base64.urlsafe_b64decode(padded).decode("utf-8")
+        assert decoded.startswith("wdtt://")
+        assert f":{f'pw-{index}'}:" in decoded
     assert elapsed < 30, f"burst took {elapsed:.1f}s"
 
 # ---------------------------------------------------------------------------

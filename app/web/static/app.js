@@ -397,6 +397,16 @@
       </div>
     `;
 
+    const connectUrl = me.links && me.links.unified;
+    const connectHtml = (isSubActive && connectUrl) ? `
+      <div class="card">
+        <h3>⚡ Подключение</h3>
+        <p>Один тап: откроем клиент и добавим туда вашу подписку.</p>
+        <a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть приложение и добавить подписку</a>
+        <p class="note">Android — K.O. Gateway, iPhone — Happ, Windows — Hiddify. Если приложение не открылось, на странице будут кнопки и ссылка для копирования.</p>
+      </div>
+    ` : '';
+
     const plansHtml = `
       <div class="card">
         <h3>💳 Тарифы и продление</h3>
@@ -438,7 +448,7 @@
         <div class="hero-sub">Активна до ${fmtDate(me.expires_at)} · ${days}</div>
         <span class="badge ${isSubActive ? 'ok' : 'err'}">${isSubActive ? '● Активна' : '● Не активна'}</span>
       </div>` +
-      appsHtml + plansHtml + keysHtml + whiteListHtml +
+      appsHtml + connectHtml + plansHtml + keysHtml + whiteListHtml +
       `<div class="card">
         <h3>👥 Реферальная программа</h3>
         <p>Пригласите друга — получите бонусные дни.</p>

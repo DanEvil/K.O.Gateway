@@ -136,7 +136,7 @@ BRAND_NAME = os.getenv("BRAND_NAME", "K.O. Gateway").strip()
 # SITE_URL в app_android_url().
 APP_ANDROID_URL = os.getenv(
     "APP_ANDROID_URL",
-    "/static/downloads/KOGateway-arm64-v8a.apk",
+    "/download/apk",
 ).strip()
 # Основной iOS-клиент — Happ из App Store (бесплатный, читает VLESS/подписку).
 APP_IOS_HAPP_URL = os.getenv(

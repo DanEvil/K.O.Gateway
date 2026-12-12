@@ -21,6 +21,7 @@ import urllib.parse
 """
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import html
@@ -67,7 +68,7 @@ BRAND = os.getenv("BRAND_NAME", "K.O. Gateway").strip()
 BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "").strip()
 APP_ANDROID_URL = os.getenv(
     "APP_ANDROID_URL",
-    "/static/downloads/KOGateway-arm64-v8a.apk",
+    "/download/apk",
 ).strip()
 APP_IOS_TESTFLIGHT_URL = os.getenv("APP_IOS_TESTFLIGHT_URL", "https://apps.apple.com/app/testflight/id899247664").strip()
 APP_IOS_JOIN_URL = os.getenv("APP_IOS_JOIN_URL", "https://testflight.apple.com/join/BwnAcdus").strip()
@@ -1640,21 +1641,46 @@ def _connect_url_for(token: str) -> str:
     return f"{base}/connect/{token}" if base else f"/connect/{token}"
 
 
+def _addsub_payload(sub_url: str, name: str) -> str:
+    """Пейлоад для ``rawline://addsub/<...>`` и ``happ://addsub/<...>``.
+
+    Клиент декодирует base64 и режет по первому ``#``: слева URL подписки,
+    справа имя профиля. Алфавит стандартный, но результат процент-кодируется,
+    чтобы ``/``, ``+`` и ``=`` не ломали разбор URI на стороне приложения.
+    """
+    raw = f"{sub_url}#{name}".encode("utf-8")
+    return urllib.parse.quote(base64.b64encode(raw).decode("ascii"), safe="")
+
+
 async def handle_connect(request: web.Request) -> web.Response:
     """GET /connect/{token} — умная страница автоимпорта подписки.
 
-    Определяет устройство по User-Agent на клиенте и делает авторедирект:
-    Android -> kogateway://import?url=..., iPhone/iPad -> happ://add/{url}.
+    Определяет устройство по User-Agent на клиенте и делает авторедирект
+    в deep-link, который добавляет подписку одним тапом:
+    Android -> rawline://addsub/<base64(url#name)> (K.O. Gateway),
+    iPhone/iPad -> happ://addsub/<base64(url#name)> (Happ).
     Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
     """
     from urllib.parse import quote
     token = (request.match_info.get("token") or "").strip()
     if not token or not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
         return web.Response(status=404, text="Подписка не найдена")
-    sub_url = _sub_url_for(quote(token, safe=""))
-    connect_url = _connect_url_for(quote(token, safe=""))
+    token_q = quote(token, safe="")
+    base = _public_base()
+    if not base:
+        # Без SUB_DOMAIN/SITE_URL берём хост запроса: ссылка в deep-link
+        # обязана быть абсолютной, иначе приложение её не импортирует.
+        base = f"{request.url.scheme}://{request.url.host}"
+        if request.url.port and request.url.port not in (80, 443):
+            base = f"{base}:{request.url.port}"
+    sub_url = f"{base}/s/{token_q}"
+    connect_url = f"{base}/connect/{token_q}"
     brand = html.escape(BRAND or "K.O. Gateway")
     sub_esc = html.escape(sub_url)
+    profile_name = f"K.O. Gateway {token[:6]}"
+    addsub = _addsub_payload(sub_url, profile_name)
+    app_deep = f"rawline://addsub/{addsub}"
+    happ_deep = f"happ://addsub/{addsub}"
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1683,7 +1709,7 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
 <h1>⚡ Подключение в 1 клик</h1>
 <p class="sub" id="suburl">{sub_esc}</p>
 <div id="btns"></div>
-<p class="note">Все оплаченные дни сохраняются. Если автоимпорт не сработал — выберите кнопку вручную.</p>
+<p class="note">Открываем приложение автоматически и сразу добавляем подписку. Если браузер спросит разрешение — подтвердите. Все оплаченные дни сохраняются; ниже есть запасные кнопки.</p>
 </div>
 <script>
 (function() {{
@@ -1696,19 +1722,22 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
   var isAndroid = /Android|Rawline|KOGateway/i.test(ua);
   var isWindows = /Windows NT|Win64|WOW64|v2rayN|Nekoray|Clash|Hiddify/i.test(ua);
   var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
-  var deep = isIOS
-    ? 'happ://add/' + subUrl
-    : isWindows
-      ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
-      : 'kogateway://import?url=' + encodeURIComponent(subUrl);
+  var appDeep = {json.dumps(app_deep)};
+  var happDeep = {json.dumps(happ_deep)};
+  var deep = isWindows
+    ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
+    : isIOS
+      ? happDeep
+      : appDeep;
   var btns = [];
   if (isAndroid) {{
-    btns.push(['⚡ Открыть в K.O. Gateway', deep, 'primary']);
+    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
+    btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
     btns.push(['🛡 AIVPN включится в приложении на ноде с AIVPN', '#', 'note']);
   }} else if (isIOS) {{
-    btns.push(['⚡ Добавить в Happ', 'happ://add/' + subUrl, 'primary']);
+    btns.push(['⚡ Добавить подписку в Happ', happDeep, 'primary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 OpenFlux (TestFlight) — резерв при белых списках', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
@@ -1717,7 +1746,8 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
   }} else {{
-    btns.push(['⚡ Открыть в K.O. Gateway', deep, 'primary']);
+    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
+    btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
   }}
   function renderBtns(list) {{
@@ -1759,9 +1789,11 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
     var el = e.target.closest('[data-copy]');
     if (el && navigator.clipboard) navigator.clipboard.writeText(el.getAttribute('data-copy'));
   }});
-  // iOS не уводим в Happ автоматически: там три равноправных варианта
-  // (Happ / OpenFlux / WDTT в K.O. Gateway), выбор остаётся за пользователем.
-  if (!isIOS) setTimeout(function() {{ try {{ window.location.href = deep; }} catch (e) {{}} }}, 400);
+  // Открываем клиент сразу: на Android это K.O. Gateway (rawline://addsub),
+  // на iOS — Happ (happ://addsub). Обе схемы несут base64 с URL подписки
+  // и именем профиля, поэтому приложение добавляет подписку без диалогов.
+  // Если система заблокирует переход без жеста — ниже остаются кнопки.
+  setTimeout(function() {{ try {{ window.location.href = deep; }} catch (e) {{}} }}, 400);
 }})();
 </script>
 </body></html>"""
@@ -1779,11 +1811,21 @@ async def handle_connect_links(request: web.Request) -> web.Response:
     if not token or not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
         return web.json_response({"error": "not found"}, status=404)
     customer = await get_customer_by_subscription_token(token)
+    base = _public_base()
+    if not base:
+        base = f"{request.url.scheme}://{request.url.host}"
+        if request.url.port and request.url.port not in (80, 443):
+            base = f"{base}:{request.url.port}"
+    sub_url = f"{base}/s/{token}"
+    addsub = _addsub_payload(sub_url, f"K.O. Gateway {token[:6]}")
     payload = {
         "wdtt_ios": "",
         "wdtt_android": "",
         "openflux": "",
         "apk": APP_ANDROID_URL,
+        "addsub": f"rawline://addsub/{addsub}",
+        "addsub_happ": f"happ://addsub/{addsub}",
+        "sub_url": sub_url,
         "ios_kogateway": (config.APP_IOS_KOGATEWAY_URL or "").strip(),
         "happ_store": "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
         "openflux_join": APP_IOS_JOIN_URL,

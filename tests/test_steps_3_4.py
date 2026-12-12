@@ -144,13 +144,29 @@ async def test_connect_page_safe_and_deeplinks():
     assert ok.status == 200
     assert bad.status == 404
     text = ok.text
-    assert "kogateway://import?url=" in text
-    assert "KOGateway-arm64-v8a.apk" in text
+    assert "rawline://addsub/" in text
+    assert "happ://addsub/" in text
+    assert "kogateway://import?url=" not in text
+    assert "/download/apk" in text
     assert "testflight.apple.com/join" in text
     assert "/connect/' + encodeURIComponent(token) + '/links" in text
     assert "setTimeout" in text and "400" in text
     assert "<script>alert" not in text
     assert "/s/abc123-XYZ_" in text
+
+
+def test_addsub_payload_roundtrip():
+    """addsub-пейлоад: base64(url#name), без /, +, = в URL приложения."""
+    import base64
+    import urllib.parse
+
+    from app.web.routes.subscriptions import _addsub_payload
+
+    payload = _addsub_payload("https://sub.example.com/s/tok", "K.O. Gateway tok123")
+    decoded = base64.b64decode(urllib.parse.unquote(payload)).decode("utf-8")
+    assert decoded == "https://sub.example.com/s/tok#K.O. Gateway tok123"
+    for ch in "/+=":
+        assert ch not in payload
 
 
 async def test_api_v1_me_has_connect_fields(monkeypatch):
