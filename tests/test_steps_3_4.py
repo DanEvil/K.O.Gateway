@@ -151,6 +151,11 @@ async def test_connect_page_safe_and_deeplinks(monkeypatch):
     assert "/download/apk" in text
     assert "/connect/' + encodeURIComponent(token) + '/links" in text
     assert "setTimeout" in text and "400" in text
+    assert "📲 Подключить на iPhone (WDTT)" in text
+    assert "d.wdtt_ios_deep" in text
+    # Ключ вручную на iOS не показываем: сервер добавляет сама кнопка wdtt://
+    # (ручной ключ остаётся только аварийным путём, если панель не ответила).
+    assert "isIOS && d.wdtt_ios_deep ? '' :" in text
     assert "<script>alert" not in text
     assert "/s/abc123-XYZ_" in text
 

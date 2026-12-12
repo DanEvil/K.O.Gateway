@@ -59,6 +59,26 @@ def test_wdtt_windows_link_fills_zero_local_port():
     assert sg._wdtt_windows_link("garbage") == "garbage"
 
 
+def test_wdtt_link_with_name_sets_server_name_fragment():
+    """Имя сервера для VK Turn Proxy живёт во фрагменте ``#…``."""
+    from urllib.parse import unquote
+
+    raw = "wdtt://1.2.3.4:56000:56001:9000:pw:h1,h2"
+    out = sg.wdtt_link_with_name(raw, "K.O. Gateway 1a2b3c")
+    body, sep, name = out[len("wdtt://"):].partition("#")
+    assert sep == "#"
+    assert body == "1.2.3.4:56000:56001:9000:pw:h1,h2"
+    assert unquote(name) == "K.O. Gateway 1a2b3c"
+    # Пустое имя не плодит «#» и не трогает поля.
+    assert sg.wdtt_link_with_name(raw, "   ") == raw
+    # Панельное имя перекрывается нашим, а не дублируется.
+    assert (
+        sg.wdtt_link_with_name("wdtt://1.2.3.4:56000:56001:9000:pw:h1#Old", "New")
+        == "wdtt://1.2.3.4:56000:56001:9000:pw:h1#New"
+    )
+    assert sg.wdtt_link_with_name("garbage", "New") == "garbage"
+
+
 def test_wdtt_outbound_from_colon_link():
     out = sg._wdtt_outbound_from_link(
         "wdtt://1.2.3.4:56000:56001:9000:user%2Fpass:h1,h2#WDTT"

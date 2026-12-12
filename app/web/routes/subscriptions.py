@@ -1728,16 +1728,21 @@ details.key summary::-webkit-details-marker{{display:none}}
   var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
   var appDeep = {json.dumps(app_deep)};
   var iosApp = {json.dumps(ios_app_url)};
+  // iOS: клиент по умолчанию — VK Turn Proxy (схема wdtt://). Ссылку ждём
+  // из /links: панель отдаёт готовый ключ с VK-хешами, и только он добавляет
+  // сервер в приложение одним тапом. rawline:// оставляем на случай, если
+  // стоит сборка K.O. Gateway.
   var deep = isWindows
     ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
-    : appDeep;
+    : (isIOS ? '' : appDeep);
   var btns = [];
   if (isAndroid) {{
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
   }} else if (isIOS) {{
-    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
+    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'secondary']);
     if (iosApp) btns.push(['📲 K.O. Gateway для iOS', iosApp, 'secondary']);
+    btns.push(['Подключение идёт через VK Turn Proxy: кнопка ниже добавляет сервер в приложение одним тапом.', '', 'note']);
   }} else if (isWindows) {{
     btns.push(['⚡ Импортировать в Hiddify', deep, 'primary']);
     btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
@@ -1782,7 +1787,10 @@ details.key summary::-webkit-details-marker{{display:none}}
       if (!d) return;
       var extra = [];
       if (isIOS) {{
-        if (d.wdtt_ios) extra.push(['🧩 Скопировать ключ WDTT (K.O. Gateway iOS)', 'copy:' + d.wdtt_ios, 'secondary']);
+        // wdtt://… с фрагментом-именем: vk-turn-proxy-ios покажет
+        // «Import Connection Link?» → Import → сервер появится в списке
+        // и сразу станет активным. Это и есть «подключить одним тапом».
+        if (d.wdtt_ios_deep) extra.push(['📲 Подключить на iPhone (WDTT)', d.wdtt_ios_deep, 'primary']);
         if (d.ios_kogateway) extra.push(['📲 K.O. Gateway для iOS', d.ios_kogateway, 'secondary']);
       }} else if (isAndroid) {{
         if (d.wdtt_android) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_android, 'secondary']);
@@ -1791,12 +1799,12 @@ details.key summary::-webkit-details-marker{{display:none}}
       }} else {{
         if (d.wdtt_windows) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_windows, 'secondary']);
       }}
-      if (extra.length) renderBtns(btns.concat(extra));
-      // Ключ показываем текстом: на десктопе кнопки «Открыть приложение»
-      // может не быть, а скопировать ссылку вручную нужно всегда.
+      if (extra.length) renderBtns(isIOS ? extra.concat(btns) : btns.concat(extra));
+      // Ключ показываем текстом только там, где он нужен для ручного импорта:
+      // на iOS сервер добавляется кнопкой wdtt://, ключ вручную не копируют.
       var wdttKey = isAndroid
         ? (d.wdtt_android || d.wdtt_windows)
-        : (d.wdtt_ios || d.wdtt_windows);
+        : (isIOS && d.wdtt_ios_deep ? '' : (d.wdtt_ios || d.wdtt_windows));
       if (wdttKey) {{
         var det = document.createElement('details');
         det.className = 'key';
@@ -1858,6 +1866,7 @@ async def handle_connect_links(request: web.Request) -> web.Response:
     addsub = _addsub_payload(sub_url, profile_name)
     payload = {
         "wdtt_ios": "",
+        "wdtt_ios_deep": "",
         "wdtt_android": "",
         "wdtt_windows": "",
         "apk": APP_ANDROID_URL,
@@ -1887,6 +1896,18 @@ async def handle_connect_links(request: web.Request) -> web.Response:
             )
         except Exception as exc:
             log.debug("connect links: panel unavailable for %s: %s", token[:8], exc)
+    if payload["wdtt_ios"]:
+        # Кнопка «Подключить на iPhone (WDTT)»: wdtt:// с именем сервера во
+        # фрагменте. vk-turn-proxy-ios добавляет его как новый сервер и делает
+        # активным (BackupManager.parseWdttLink + ConnectionLinkPrompt.apply).
+        try:
+            from app.services.sub_generator import wdtt_link_with_name
+
+            payload["wdtt_ios_deep"] = wdtt_link_with_name(
+                payload["wdtt_ios"], f"{BRAND} {token[:6]}"
+            )
+        except Exception as exc:
+            log.debug("connect links: ios deep link failed for %s: %s", token[:8], exc)
     if payload["apk"].startswith("/"):
         payload["apk"] = f"{base}{payload['apk']}"
     return web.json_response(payload)

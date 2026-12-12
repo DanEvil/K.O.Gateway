@@ -154,6 +154,27 @@ def _wdtt_windows_link(link: str) -> str:
     return out + ("#" + name if sep else "")
 
 
+WDTT_SERVER_NAME_MAX = 64
+
+
+def wdtt_link_with_name(link: str, name: str) -> str:
+    """Подписать ``wdtt://`` ссылку именем сервера (фрагмент ``#…``).
+
+    vk-turn-proxy-ios читает фрагмент как имя сервера, который создаётся при
+    импорте (``ConnectionLinkFragment``): имя процент-декодируется, чистится
+    от управляющих символов и режется по 64 символам. Без фрагмента клиент
+    назовёт сервер «ServerN», а в списке должно стоять наше имя.
+    """
+    split = _wdtt_link_body(link)
+    if split is None:
+        return link
+    clean = " ".join(str(name or "").split())[:WDTT_SERVER_NAME_MAX].strip()
+    if not clean:
+        return link
+    body, _sep, _old = split
+    return "wdtt://" + body + "#" + quote(clean, safe="")
+
+
 def wdtt_obfs_mode() -> str:
     """Wire mask for the WDTT link: ``video`` (PT 96) or ``audio`` (PT 111)."""
     value = str(getattr(config, "WDTT_OBFS_MODE", "video") or "video").strip().lower()
