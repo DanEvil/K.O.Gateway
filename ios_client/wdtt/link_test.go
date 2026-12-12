@@ -27,6 +27,36 @@ func TestParseLinkBase64JSON(t *testing.T) {
 	if len(li.Hashes) != 1 || li.Hashes[0] != "h1" {
 		t.Fatalf("bad hashes: %+v", li)
 	}
+	if li.Obfs != "" || li.Workers != 0 {
+		t.Fatalf("defaults must stay empty: %+v", li)
+	}
+}
+
+func TestParseLinkBase64JSONCarriesObfsAndWorkers(t *testing.T) {
+	// {"ip":"10.0.0.5","dtls":"56000","raw":"56001","pass":"pw","hash":"h1","obfs":"video","workers":18}
+	link := "wdtt://eyJpcCI6IjEwLjAuMC41IiwiZHRscyI6IjU2MDAwIiwicmF3IjoiNTYwMDEiLCJwYXNzIjoicHciLCJoYXNoIjoiaDEiLCJvYmZzIjoidmlkZW8iLCJ3b3JrZXJzIjoxOH0="
+	li, err := parseLink(link)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if li.Obfs != "video" || li.Workers != 18 {
+		t.Fatalf("obfs=%q workers=%d", li.Obfs, li.Workers)
+	}
+	if li.RawPort != "56001" || li.Password != "pw" {
+		t.Fatalf("bad endpoints: %+v", li)
+	}
+}
+
+func TestParseLinkRejectsUnknownObfs(t *testing.T) {
+	// {"ip":"10.0.0.5","dtls":"56000","pass":"pw","hash":"h1","obfs":"opus"}
+	link := "wdtt://eyJpcCI6IjEwLjAuMC41IiwiZHRscyI6IjU2MDAwIiwicGFzcyI6InB3IiwiaGFzaCI6ImgxIiwib2JmcyI6Im9wdXMifQ=="
+	li, err := parseLink(link)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if li.Obfs != "" {
+		t.Fatalf("unknown obfs must be dropped, got %q", li.Obfs)
+	}
 }
 
 func TestParseLinkRejects(t *testing.T) {

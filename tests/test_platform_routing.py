@@ -99,8 +99,18 @@ async def test_resolve_wdtt_link_picks_platform_entry(monkeypatch):
     ios = await generator.resolve_wdtt_link(user, "ios")
     android = await generator.resolve_wdtt_link(user, "android")
     windows = await generator.resolve_wdtt_link(user, "windows")
-    assert ios == "wdtt://ios.example:56000:56001:9000:pw:h1"
-    assert android == "wdtt://android.example:56000:56001:9000:pw:h1,h2"
+    # iOS: base64-JSON того же шейпа, что читает ios_client/wdtt/link.go.
+    assert ios.startswith("wdtt://") and ":" not in ios[len("wdtt://"):]
+    ios_payload = json.loads(base64.b64decode(ios[len("wdtt://"):] + "=="))
+    assert ios_payload["ip"] == "ios.example"
+    assert ios_payload["dtls"] == "56000"
+    assert ios_payload["hash"] == "h1"
+    assert ios_payload["obfs"] == "video"
+    # Android: qWDTT query-форма — только она несёт obfs/workers в APK.
+    assert android.startswith("qwdtt://config?")
+    assert "peer=android.example%3A56000" in android
+    assert "hashes=h1%2Ch2" in android
+    assert "obfs=video" in android
     assert windows == ""
     # Platform-specific cache keys: iOS must not overwrite the Android entry.
     assert "wdtt:link:ios:pw" in generator.redis.values
@@ -149,7 +159,10 @@ async def test_smart_subscription_sends_wdtt_header_for_ios(monkeypatch):
     header = response.headers.get("x-wdtt-link")
     assert header and _decode_header(header) == "wdtt://9.9.9.9:56000:56001:9000:pw:h1#Тест"
     profile = json.loads(response.text)
-    assert "socks" in [o["type"] for o in profile["outbounds"]]
+    # WDTT на iOS едет заголовком, а не outbound'ом: движок поднимает туннель
+    # сам (ios_client/wdtt), поэтому в профиле остаются только sing-box плечи.
+    assert profile["outbounds"]
+    assert all(o["type"] in sg.STOCK_OUTBOUND_TYPES for o in profile["outbounds"])
 
 
 def test_ecosystem_android_points_at_own_apk(monkeypatch):

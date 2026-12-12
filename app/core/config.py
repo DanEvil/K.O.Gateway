@@ -116,6 +116,13 @@ WDTT_USERNAME = os.getenv("WDTT_USERNAME", "admin").strip()
 WDTT_PASSWORD = os.getenv("WDTT_PASSWORD", "wdtt").strip()
 WDTT_VERIFY_SSL = _as_bool("WDTT_VERIFY_SSL", False)
 WDTT_VK_HASH = os.getenv("WDTT_VK_HASH", "").strip()
+# Маска WDTT-трафика: "video" (RTP PT 96) или "audio" (PT 111). Обе стороны
+# принимают любой PT, поэтому переключение безопасно.
+WDTT_OBFS_MODE = os.getenv("WDTT_OBFS_MODE", "video").strip().lower()
+# Потоки на клиента: реальный рычаг скорости (9 — группа по умолчанию, 108 — потолок).
+WDTT_WORKERS = _as_int("WDTT_WORKERS", 9)
+# Порт RAW_DIRECT на узле панели. 0 = вычислить как DTLS+3 (56000 → 56003).
+WDTT_RAW_PORT = _as_int("WDTT_RAW_PORT", 0)
 
 # Мульти-сервер: лимит пользователей на одну панель WDTT (inbound max_users)
 SERVER_MAX_USERS = _as_int("SERVER_MAX_USERS", 100)

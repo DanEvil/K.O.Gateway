@@ -11,13 +11,17 @@ import (
 // linkInfo is the parsed `wdtt://` panel link.
 //
 // Colon form: wdtt://host:dtls:wg:local:password[:hash1,hash2][#name]
-// JSON form:  wdtt://<base64url(JSON {ip,dtls,pass,hash})>
+// JSON form:  wdtt://<base64url(JSON {ip,dtls,pass,hash,obfs,workers})>
 type linkInfo struct {
 	IP       string
 	DtlsPort string
 	RawPort  string
 	Password string
 	Hashes   []string
+	// Obfs is the wire mask ("video" | "audio"); empty means the caller's default.
+	Obfs string
+	// Workers is the parallel TURN session count; 0 means the caller's default.
+	Workers int
 }
 
 func parseLink(link string) (linkInfo, error) {
@@ -96,6 +100,15 @@ func parseLink(link string) (linkInfo, error) {
 			if t := strings.TrimSpace(x); t != "" {
 				li.Hashes = append(li.Hashes, t)
 			}
+		}
+	}
+	switch strings.ToLower(first("obfs", "obfs_mode")) {
+	case "video", "audio":
+		li.Obfs = strings.ToLower(first("obfs", "obfs_mode"))
+	}
+	if w := num("workers"); w != "" {
+		if n, err := strconv.Atoi(w); err == nil {
+			li.Workers = n
 		}
 	}
 	if li.IP == "" || li.DtlsPort == "" || li.Password == "" {

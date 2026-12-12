@@ -111,6 +111,152 @@ def _wdtt_link_with_hashes(link: str, hashes: list[str] | str) -> str:
     ).decode("ascii")
     return "wdtt://" + encoded + ("#" + name if sep else "")
 
+
+def wdtt_obfs_mode() -> str:
+    """Wire mask for the WDTT link: ``video`` (PT 96) or ``audio`` (PT 111)."""
+    value = str(getattr(config, "WDTT_OBFS_MODE", "video") or "video").strip().lower()
+    return value if value in ("audio", "video") else "video"
+
+
+def wdtt_workers() -> int:
+    """Parallel TURN sessions per client (real throughput knob)."""
+    try:
+        value = int(getattr(config, "WDTT_WORKERS", 9) or 9)
+    except (TypeError, ValueError):
+        value = 9
+    return max(1, min(value, 108))
+
+
+def _wdtt_link_parts(link: str) -> dict[str, str] | None:
+    """Разложить ``wdtt://`` ссылку (colon или base64 JSON) на поля."""
+    split = _wdtt_link_body(link)
+    if split is None:
+        return None
+    body = split[0]
+    if ":" in body:
+        fields = body.split(":")
+        if len(fields) < 5:
+            return None
+        return {
+            "ip": fields[0].strip(),
+            "dtls": fields[1].strip(),
+            "raw": fields[2].strip(),
+            "pass": unquote(fields[4].strip()),
+            "hash": fields[5].strip() if len(fields) > 5 else "",
+        }
+    try:
+        payload = json.loads(base64.b64decode(body + "=" * (-len(body) % 4)).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    def pick(*keys: str) -> str:
+        for key in keys:
+            value = payload.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
+        return ""
+
+    return {
+        "ip": pick("ip", "add", "server"),
+        "dtls": pick("dtls", "dtls_port", "server_port"),
+        "raw": pick("raw", "raw_port"),
+        "pass": pick("pass", "password", "id"),
+        "hash": pick("hash", "hashes", "vk_hash"),
+    }
+
+
+def _wdtt_link_as_json(link: str, extra: dict[str, Any] | None = None) -> str:
+    """Перевести ссылку в base64-JSON форму и добавить поля (obfs, workers)."""
+    parts = _wdtt_link_parts(link)
+    if parts is None:
+        return link
+    payload: dict[str, Any] = {
+        "ip": parts["ip"],
+        "dtls": parts["dtls"],
+        "raw": parts["raw"],
+        "pass": parts["pass"],
+        "hash": parts["hash"],
+    }
+    for key, value in (extra or {}).items():
+        if value not in (None, ""):
+            payload[key] = value
+    encoded = base64.b64encode(
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).decode("ascii")
+    split = _wdtt_link_body(link)
+    name = split[2] if split and split[1] else ""
+    return "wdtt://" + encoded + ("#" + name if name else "")
+
+
+# Qwdtt.MAX_HASHES в Rawline: больше шести хешей приложение отвергает.
+WDTT_MAX_HASHES = 6
+
+
+def _wdtt_raw_port(dtls: str) -> int:
+    """RAW-порт узла: ``raw_direct_port`` = DTLS+3 (56000 → 56003)."""
+    try:
+        configured = int(getattr(config, "WDTT_RAW_PORT", 0) or 0)
+    except (TypeError, ValueError):
+        configured = 0
+    if configured > 0:
+        return configured
+    try:
+        return int(dtls) + 3
+    except (TypeError, ValueError):
+        return 56003
+
+
+def _wdtt_qwdtt_link(link: str, obfs: str, workers: int) -> str:
+    """Android-импорт: ``qwdtt://config?...`` в формате экспорта Rawline.
+
+    Rawline читает ``obfs``/``workers`` только из query-формы; colon-форма
+    ``wdtt://`` их не несёт. ``mode=raw`` — проверенный на узле путь:
+    DTLS на 56000 плюс RAW на ``raw_direct_port`` (DTLS+3).
+    """
+    parts = _wdtt_link_parts(link)
+    if parts is None or not parts["ip"] or not parts["pass"]:
+        return link
+    split = _wdtt_link_body(link)
+    name = unquote(split[2]) if split and split[1] else ""
+    dtls = parts["dtls"] or "56000"
+    hashes = _wdtt_hash_pieces(parts["hash"])[:WDTT_MAX_HASHES]
+    query = [
+        ("peer", f"{parts['ip']}:{dtls}"),
+        ("pass", parts["pass"]),
+        ("hashes", ",".join(hashes)),
+        ("mode", "raw"),
+        ("raw_port", str(_wdtt_raw_port(dtls))),
+        ("workers", str(max(9, min(int(workers), 108)))),
+        ("obfs", obfs),
+        ("go_dns", "yandex"),
+        ("vk_anon_path", "vkcalls"),
+        ("captcha_mode", "auto"),
+        ("turn_tcp", "1"),
+    ]
+    if name:
+        query.append(("name", name))
+    body = "&".join(f"{key}={quote(str(value), safe='')}" for key, value in query)
+    return "qwdtt://config?" + body
+
+
+def wdtt_link_for_platform(link: str, platform: str) -> str:
+    """Преобразовать панельную ссылку под клиент платформы."""
+    if not str(link or "").startswith("wdtt://"):
+        return link
+    obfs = wdtt_obfs_mode()
+    workers = wdtt_workers()
+    if platform == "android":
+        # Без хешей qWDTT не собирается (privateConfig требует VK-хеши),
+        # поэтому оставляем рабочую colon-ссылку как есть.
+        parts = _wdtt_link_parts(link)
+        if not parts or not parts["hash"]:
+            return link
+        return _wdtt_qwdtt_link(link, obfs, workers)
+    return _wdtt_link_as_json(link, {"obfs": obfs, "workers": workers})
+
+
 # Системные проверки сети: ОС обязана получать их напрямую, иначе при
 # включённых белых списках она решает, что мобильный интернет мёртв,
 # и отключает передачу данных при активном туннеле.
@@ -1825,6 +1971,8 @@ class SubGenerator:
                 except Exception as exc:
                     log.debug("wdtt: проверка пула VK-токенов не удалась: %s", exc)
                 ttl = 120
+        if link and _wdtt_link_hashes(link):
+            link = wdtt_link_for_platform(link, platform)
         if link and self.redis is not None:
             try:
                 await self.redis.set(cache_key, link, ex=ttl)

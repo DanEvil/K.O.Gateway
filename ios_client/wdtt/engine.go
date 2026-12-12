@@ -24,6 +24,12 @@ const (
 	DefaultSocksAddr = "127.0.0.1:19001"
 
 	connectTimeout = 90 * time.Second
+
+	// defaultObfsMode masks WDTT as a video call (RTP PT 96); the server
+	// accepts both video and audio payload types.
+	defaultObfsMode = "video"
+	// defaultWorkers is one TURN group; more workers add parallel sessions.
+	defaultWorkers = 9
 )
 
 type dialer interface {
@@ -203,15 +209,23 @@ func linkHost(link string) string {
 
 func serve(ctx context.Context, li linkInfo, socksAddr string, ready chan<- error) error {
 	peer := net.JoinHostPort(li.IP, li.DtlsPort)
+	obfs := li.Obfs
+	if obfs == "" {
+		obfs = defaultObfsMode
+	}
+	workers := li.Workers
+	if workers <= 0 {
+		workers = defaultWorkers
+	}
 	cfg := core.Config{
 		PeerAddr:      peer,
 		Password:      li.Password,
 		Hashes:        li.Hashes,
 		Listen:        CoreListen,
 		DeviceID:      "kogateway-ios",
-		Workers:       4,
+		Workers:       workers,
 		MTU:           1280,
-		ObfsMode:      "audio",
+		ObfsMode:      obfs,
 		TunnelMode:    "raw",
 		TurnTransport: "tcp",
 		RawDirectPort: 0,
