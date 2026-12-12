@@ -394,33 +394,31 @@
     `;
 
     const connectUrl = me.links && me.links.unified;
-    const connectHtml = (isSubActive && connectUrl) ? `
+    const keyLabels = { unified: 'Ссылка подключения', subscription: 'Ссылка подписки', site: 'Сайт' };
+    const keysRows = (me.links && Object.keys(me.links).length) ?
+      Object.entries(me.links).map(([k, v]) =>
+        `<div class="row-key"><span class="k">${keyLabels[k] || k}</span><span class="v"><span class="link-text">${esc(v)}</span><span class="copy" data-copy="${esc(v)}">копировать</span></span></div>`
+      ).join('') :
+      '<p class="note">Ключи появятся после первого запроса подписки.</p>';
+
+    const connectHtml = `
       <div class="card">
-        <h3>⚡ Подключение</h3>
-        <p>Один тап: откроем клиент и добавим туда вашу подписку.</p>
-        <a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть приложение и добавить подписку</a>
-        <p class="note">Android — K.O. Gateway, iPhone — клиент WDTT, Windows — Hiddify/PWDTT. Если приложение не открылось, на странице будут кнопки и ссылка для копирования.</p>
+        <h3>⚡ Подключение в 1 клик</h3>
+        ${(isSubActive && connectUrl) ? `
+          <p>Один тап: откроем клиент и добавим туда вашу подписку.</p>
+          <a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть приложение и добавить подписку</a>
+          <p class="note">Android — K.O. Gateway, iPhone — клиент WDTT, Windows — Hiddify/PWDTT. Если приложение не открылось, на странице будут кнопки и ссылка для копирования.</p>
+        ` : '<p class="note">Подписка не активна — продлите тариф, чтобы подключиться в один клик.</p>'}
+        <div class="card-subhead">🔑 Ключи подключения</div>
+        ${keysRows}
       </div>
-    ` : '';
+    `;
 
     const plansHtml = `
       <div class="card">
         <h3>💳 Тарифы и продление</h3>
         <div class="plans-grid" id="plans-grid">Загрузка...</div>
         <p class="note">Оплата: ЮKassa (карта/СБП) и крипто-шлюз (CryptoBot / Heleket). После оплаты доступ выдаётся автоматически.</p>
-      </div>
-    `;
-
-    const keysHtml = `
-      <div class="card">
-        <h3>🔑 Ключи подключения</h3>
-        ${me.links && Object.keys(me.links).length ?
-          Object.entries(me.links).map(([k, v]) => {
-            const labels = { unified: 'Ссылка подключения', subscription: 'Ссылка подписки', site: 'Сайт' };
-            return `<div class="row-key"><span class="k">${labels[k] || k}</span><span class="v"><span class="link-text">${esc(v)}</span><span class="copy" data-copy="${esc(v)}">копировать</span></span></div>`;
-          }).join('') :
-          '<p class="note">Ключи появятся после первого запроса подписки.</p>'
-        }
       </div>
     `;
 
@@ -444,7 +442,7 @@
         <div class="hero-sub">Активна до ${fmtDate(me.expires_at)} · ${days}</div>
         <span class="badge ${isSubActive ? 'ok' : 'err'}">${isSubActive ? '● Активна' : '● Не активна'}</span>
       </div>` +
-      appsHtml + connectHtml + plansHtml + keysHtml + whiteListHtml +
+      appsHtml + connectHtml + plansHtml + whiteListHtml +
       `<div class="card">
         <h3>👥 Реферальная программа</h3>
         <p>Пригласите друга — получите бонусные дни.</p>
