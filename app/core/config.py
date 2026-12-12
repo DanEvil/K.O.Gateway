@@ -120,7 +120,7 @@ WDTT_VK_HASH = os.getenv("WDTT_VK_HASH", "").strip()
 # принимают любой PT, поэтому переключение безопасно.
 WDTT_OBFS_MODE = os.getenv("WDTT_OBFS_MODE", "video").strip().lower()
 # Потоки на клиента: реальный рычаг скорости (9 — группа по умолчанию, 108 — потолок).
-WDTT_WORKERS = _as_int("WDTT_WORKERS", 9)
+WDTT_WORKERS = _as_int("WDTT_WORKERS", 18)
 # Порт RAW_DIRECT на узле панели. 0 = вычислить как DTLS+3 (56000 → 56003).
 WDTT_RAW_PORT = _as_int("WDTT_RAW_PORT", 0)
 
