@@ -267,7 +267,7 @@ async def miniapp_handoff(
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse({"error": "bad json"}, status=400)
+        return JSONResponse({"error": "bad json"}, status_code=400)
 
     init_data = str(body.get("initData") or "")
     if not init_data:
