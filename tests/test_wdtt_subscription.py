@@ -123,6 +123,22 @@ def test_ios_subscription_routes_wdtt_through_loopback_socks():
     assert "1-wdtt" in urltest["outbounds"]
 
 
+def test_ios_subscription_with_wdtt_is_wdtt_only():
+    """iOS пока живёт только на WDTT: ни VLESS, ни CallBridge, ни резервов."""
+    body = sg.build_smart_subscription(
+        "ios", "K.O. Gateway", cfg=_Cfg(),
+        wdtt_link="wdtt://9.9.9.9:56000:56001:9000:pw:h1",
+    )
+    profile = json.loads(body)
+    urltest = next(o for o in profile["outbounds"] if o["type"] == "urltest")
+    assert urltest["outbounds"] == ["1-wdtt"]
+    tags = [o.get("tag") for o in profile["outbounds"]]
+    assert "reserve-manual" not in tags
+    types = {o["type"] for o in profile["outbounds"]}
+    assert types <= {"urltest", "socks", "direct"}, types
+    assert profile["route"]["final"] == "auto-select"
+
+
 def test_ios_subscription_without_link_has_no_socks_slot():
     body = sg.build_smart_subscription("ios", "K.O. Gateway", cfg=_Cfg())
     profile = json.loads(body)

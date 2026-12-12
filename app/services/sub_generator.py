@@ -1358,10 +1358,11 @@ def build_smart_subscription(
       2) MRTT + AIVPN — нативные ключи RawlineCore.aar.
       3) S3 Bypass + OpenFlux — fedarisha / openflux://v1/.
 
-    Приоритеты для iOS (Happ / sing-box / Streisand):
-      1) Чистая ссылка vless:// через CDN_HOST (отдаётся отдельно, не в sing-box JSON).
-      2) CallBridge_iOS_SOCKS — socks://127.0.0.1:1080 для связки с
-         whitelist-bypass-proxy.ipa.
+    Приоритеты для iOS (K.O. Gateway на движке WDTT):
+      1) WDTT через loopback-сокет движка (tag 1-wdtt) — единственный
+         канал в подписке; пользователь ничего не выбирает.
+      2) Без VK-хешей — аварийный набор (CallBridge / YC / Reality),
+         чтобы подписка не осталась пустой.
     """
     cfg = cfg or config
     excluded = excluded or set()
@@ -1371,6 +1372,10 @@ def build_smart_subscription(
     personal_uuid = str((user or {}).get("vless_uuid") or "").strip()
 
     primary_tags: list[str] = []
+    # iOS пока живёт только на WDTT: один канал в подписке, без ручного
+    # выбора. Флаг включается лишь когда есть реальные VK-хеши; без них
+    # оставляем аварийный набор, иначе подписка будет пустой.
+    wdtt_only = False
 
     if android:
         # ---------- Android: WDTT держит первый слот ----------
@@ -1417,28 +1422,32 @@ def build_smart_subscription(
             primary_tags.append("0-bs-entry")
 
     elif platform == "ios":
-        # ---------- iOS: основной канал — чистая vless:// ссылка через CDN ----------
-        # (отдаётся отдельно, не в sing-box JSON; см. api_miniapp.py)
-        # WDTT на iOS живёт за loopback-сокетом собственного движка приложения.
+        # ---------- iOS: основной и единственный канал — WDTT ----------
+        # Клиент на iPhone — K.O. Gateway на движке WDTT с маской видеозвонка.
+        # Остальные транспорты не кладём: пользователь не должен ничего
+        # выбирать, а лишние слоты только путают автовыбор.
         if wdtt_link and "wdtt" not in excluded and _wdtt_link_hashes(wdtt_link):
             socks = _wdtt_ios_socks()
             outbounds.append(socks)
             primary_tags.append(str(socks["tag"]))
-        # CallBridge_iOS_SOCKS — аварийный локальный шлюз для связки с ipa.
-        if "call_bridge" not in excluded:
-            cb_socks = _call_bridge_ios_socks_outbound(cfg)
-            if cb_socks:
-                outbounds.append(cb_socks)
-                primary_tags.append("CallBridge_iOS_SOCKS")
+            wdtt_only = True
 
-        # Yandex Serverless — резерв для iOS
-        yc_serverless = _yc_serverless_outbound(cfg)
-        if yc_serverless and "yc_serverless" not in excluded:
-            outbounds.append(yc_serverless)
-            primary_tags.append("0-yc-serverless")
+        if not wdtt_only:
+            # CallBridge_iOS_SOCKS — аварийный локальный шлюз для связки с ipa.
+            if "call_bridge" not in excluded:
+                cb_socks = _call_bridge_ios_socks_outbound(cfg)
+                if cb_socks:
+                    outbounds.append(cb_socks)
+                    primary_tags.append("CallBridge_iOS_SOCKS")
+
+            # Yandex Serverless — резерв для iOS
+            yc_serverless = _yc_serverless_outbound(cfg)
+            if yc_serverless and "yc_serverless" not in excluded:
+                outbounds.append(yc_serverless)
+                primary_tags.append("0-yc-serverless")
 
     # Geo-нода (ближайшая по GeoIP)
-    if ranked_servers and "vless_reality" not in excluded:
+    if not wdtt_only and ranked_servers and "vless_reality" not in excluded:
         geo_outbound = _geo_node_outbound(ranked_servers[0], cfg)
         if geo_outbound:
             outbounds.append(geo_outbound)
@@ -1447,25 +1456,26 @@ def build_smart_subscription(
     # Cloud Gateway (Yandex/VK Cloud)
     cloud_host = (cloud_host or _cfg_get(cfg, "CLOUD_GATEWAY_HOST", "")).strip()
     gateway = _cloud_gateway_outbound(cfg, cloud_host)
-    if gateway and "cloud_gateway" not in excluded:
+    if not wdtt_only and gateway and "cloud_gateway" not in excluded:
         outbounds.append(gateway)
         primary_tags.append("0-cloud-gateway")
 
     # VLESS Reality (основной NL)
-    if "vless_reality" not in excluded:
+    if not wdtt_only and "vless_reality" not in excluded:
         reality = _vless_reality("1-vless-reality", cfg)
         outbounds.append(reality)
         primary_tags.append("1-vless-reality")
 
     # Hysteria2
     hysteria2 = _hysteria2_outbound(cfg)
-    if hysteria2 and "hysteria2" not in excluded:
+    if not wdtt_only and hysteria2 and "hysteria2" not in excluded:
         outbounds.append(hysteria2)
         primary_tags.append("2-hysteria2")
 
     # VLESS XHTTP (линейный)
     if (
-        _cfg_get(cfg, "VLESS_XHTTP_ENABLED", False)
+        not wdtt_only
+        and _cfg_get(cfg, "VLESS_XHTTP_ENABLED", False)
         and _cfg_get(cfg, "VLESS_XHTTP_HOST", "")
         and "vless_xhttp" not in excluded
     ):
@@ -1474,42 +1484,43 @@ def build_smart_subscription(
         primary_tags.append(xhttp_tag)
 
     # RU Exit (только ручной выбор)
-    ru_exit = _ru_exit_outbound(cfg, personal_uuid)
+    ru_exit = None if wdtt_only else _ru_exit_outbound(cfg, personal_uuid)
     if ru_exit:
         outbounds.append(ru_exit)
 
     # ---------- reserve-manual ----------
     reserve_tags: list[str] = []
-    if ru_exit:
-        reserve_tags.append("4-ru-exit")
-    if android and "aivpn" not in excluded:
-        # AIVPN уже добавлен выше в primary_tags, не дублируем в reserve
-        pass
-    ws = None if "vless_ws" in excluded else _vless_ws("r-vless-ws", cfg)
-    if ws:
-        outbounds.append(ws)
-        reserve_tags.append(ws["tag"])
-        if not android:
-            primary_tags.append(ws["tag"])
-    for extra in _extra_outbounds(cfg):
-        outbounds.append(extra)
-        reserve_tags.append(str(extra["tag"]))
-    node = server or (ranked_servers[0] if ranked_servers else None)
-    for extra in _server_reserve_outbounds(node, cfg):
-        if any(item.get("tag") == extra["tag"] for item in outbounds):
-            continue
-        outbounds.append(extra)
-        reserve_tags.append(str(extra["tag"]))
+    if not wdtt_only:
+        if ru_exit:
+            reserve_tags.append("4-ru-exit")
+        if android and "aivpn" not in excluded:
+            # AIVPN уже добавлен выше в primary_tags, не дублируем в reserve
+            pass
+        ws = None if "vless_ws" in excluded else _vless_ws("r-vless-ws", cfg)
+        if ws:
+            outbounds.append(ws)
+            reserve_tags.append(ws["tag"])
+            if not android:
+                primary_tags.append(ws["tag"])
+        for extra in _extra_outbounds(cfg):
+            outbounds.append(extra)
+            reserve_tags.append(str(extra["tag"]))
+        node = server or (ranked_servers[0] if ranked_servers else None)
+        for extra in _server_reserve_outbounds(node, cfg):
+            if any(item.get("tag") == extra["tag"] for item in outbounds):
+                continue
+            outbounds.append(extra)
+            reserve_tags.append(str(extra["tag"]))
 
-    # reserve-manual: все дополнительные методы; direct — чтобы группа была всегда.
-    outbounds.append(
-        {
-            "type": "selector",
-            "tag": "reserve-manual",
-            "outbounds": reserve_tags or ["direct"],
-            "interrupt_exist_connections": False,
-        }
-    )
+        # reserve-manual: все дополнительные методы; direct — чтобы группа была всегда.
+        outbounds.append(
+            {
+                "type": "selector",
+                "tag": "reserve-manual",
+                "outbounds": reserve_tags or ["direct"],
+                "interrupt_exist_connections": False,
+            }
+        )
 
     if not primary_tags:
         log.warning("sub: все основные протоколы помечены down — отдаю аварийный Reality")
