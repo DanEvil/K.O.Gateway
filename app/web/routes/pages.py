@@ -292,10 +292,11 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
             )
             vk_note = (
                 '<p class="note" style="margin:12px 0 0">⚠️ VK отключил анонимный вход '
-                "в звонки. Перед подключением привяжите свой аккаунт VK в приложении: "
-                "«Лаборатория аккаунтов» → «Привязать аккаунт VK» (в других клиентах — "
-                "раздел VK/«Вход через VK»). Без этого WDTT покажет "
-                "«ссылка недействительна».</p>"
+                "в звонки. Перед подключением войдите в VK в приложении: на iOS — "
+                "<b>Settings → VK Account Auth → «Use VK account (cookie) auth» → "
+                "«Log in to VK…»</b>; на Android — «Лаборатория аккаунтов» → "
+                "«Привязать аккаунт VK». Без этого WDTT покажет "
+                "«anonymous calls are disabled» или «ссылка недействительна».</p>"
             )
             parts = []
             if key_win:
