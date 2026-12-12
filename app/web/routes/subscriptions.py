@@ -35,6 +35,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 
+import aiohttp
 from aiohttp import web
 
 from config import (
@@ -1642,7 +1643,7 @@ def _connect_url_for(token: str) -> str:
 
 
 def _addsub_payload(sub_url: str, name: str) -> str:
-    """Пейлоад для ``rawline://addsub/<...>`` и ``happ://addsub/<...>``.
+    """Пейлоад для ``rawline://addsub/<...>`` (K.O. Gateway / Rawline).
 
     Клиент декодирует base64 и режет по первому ``#``: слева URL подписки,
     справа имя профиля. Алфавит стандартный, но результат процент-кодируется,
@@ -1652,13 +1653,69 @@ def _addsub_payload(sub_url: str, name: str) -> str:
     return urllib.parse.quote(base64.b64encode(raw).decode("ascii"), safe="")
 
 
+# Happ iOS понимает только happ://crypt4|5 и happ://routing/* — на любое
+# другое действие (в том числе addsub) отвечает «Неизвестное действие
+# DeepLink». Официальный способ получить crypt5 — их API шифрования.
+HAPP_CRYPT_API = "https://crypto.happ.su/api-v2.php"
+HAPP_CRYPT_TTL = 6 * 3600
+HAPP_CRYPT_FAIL_TTL = 300
+_happ_crypt_cache: dict[str, tuple[float, str]] = {}
+
+
+async def _happ_crypt_link(sub_url: str, timeout: float = 3.5) -> str:
+    """``happ://crypt5/<...>`` для подписки — единственный рабочий deep link Happ.
+
+    Шифрование делает сам Happ (ключ встроен в приложение), поэтому зовём их
+    API; результат кешируем в процессе, чтобы не дёргать внешний сервис на
+    каждый рендер. Ошибка тоже кешируется (короткий TTL), иначе лежащий API
+    добавлял бы таймаут в каждую загрузку страницы. Пустая строка = у клиента
+    остаётся копирование ссылки, страница не ломается.
+
+    Имя профиля внутрь не кладём: API отвечает 500 на ``#`` в URL, а имя
+    клиент и так берёт из заголовка ``profile-title`` подписки.
+    """
+    key = sub_url
+    now = time.time()
+    cached = _happ_crypt_cache.get(key)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    def _remember(value: str, ttl: float) -> str:
+        if len(_happ_crypt_cache) > 1024:
+            _happ_crypt_cache.clear()
+        _happ_crypt_cache[key] = (now + ttl, value)
+        return value
+
+    payload = json.dumps({"url": key}, ensure_ascii=False).encode("utf-8")
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=timeout)
+        ) as session:
+            async with session.post(
+                HAPP_CRYPT_API,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            ) as resp:
+                if resp.status != 200:
+                    log.debug("happ crypt: http %s", resp.status)
+                    return _remember("", HAPP_CRYPT_FAIL_TTL)
+                body = await resp.json(content_type=None)
+    except Exception as exc:
+        log.debug("happ crypt: %s", exc)
+        return _remember("", HAPP_CRYPT_FAIL_TTL)
+    link = str((body or {}).get("encrypted_link") or "").strip()
+    if not link.startswith("happ://"):
+        return _remember("", HAPP_CRYPT_FAIL_TTL)
+    return _remember(link, HAPP_CRYPT_TTL)
+
+
 async def handle_connect(request: web.Request) -> web.Response:
     """GET /connect/{token} — умная страница автоимпорта подписки.
 
     Определяет устройство по User-Agent на клиенте и делает авторедирект
     в deep-link, который добавляет подписку одним тапом:
     Android -> rawline://addsub/<base64(url#name)> (K.O. Gateway),
-    iPhone/iPad -> happ://addsub/<base64(url#name)> (Happ).
+    iPhone/iPad -> happ://crypt5/<...> (Happ; схему addsub Happ не знает).
     Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
     """
     from urllib.parse import quote
@@ -1680,7 +1737,8 @@ async def handle_connect(request: web.Request) -> web.Response:
     profile_name = f"K.O. Gateway {token[:6]}"
     addsub = _addsub_payload(sub_url, profile_name)
     app_deep = f"rawline://addsub/{addsub}"
-    happ_deep = f"happ://addsub/{addsub}"
+    # Happ не знает addsub — только crypt5. Без него остаётся копирование.
+    happ_deep = await _happ_crypt_link(sub_url)
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1730,14 +1788,18 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
       ? happDeep
       : appDeep;
   var btns = [];
+  var hasHapp = happDeep.indexOf('happ://') === 0;
   if (isAndroid) {{
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
-    btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
+    if (hasHapp) btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
-    btns.push(['🛡 AIVPN включится в приложении на ноде с AIVPN', '#', 'note']);
   }} else if (isIOS) {{
-    btns.push(['⚡ Добавить подписку в Happ', happDeep, 'primary']);
+    if (hasHapp) {{
+      btns.push(['⚡ Добавить подписку в Happ', happDeep, 'primary']);
+    }} else {{
+      btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'primary']);
+    }}
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
     btns.push(['🍎 Happ в App Store', 'https://apps.apple.com/us/app/happ-proxy-utility/id6504287215', 'secondary']);
     btns.push(['🛡 OpenFlux (TestFlight) — резерв при белых списках', 'https://testflight.apple.com/join/BwnAcdus', 'secondary']);
@@ -1747,7 +1809,7 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
     btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
   }} else {{
     btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
-    btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
+    if (hasHapp) btns.push(['🟣 Добавить в Happ', happDeep, 'secondary']);
     btns.push(['📋 Скопировать ссылку', 'copy:' + subUrl, 'secondary']);
   }}
   function renderBtns(list) {{
@@ -1790,10 +1852,9 @@ box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}}
     if (el && navigator.clipboard) navigator.clipboard.writeText(el.getAttribute('data-copy'));
   }});
   // Открываем клиент сразу: на Android это K.O. Gateway (rawline://addsub),
-  // на iOS — Happ (happ://addsub). Обе схемы несут base64 с URL подписки
-  // и именем профиля, поэтому приложение добавляет подписку без диалогов.
+  // на iOS — Happ (happ://crypt5). Обе схемы добавляют подписку одним тапом.
   // Если система заблокирует переход без жеста — ниже остаются кнопки.
-  setTimeout(function() {{ try {{ window.location.href = deep; }} catch (e) {{}} }}, 400);
+  setTimeout(function() {{ try {{ if (deep) window.location.href = deep; }} catch (e) {{}} }}, 400);
 }})();
 </script>
 </body></html>"""
@@ -1817,14 +1878,16 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         if request.url.port and request.url.port not in (80, 443):
             base = f"{base}:{request.url.port}"
     sub_url = f"{base}/s/{token}"
-    addsub = _addsub_payload(sub_url, f"K.O. Gateway {token[:6]}")
+    profile_name = f"K.O. Gateway {token[:6]}"
+    addsub = _addsub_payload(sub_url, profile_name)
     payload = {
         "wdtt_ios": "",
         "wdtt_android": "",
         "openflux": "",
         "apk": APP_ANDROID_URL,
         "addsub": f"rawline://addsub/{addsub}",
-        "addsub_happ": f"happ://addsub/{addsub}",
+        # Happ понимает только crypt5, поэтому ссылку шифрует их API.
+        "addsub_happ": await _happ_crypt_link(sub_url),
         "sub_url": sub_url,
         "ios_kogateway": (config.APP_IOS_KOGATEWAY_URL or "").strip(),
         "happ_store": "https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",

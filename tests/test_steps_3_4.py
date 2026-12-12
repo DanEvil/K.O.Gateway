@@ -134,9 +134,15 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     assert android.headers["subscription-userinfo"].startswith("upload=0; download=0; total=0; expire=")
 
 
-async def test_connect_page_safe_and_deeplinks():
+async def test_connect_page_safe_and_deeplinks(monkeypatch):
     from aiohttp.test_utils import make_mocked_request
     from app.web.routes import subscriptions as subscr
+
+    async def fake_happ(sub_url, timeout=3.5):
+        return "happ://crypt5/fake-payload"
+
+    monkeypatch.setattr(subscr, "_happ_crypt_link", fake_happ)
+
     ok_req = make_mocked_request("GET", "/connect/abc123-XYZ_", match_info={"token": "abc123-XYZ_"})
     ok = await subscr.handle_connect(ok_req)
     bad_req = make_mocked_request("GET", "/connect/x", match_info={"token": "<script>alert(1)</script>"})
@@ -145,7 +151,8 @@ async def test_connect_page_safe_and_deeplinks():
     assert bad.status == 404
     text = ok.text
     assert "rawline://addsub/" in text
-    assert "happ://addsub/" in text
+    assert "happ://crypt5/" in text
+    assert "happ://addsub/" not in text
     assert "kogateway://import?url=" not in text
     assert "/download/apk" in text
     assert "testflight.apple.com/join" in text
@@ -153,6 +160,22 @@ async def test_connect_page_safe_and_deeplinks():
     assert "setTimeout" in text and "400" in text
     assert "<script>alert" not in text
     assert "/s/abc123-XYZ_" in text
+
+
+async def test_connect_page_without_happ_link_offers_copy(monkeypatch):
+    """Если API Happ недоступно, страница не ломается и предлагает копирование."""
+    from aiohttp.test_utils import make_mocked_request
+    from app.web.routes import subscriptions as subscr
+
+    async def fake_happ(sub_url, timeout=3.5):
+        return ""
+
+    monkeypatch.setattr(subscr, "_happ_crypt_link", fake_happ)
+    req = make_mocked_request("GET", "/connect/abc123-XYZ_", match_info={"token": "abc123-XYZ_"})
+    resp = await subscr.handle_connect(req)
+    assert resp.status == 200
+    assert 'var happDeep = "";' in resp.text
+    assert "copy:" in resp.text
 
 
 def test_addsub_payload_roundtrip():
