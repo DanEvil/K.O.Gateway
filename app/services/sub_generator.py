@@ -2139,6 +2139,19 @@ class SubGenerator:
                 except Exception as exc:
                     log.debug("wdtt: vk_issued fallback failed for tg %s: %s",
                               user.get("telegram_id"), exc)
+            elif platform == "windows" and not current:
+                # PWDTT ждёт ровно один хеш — список через запятую он считает
+                # битым, поэтому подставляем только первый из журнала.
+                try:
+                    from app.db.database import vk_hashes_for_user
+
+                    issued = await vk_hashes_for_user(password)
+                    first = _wdtt_hash_pieces(",".join(issued))[:1]
+                    if first:
+                        link = _wdtt_link_with_hashes(link, first)
+                except Exception as exc:
+                    log.debug("wdtt: windows hash fallback failed for tg %s: %s",
+                              user.get("telegram_id"), exc)
             if not _wdtt_link_hashes(link):
                 # No hash yet: retry soon, the plugin may create one on first VLESS use.
                 # Пустой пул VK-токенов — не ошибка генерации: wdttplus просто

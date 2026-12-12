@@ -1791,6 +1791,7 @@ details.key summary::-webkit-details-marker{{display:none}}
         // «Import Connection Link?» → Import → сервер появится в списке
         // и сразу станет активным. Это и есть «подключить одним тапом».
         if (d.wdtt_ios_deep) extra.push(['📲 Подключить на iPhone (WDTT)', d.wdtt_ios_deep, 'primary']);
+        else extra.push(['Ключ WDTT ещё готовится: обновите страницу через минуту.', '', 'note']);
         if (d.ios_kogateway) extra.push(['📲 K.O. Gateway для iOS', d.ios_kogateway, 'secondary']);
       }} else if (isAndroid) {{
         if (d.wdtt_android) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_android, 'secondary']);
@@ -1896,6 +1897,16 @@ async def handle_connect_links(request: web.Request) -> web.Response:
             )
         except Exception as exc:
             log.debug("connect links: panel unavailable for %s: %s", token[:8], exc)
+    for _key in ("wdtt_ios", "wdtt_android", "wdtt_windows"):
+        # Плейсхолдер панели (VK_HASH) — не ключ: клиент ответит «ссылка
+        # недействительна». Пусть страница лучше покажет «ключ готовится».
+        try:
+            from app.services.sub_generator import wdtt_link_is_ready
+
+            if payload[_key] and not wdtt_link_is_ready(payload[_key]):
+                payload[_key] = ""
+        except Exception:
+            pass
     if payload["wdtt_ios"]:
         # Кнопка «Подключить на iPhone (WDTT)»: wdtt:// с именем сервера во
         # фрагменте. vk-turn-proxy-ios добавляет его как новый сервер и делает
