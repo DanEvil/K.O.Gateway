@@ -22,7 +22,7 @@ async def _plan(plan_id: str) -> dict:
     from plans import ALL_PLANS_BY_ID
 
     return await get_plan(plan_id) or ALL_PLANS_BY_ID.get(plan_id) or {
-        "id": plan_id or "month", "name": "Подписка", "days": 30, "price": 0, "max_devices": 1,
+        "id": plan_id or "month", "name": "Подписка", "days": 30, "price": 0, "max_devices": 3,
     }
 
 
@@ -102,7 +102,7 @@ async def _reward_referrer(telegram_id: int) -> None:
     await update_customer_fields(int(referrer_id), expires_at=new_expires)
     await mark_referral_rewarded(telegram_id)
     # Панель: продлеваем ключ пригласившего (иначе бонус виден только в БД).
-    await _update_panel(referrer, new_expires, int(referrer.get("max_devices") or 1))
+    await _update_panel(referrer, new_expires, int(referrer.get("max_devices") or 3))
 
 
 async def fulfill_payment(payment_id: str) -> dict[str, Any]:
@@ -177,7 +177,7 @@ async def fulfill_payment(payment_id: str) -> dict[str, Any]:
     from app.services.subscription import ensure_customer_profiles
 
     customer = await ensure_customer_profiles(await get_customer(telegram_id) or customer)
-    await _update_panel(customer, target, int(plan.get("max_devices") or 1))
+    await _update_panel(customer, target, int(plan.get("max_devices") or 3))
     await finish_fulfillment(payment_id, True)
     await set_payment_status(
         payment_id, "fulfilled", paid_at=int(remote.get("paid_at") or now)

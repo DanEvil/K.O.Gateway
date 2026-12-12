@@ -142,7 +142,7 @@ class WdttClient:
     # ---------- пользователи VPN ----------
 
     async def add_user(self, *, comment: str, expires_at: int = 0, total_gb: int = 0,
-                       max_devices: int = 1, vk_hash: str = "", limit_ip: int = None) -> str:
+                       max_devices: int = 3, vk_hash: str = "", limit_ip: int = None) -> str:
         """Создаёт пользователя и возвращает его пароль (он же — логин-ключ).
 
         Панель пересобирает запись, vk_hash передаём явно (пустая строка
@@ -166,7 +166,7 @@ class WdttClient:
 
     async def update_user(self, *, old_password: str, password: str | None = None,
                           expires_at: int = 0, total_gb: int = 0,
-                          max_devices: int = 1, vk_hash: str = "", limit_ip: int = None) -> None:
+                          max_devices: int = 3, vk_hash: str = "", limit_ip: int = None) -> None:
         """Обновляет пользователя. password=None -> пароль не меняется.
 
         Панель пересобирает запись из запроса, поэтому все поля передаём явно

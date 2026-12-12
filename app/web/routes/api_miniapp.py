@@ -342,7 +342,7 @@ async def api_me(request: web.Request) -> web.Response:
                 device_count = await limiter.get_device_count(uid)
             except Exception:
                 device_count = 0
-        plan_max_devices = plan.get("max_devices", 1)
+        plan_max_devices = plan.get("max_devices", 3)
         result.update({
             "device_count": device_count,
             "device_limit": plan_max_devices,

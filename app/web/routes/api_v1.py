@@ -262,7 +262,7 @@ def _plan_json(p: dict, addon: bool) -> dict:
         "id": p["id"], "name": p["name"], "days": p["days"],
         "price": float(p["price"]), "currency": "RUB",
         "traffic_gb": p.get("traffic_gb", 0),
-        "max_devices": p.get("max_devices", 1),
+        "max_devices": p.get("max_devices", 3),
         "description": p.get("description", ""),
         "addon": addon,
     }
@@ -342,7 +342,7 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
             "paused_at": int(customer.get("paused_at") or 0),
             "low_data_mode": bool(customer.get("low_data_mode")),
             "custom_direct_domains": _json_list(customer.get("custom_direct_domains")),
-            "max_devices": int(plan.get("max_devices") or 1),
+            "max_devices": int(plan.get("max_devices") or 3),
         })
         # Шаг 4: данные для страницы /connect и автоимпорта в приложениях
         token = (customer.get("sub_token") or customer.get("sub_id") or "").strip()
@@ -379,7 +379,7 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
                 "limit_bytes": int(limit_gb * 1024**3) if limit_gb else 0,
                 "unlimited": limit_gb == 0,
             }
-            result["max_devices"] = int(info.get("max_devices") or plan.get("max_devices") or 1)
+            result["max_devices"] = int(info.get("max_devices") or plan.get("max_devices") or 3)
             result["devices_online"] = int(info.get("devices_online") or 0)
             links = await b.links_json(
                 client,

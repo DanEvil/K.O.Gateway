@@ -244,7 +244,7 @@ async def _ensure_vk_hash(client, pwd: str, server_id: int | None = None,
         await client.update_user(old_password=pwd, password="",
                                  expires_at=int(info.get("expires_at") or 0),
                                  total_gb=int(info.get("total_gb") or 0),
-                                 max_devices=int(info.get("max_devices") or 1),
+                                 max_devices=int(info.get("max_devices") or 3),
                                  vk_hash=merged)
     except Exception as e:
         _log.warning("VK-хеши для %s не созданы (%s) — hash останется плейсхолдером", pwd[:2], e)

@@ -230,7 +230,7 @@ async def claim_trial(
     return {
         "expires_at": new_expires,
         "days": days,
-        "max_devices": int(trial_plan.get("max_devices") or 1),
+        "max_devices": int(trial_plan.get("max_devices") or 3),
     }
 
 
