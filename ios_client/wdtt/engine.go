@@ -23,7 +23,11 @@ const (
 	// iOS sing-box profile ("1-wdtt" -> 127.0.0.1:19001).
 	DefaultSocksAddr = "127.0.0.1:19001"
 
-	connectTimeout = 90 * time.Second
+	// connectTimeout caps the wait for the TUN address and the first
+	// raw_config. A healthy bootstrap takes 2–5 s; anything past half a
+	// minute is a dead VK relay and only delays the error the user needs
+	// to see, so the ceiling is deliberately short.
+	connectTimeout = 25 * time.Second
 
 	// defaultObfsMode masks WDTT as a video call (RTP PT 96); the server
 	// accepts both video and audio payload types.
@@ -134,7 +138,7 @@ func Start(link, socksAddr, configRoot string) bool {
 		return false
 	case <-time.After(connectTimeout):
 		Stop()
-		engine.lastErr.Store("wdtt: startup timeout")
+		engine.lastErr.Store("wdtt: startup timeout (25s)")
 		engine.state.Store("error")
 		return false
 	}
