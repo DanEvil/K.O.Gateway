@@ -333,6 +333,9 @@ MRTT_PUBLIC_HOST = os.getenv("MRTT_PUBLIC_HOST", "").strip()
 # JSON серверного TURN-доступа (pin/dns/dk) от mrtt-server -turn-bindings.
 # Без него профиль MRTT не отдаётся: клиент без аккаунта VK/MAX не поднимется.
 MRTT_SERVER_ACCESS = os.getenv("MRTT_SERVER_ACCESS", "").strip()
+# True — отдавать профиль MRTT и без серверного доступа: клиент возьмёт
+# привязанный на устройстве аккаунт VK/MAX.
+MRTT_CLIENT_ACCOUNT = _as_bool("MRTT_CLIENT_ACCOUNT", False)
 
 def validate() -> list[str]:
     """Возвращает список ошибок конфигурации (пустой, если всё в порядке)."""

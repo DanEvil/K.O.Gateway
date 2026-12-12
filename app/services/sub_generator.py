@@ -956,18 +956,23 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
         if not isinstance(server_access_json, dict):
             log.warning("mrtt: MRTT_SERVER_ACCESS не JSON-объект — профиль пропущен")
             return None
-        if not (
-            str(server_access_json.get("pin", "")).startswith("sha256/")
-            and str(server_access_json.get("dns", "")).strip()
-            and str(server_access_json.get("dk", "")).strip()
-        ):
-            log.warning("mrtt: в MRTT_SERVER_ACCESS нет pin/dns/dk — профиль пропущен")
+        if not str(server_access_json.get("pin", "")).startswith("sha256/"):
+            log.warning("mrtt: в MRTT_SERVER_ACCESS нет отпечатка сервера — профиль пропущен")
             return None
+        if bool(str(server_access_json.get("dns", "")).strip()) != bool(
+            str(server_access_json.get("dk", "")).strip()
+        ):
+            log.warning("mrtt: в MRTT_SERVER_ACCESS dns и dk заданы не вместе — профиль пропущен")
+            return None
+    client_account = bool(_cfg_get(cfg, "MRTT_CLIENT_ACCOUNT", False))
     if server_access_json is None:
         # Без серверного доступа клиент потребует привязанный VK/MAX-аккаунт
-        # на устройстве и обрушит туннель, если его нет.
-        log.info("mrtt: MRTT_SERVER_ACCESS не задан — профиль не отдаётся")
-        return None
+        # на устройстве и обрушит туннель, если его нет. Отдаём такой профиль
+        # только когда оператор явно включил режим собственного аккаунта.
+        if not client_account:
+            log.info("mrtt: MRTT_SERVER_ACCESS не задан — профиль не отдаётся")
+            return None
+        log.info("mrtt: профиль в режиме аккаунта устройства (MRTT_CLIENT_ACCOUNT)")
     listen = str(_cfg_get(cfg, "MRTT_LISTEN", "0.0.0.0:56000")).strip()
     _, _, port = listen.rpartition(":")
     try:
@@ -992,10 +997,13 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
         "server_port": port,
         "link": link,
         "password": password,
-        "provider": str(server_access_json.get("provider") or "vk"),
-        "server_access": json.dumps(server_access_json, ensure_ascii=False, separators=(",", ":")),
+        "provider": str((server_access_json or {}).get("provider") or "vk"),
         "connect_timeout": "2s",
     }
+    if server_access_json:
+        outbound["server_access"] = json.dumps(
+            server_access_json, ensure_ascii=False, separators=(",", ":")
+        )
     return outbound
 
 

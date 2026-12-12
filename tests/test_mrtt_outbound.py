@@ -36,13 +36,33 @@ def test_mrtt_hidden_without_server_access():
     assert sg._mrtt_outbound(_base_cfg()) is None
 
 
+def test_mrtt_exposed_without_server_access_in_client_account_mode():
+    outbound = sg._mrtt_outbound(_base_cfg(MRTT_CLIENT_ACCOUNT=True))
+    assert outbound is not None
+    assert outbound["type"] == "mrtt"
+    assert "server_access" not in outbound
+    assert outbound["provider"] == "vk"
+
+
 def test_mrtt_hidden_when_server_access_is_broken_json():
     assert sg._mrtt_outbound(_base_cfg(MRTT_SERVER_ACCESS="{not json")) is None
 
 
-def test_mrtt_hidden_when_server_access_lacks_pin_dns_dk():
-    incomplete = json.dumps({"pin": "sha256/abc"})
+def test_mrtt_hidden_when_server_access_lacks_pin():
+    incomplete = json.dumps({"dns": "mdtt.example.test", "dk": "0123456789abcdef"})
     assert sg._mrtt_outbound(_base_cfg(MRTT_SERVER_ACCESS=incomplete)) is None
+
+
+def test_mrtt_hidden_when_only_one_of_dns_dk_is_set():
+    incomplete = json.dumps({"pin": "sha256/" + "A" * 43, "dns": "mdtt.example.test"})
+    assert sg._mrtt_outbound(_base_cfg(MRTT_SERVER_ACCESS=incomplete)) is None
+
+
+def test_mrtt_exposed_with_pin_only():
+    access = {"provider": "vk", "pin": "sha256/" + "A" * 43}
+    outbound = sg._mrtt_outbound(_base_cfg(MRTT_SERVER_ACCESS=json.dumps(access)))
+    assert outbound is not None
+    assert json.loads(outbound["server_access"]) == access
 
 
 def test_mrtt_exposed_with_full_server_access():
