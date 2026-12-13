@@ -35,8 +35,6 @@ http:
       tls:
         certResolver: letsencrypt
       service: koapp
-    # Домен подписки живёт на этом сервере: у части операторов IP ноды
-    # 78.17.16.23 закрыт полностью, и подписка обязана обновляться тут.
     kosub:
       rule: Host(`sub.ko-gateway.ru`)
       entryPoints: [websecure]
@@ -52,6 +50,15 @@ http:
       tls:
         certResolver: letsencrypt
       service: kosubnode
+    # WS-вход: единственный транспорт, который понимает stock sing-box и
+    # который при этом живёт на веб-узле, а не на заблокированном IP ноды.
+    kosub_ws:
+      rule: Host(`sub.ko-gateway.ru`) && PathPrefix(`/ws`)
+      priority: 300
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: kosubws
   services:
     koauth:
       loadBalancer:
@@ -67,6 +74,11 @@ http:
         serversTransport: node-insecure
         servers:
           - url: https://78.17.16.23:443
+    kosubws:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: http://xray-front:10086
   serversTransports:
     node-insecure:
       insecureSkipVerify: true

@@ -863,6 +863,47 @@ def _vless_xhttp(tag: str, cfg: Any, uuid: str | None = None) -> dict:
     }
 
 
+def _vless_ws_front(tag: str, cfg: Any, uuid: str | None = None) -> dict:
+    """VLESS+WebSocket через веб-узел (156), а не через IP ноды.
+
+    IP ноды 78.17.16.23 у части операторов закрыт целиком: не работает ни
+    Reality на 444, ни XHTTP на 443, ни MRTT/WDTT по UDP. Домен подписки
+    живёт на веб-узле, поэтому WS-вход через него остаётся единственной
+    рабочей дверью: sing-box умеет `ws` из коробки, в отличие от Xray XHTTP.
+    """
+    host = str(_cfg_get(cfg, "VLESS_XHTTP_HOST") or _cfg_get(cfg, "VLESS_SERVER") or "").strip()
+    return {
+        "type": "vless",
+        "tag": tag,
+        "server": host,
+        "server_port": int(_cfg_get(cfg, "VLESS_XHTTP_PORT", 443) or 443),
+        "uuid": uuid or _cfg_get(cfg, "VLESS_UUID"),
+        "connect_timeout": "2s",
+        "tls": {
+            "enabled": True,
+            "server_name": host,
+            "utls": {
+                "enabled": True,
+                "fingerprint": _cfg_get(cfg, "VLESS_FINGERPRINT", "randomized"),
+            },
+        },
+        "transport": {
+            "type": "ws",
+            "path": _cfg_get(cfg, "VLESS_WS_PATH", "/ws"),
+            "headers": {"Host": host},
+            "max_early_data": 2048,
+            "early_data_header_name": "Sec-WebSocket-Protocol",
+        },
+        "multiplex": {
+            "enabled": True,
+            "protocol": "h2mux",
+            "max_connections": 4,
+            "min_streams": 2,
+            "padding": True,
+        },
+    }
+
+
 def _vless_ws(tag: str, cfg: Any) -> dict | None:
     host = _cfg_get(cfg, "VLESS_HOST", "")
     if not host:
@@ -1682,6 +1723,25 @@ def build_smart_subscription(
         xhttp_tag = "3-vless-xhttp-front" if android else "2-vless-xhttp-front"
         outbounds.append(_vless_xhttp(xhttp_tag, cfg, _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or None))
         primary_tags.append(xhttp_tag)
+
+    # VLESS WebSocket через веб-узел: работает там, где IP ноды недоступен,
+    # и его понимает stock sing-box (в отличие от Xray XHTTP).
+    if (
+        not wdtt_only
+        and _cfg_get(cfg, "VLESS_WS_FRONT_ENABLED", True)
+        and _cfg_get(cfg, "VLESS_XHTTP_ENABLED", False)
+        and _cfg_get(cfg, "VLESS_XHTTP_HOST", "")
+        and "vless_ws_front" not in excluded
+    ):
+        ws_front_tag = "3-vless-ws-front" if android else "2-vless-ws-front"
+        outbounds.append(
+            _vless_ws_front(
+                ws_front_tag,
+                cfg,
+                _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or None,
+            )
+        )
+        primary_tags.append(ws_front_tag)
 
     # RU Exit (только ручной выбор)
     ru_exit = None if wdtt_only else _ru_exit_outbound(cfg, personal_uuid)
