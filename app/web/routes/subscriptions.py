@@ -338,9 +338,9 @@ def _page(title: str, body: str, session: dict | None = None, active: str = "", 
 <meta property="og:type" content="website">
 <link rel="icon" href="{_FAVICON}">
 <link rel="stylesheet" href="/static/site.css">
-<link rel="stylesheet" href="/static/tv.css?v=20261213a">
+<link rel="stylesheet" href="/static/tv.css?v=20261213b">
 <title>K.O.Gateway</title>
-<script src="/static/tv.js?v=20261213a"></script>
+<script src="/static/tv.js?v=20261213b"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Перейти к содержимому</a>
@@ -773,8 +773,8 @@ _QR_LOGIN_PAGE = """<!doctype html>
 <meta name="theme-color" content="#090D16">
 <title>Вход по QR - K.O. Gateway</title>
 <link rel="stylesheet" href="/static/style.css">
-<link rel="stylesheet" href="/static/tv.css?v=20261213a">
-<script src="/static/tv.js?v=20261213a"></script>
+<link rel="stylesheet" href="/static/tv.css?v=20261213b">
+<script src="/static/tv.js?v=20261213b"></script>
 <style>
 .qr-wrap{display:grid;justify-items:center;gap:16px;margin:22px 0}
 .qr-box{background:#fff;border-radius:18px;padding:14px;line-height:0}
@@ -912,8 +912,8 @@ _TG_LOGIN_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Вход через Telegram</title>
 <link rel="stylesheet" href="/static/style.css">
-<link rel="stylesheet" href="/static/tv.css?v=20261213a">
-<script src="/static/tv.js?v=20261213a"></script>
+<link rel="stylesheet" href="/static/tv.css?v=20261213b">
+<script src="/static/tv.js?v=20261213b"></script>
 </head><body><main class="auth-wrap"><div class="card" style="text-align:center">
 <h2>Вход через Telegram</h2>
 <p class="note" id="msg">Проверяем данные…</p>
