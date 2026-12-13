@@ -300,15 +300,98 @@ async def miniapp():
 bot.redis_client = redis_client
 
 
-def _subscription_headers(brand: str, expires_at: int) -> dict[str, str]:
+def _subscription_headers(
+    brand: str,
+    expires_at: int,
+    *,
+    announce: str = "",
+    site_url: str = "",
+) -> dict[str, str]:
     # Subscription clients show this header as the profile name. It must be
     # plain UTF-8: a bare base64 string is displayed literally as a "key".
-    return {
+    headers = {
         "Profile-Title": brand or "K.O. Gateway",
         "Profile-Update-Interval": "6",
         "Subscription-Userinfo": f"upload=0; download=0; total=0; expire={int(expires_at or 0)}",
         "Cache-Control": "no-store",
     }
+    if site_url:
+        # The info card renders this as the "portal" button: one tap to the
+        # site, where the subscription is renewed.
+        headers["Profile-Web-Page-Url"] = site_url
+    if announce:
+        # HTTP headers are latin-1, so the Russian block travels as base64url
+        # (the client's `base64:` form) and a bare value would arrive as mojibake.
+        headers["Announce"] = "base64:" + base64.urlsafe_b64encode(
+            announce.encode("utf-8")
+        ).decode("ascii").rstrip("=")
+    return headers
+
+
+def _subscription_expiry_text(expires_at: int) -> str:
+    """Subscription end date in Moscow time, empty when there is no expiry."""
+    stamp = int(expires_at or 0)
+    if stamp <= 0:
+        return ""
+    try:
+        moment = datetime.fromtimestamp(stamp, ZoneInfo("Europe/Moscow"))
+    except Exception:
+        moment = datetime.fromtimestamp(stamp, timezone.utc)
+    return moment.strftime("%d.%m.%Y")
+
+
+def _subscription_announce(
+    site_url: str,
+    expires_at: int,
+    devices_used: int,
+    devices_max: int,
+) -> str:
+    """The "additional information" block of the subscription card.
+
+    Three facts the customer needs without opening the site: where to renew,
+    when the plan ends, and how many of the plan's devices are in use.
+    """
+    lines: list[str] = []
+    site = (site_url or "").strip().rstrip("/")
+    if site:
+        lines.append(f"Продлить подписку: {site}")
+    expires = _subscription_expiry_text(expires_at)
+    if expires:
+        lines.append(f"Подписка активна до {expires}")
+    max_devices = max(0, int(devices_max or 0))
+    if max_devices:
+        used = max(0, min(int(devices_used or 0), 999))
+        lines.append(f"Устройства: {used} из {max_devices}")
+    return "\n".join(lines)
+
+
+async def _subscription_device_counts(request: Request, customer: dict) -> tuple[int, int]:
+    """(used, allowed) for the info block; the limiter also stamps this fetch."""
+    from app.services.geo_balancer import client_ip_from_request
+
+    uid = int(customer.get("telegram_id") or 0)
+    plan_id = str(customer.get("plan_id") or "")
+    max_devices = 3
+    try:
+        from plans import ALL_PLANS_BY_ID
+        from app.db.database import get_plan
+
+        plan = await get_plan(plan_id) or ALL_PLANS_BY_ID.get(plan_id) or {}
+        max_devices = int(plan.get("max_devices") or max_devices)
+    except Exception:
+        log.debug("plan lookup failed for %s", plan_id, exc_info=True)
+
+    used = 0
+    limiter = getattr(request.app.state, "device_limiter", None)
+    if limiter is not None and uid:
+        try:
+            device_id = await limiter.get_device_id(
+                uid, request.headers, client_ip_from_request(request)
+            )
+            used = await limiter.touch_device(uid, device_id)
+        except Exception:
+            log.debug("device limiter unavailable for %s", uid, exc_info=True)
+    return used, max_devices
 
 
 def _wdtt_link_header(link: str) -> str:
@@ -343,6 +426,11 @@ async def smart_subscription(token: str, request: Request):
         raise HTTPException(status_code=404, detail="Subscription not found")
     customer = await ensure_customer_profiles(customer)
 
+    devices_used, devices_max = await _subscription_device_counts(request, customer)
+    announce_text = _subscription_announce(
+        config.SITE_URL, int(customer.get("expires_at") or 0), devices_used, devices_max
+    )
+
     user_agent = request.headers.get("user-agent")
     if vless_links.wants_vless_links(user_agent, request.query_params.get("format")):
         uuid_value = await vless_links.ensure_user_uuid(int(customer.get("telegram_id") or 0))
@@ -355,7 +443,12 @@ async def smart_subscription(token: str, request: Request):
         if body:
             return PlainTextResponse(
                 body,
-                headers=_subscription_headers(config.BRAND_NAME, customer.get("expires_at", 0)),
+                headers=_subscription_headers(
+                    config.BRAND_NAME,
+                    customer.get("expires_at", 0),
+                    announce=announce_text,
+                    site_url=config.SITE_URL,
+                ),
             )
 
     from app.services.sub_generator import SubGenerator
@@ -370,7 +463,12 @@ async def smart_subscription(token: str, request: Request):
         platform_override=platform,
         meta=meta,
     )
-    headers = _subscription_headers(config.BRAND_NAME, customer.get("expires_at", 0))
+    headers = _subscription_headers(
+        config.BRAND_NAME,
+        customer.get("expires_at", 0),
+        announce=announce_text,
+        site_url=config.SITE_URL,
+    )
     if platform == "android":
         # Приложения, которые не работают под VPN (банки, Ozon, WB, MAX,
         # Госуслуги), клиент выводит из туннеля: Happ/Incy per-app-proxy.
