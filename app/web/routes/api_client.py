@@ -222,7 +222,7 @@ async def deeplinks(request: Request, uid: int = Depends(current_user)) -> dict:
         {
             "android": payload.get("addsub") or "",
             "ios": payload.get("wdtt_ios_deep") or "",
-            "windows": "",
+            "windows": payload.get("wdtt_windows_deep") or "",
             "sub_url": payload.get("sub_url") or "",
             "apk": payload.get("apk") or out["apk"],
         }

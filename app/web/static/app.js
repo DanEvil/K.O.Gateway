@@ -492,9 +492,11 @@
       connectBtn = `<a class="btn" href="${esc(href)}">Подключить на iPhone (WDTT)</a>`;
       connectNote = 'Подписка добавится в WDTT (VK Turn Proxy) автоматически. Если WDTT не открылся — нажмите кнопку ещё раз после установки.';
     } else if (plat === 'windows') {
-      connectBtn = `<a class="btn" href="${esc(winUrl)}" download>🪟 Скачать K.O. Gateway для Windows (.exe)</a>
-            ${deep.sub_url ? `<button class="btn secondary" data-copy="${esc(deep.sub_url)}">Скопировать ссылку подписки</button>` : ''}`;
-      connectNote = 'Windows: запустите K.O. Gateway и вставьте ссылку подписки в поле «Добавить подписку» — клиент сохранит профиль и подключится.';
+      const href = deep.windows || '';
+      connectBtn = `
+            ${href ? `<a class="btn" href="${esc(href)}">Подключить на Windows (K.O. Gateway)</a>` : ''}
+            <a class="btn ${href ? 'secondary' : ''}" href="${esc(winUrl)}" download>🪟 Скачать K.O. Gateway (.exe)</a>`;
+      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если клиент ещё не установлен — сначала скачайте .exe, потом нажмите «Подключить».';
     } else if (plat === 'macos') {
       connectBtn = `<a class="btn" href="${esc(connectUrl)}">Открыть страницу подключения</a>`;
       connectNote = 'Отдельного клиента для macOS нет — подключитесь с iPhone (WDTT) или с Windows-клиента.';

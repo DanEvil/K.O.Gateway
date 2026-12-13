@@ -1942,11 +1942,15 @@ async def build_connect_payload(token: str, base: str) -> dict:
     sub_url = f"{base}/s/{token}"
     profile_name = f"K.O. Gateway {token[:6]}"
     addsub = _addsub_payload(sub_url, profile_name)
+    from urllib.parse import quote as _quote
+
     payload = {
         "wdtt_ios": "",
         "wdtt_ios_deep": "",
         "wdtt_android": "",
         "wdtt_windows": "",
+        # Windows-клиент регистрирует схему сам: подписка уходит в профиль.
+        "wdtt_windows_deep": f"kogateway://addsub?url={_quote(sub_url, safe='')}",
         "apk": APP_ANDROID_URL,
         "addsub": f"rawline://addsub/{addsub}",
         "sub_url": sub_url,

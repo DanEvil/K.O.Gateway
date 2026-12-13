@@ -72,7 +72,14 @@ struct App {
 impl App {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         apply_theme(&_cc.egui_ctx);
-        let settings = util::load_settings();
+        let mut settings = util::load_settings();
+        // Сайт отдаёт подписку схемой kogateway://addsub?url=… — профиль
+        // создаётся сразу, без копирования ключа руками.
+        if let Some(link) = util::link_from_args() {
+            settings.sub_url = link;
+            util::save_settings(&settings);
+        }
+        util::register_uri_scheme();
         let (tx, rx) = channel();
         let elevated_tx = tx.clone();
         std::thread::spawn(move || {

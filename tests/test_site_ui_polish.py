@@ -85,7 +85,7 @@ def test_cabinet_connect_button_follows_device():
     js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "function detectPlatform()" in js
     assert "Подключить на iPhone (WDTT)" in js
-    assert "Скачать K.O. Gateway для Windows (.exe)" in js
+    assert "Подключить на Windows (K.O. Gateway)" in js
     assert "Открыть страницу подключения" in js
     block = js.split("const connectUrl = me.links", 1)[1].split("const connectHtml", 1)[0]
     assert "plat === 'android'" in block
@@ -104,6 +104,7 @@ def test_cabinet_connect_is_one_tap_without_extra_tab():
     assert 'target="_blank"' not in block
     assert "deep.android" in block
     assert "deep.ios" in block
+    assert "deep.windows" in block
 
 
 def test_deeplinks_endpoint_registered():

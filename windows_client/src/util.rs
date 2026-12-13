@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "KOGateway";
-pub const USER_AGENT: &str = "KOGateway/0.1 (Windows)";
+pub const USER_AGENT: &str = "KOGateway/0.2 (Windows)";
 pub const DEFAULT_API: &str = "https://sub.ko-gateway.ru";
 pub const PROXY_ADDR: &str = "127.0.0.1:2080";
 
@@ -143,8 +143,72 @@ pub fn set_autostart(enabled: bool) {
     }
 }
 
-pub fn is_elevated() -> bool {
-    let script = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
+/// Схема `kogateway://` — сайт отдаёт ссылку прямо в профиль приложения.
+///
+/// `kogateway://addsub?url=<percent-encoded https://…/s/TOKEN>`
+/// Регистрируется в HKCU: без прав администратора и без установщика.
+pub fn register_uri_scheme() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let key = r"HKCU\Software\Classes\kogateway";
+    let open = format!(r"{key}\shell\open\command");
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let reg = |args: &[&str]| {
+        let _ = std::process::Command::new("reg")
+            .args(args)
+            .creation_no_window()
+            .output();
+    };
+    reg(&["add", key, "/ve", "/t", "REG_SZ", "/d", "URL:K.O. Gateway", "/f"]);
+    // Пустое значение URL Protocol — стандартный маркер обработчика схемы.
+    reg(&["add", key, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"]);
+    reg(&["add", &open, "/ve", "/t", "REG_SZ", "/d", command.as_str(), "/f"]);
+}
+
+/// Ссылка подписки из командной строки: `kogateway://addsub?url=https%3A%2F%2F…`
+pub fn link_from_args() -> Option<String> {
+    for arg in std::env::args().skip(1) {
+        let lower = arg.to_ascii_lowercase();
+        if !lower.starts_with("kogateway://") {
+            continue;
+        }
+        let Some((_, query)) = arg.split_once('?') else {
+            continue;
+        };
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if name.eq_ignore_ascii_case("url") || name.eq_ignore_ascii_case("sub") {
+                let link = percent_decode(value);
+                if link.starts_with("http://") || link.starts_with("https://") {
+                    return Some(link);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn is_elevated() -> bool {    let script = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
                   .IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
     std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
