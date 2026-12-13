@@ -6,7 +6,7 @@ fn main() {
     // Без компилятора ресурсов сборка продолжается: ярлык в установщике
     // всё равно берёт иконку из .ico.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.3.1".to_string());
+        let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.3.2".to_string());
         let mut res = winresource::WindowsResource::new();
         res.set_icon("installer/kogateway.ico");
         res.set("ProductName", "K.O. Gateway");

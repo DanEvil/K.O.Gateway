@@ -78,9 +78,9 @@ fn localize_rule_sets(profile: &mut Value) {
         let Some(entry) = item.as_object_mut() else {
             continue;
         };
-        // Явный direct вместо устаревшего «default outbound»: правила лежат
-        // на том же хосте, что и подписка, проксировать их нечем.
-        entry.insert("download_detour".to_string(), json!("direct"));
+        // Поле download_detour в sing-box 1.14 удалено; правила берём с диска,
+        // поэтому загрузка через неготовый outbound больше не нужна.
+        entry.remove("download_detour");
         if entry.get("type").and_then(Value::as_str) != Some("remote") {
             continue;
         }
@@ -95,6 +95,20 @@ fn localize_rule_sets(profile: &mut Value) {
             entry.remove("url");
             entry.insert("type".to_string(), json!("local"));
             entry.insert("path".to_string(), json!(path.to_string_lossy()));
+        }
+    }
+}
+
+/// Мультиплексирование sing-box 1.14 (sp.mux.sing-box.arpa) не понимает
+/// Xray на сервере: соединение висит и TLS до цели не доходит. Каждое
+/// соединение идёт напрямую, как в мобильном клиенте.
+fn strip_multiplex(profile: &mut Value) {
+    let Some(outbounds) = profile.get_mut("outbounds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in outbounds.iter_mut() {
+        if let Some(entry) = item.as_object_mut() {
+            entry.remove("multiplex");
         }
     }
 }
@@ -160,6 +174,7 @@ pub fn prepare(raw: &str, mode: Mode) -> Result<Value, String> {
 
     let cache = util::app_dir().join("cache.db");
     localize_rule_sets(&mut profile);
+    strip_multiplex(&mut profile);
     profile["experimental"] = json!({
         "cache_file": { "enabled": true, "path": cache.to_string_lossy() }
     });
