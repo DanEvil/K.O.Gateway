@@ -114,7 +114,8 @@ async def test_connect_page_offers_hiddify_import_on_windows():
     assert "hiddify://import/" in resp.text
     assert "#WDTT_VPN" in resp.text
     assert "Hiddify-Windows-Setup.exe" in resp.text
-    assert "Скопировать ключ WDTT" in resp.text
+    # Ключи подключения с сайта убраны: на странице нет raw-ключа WDTT.
+    assert "Скопировать ключ WDTT" not in resp.text
 
 
 async def test_download_page_windows_block_and_aivpn_spoiler():
@@ -123,13 +124,14 @@ async def test_download_page_windows_block_and_aivpn_spoiler():
     assert resp.status_code == 200
     body = resp.text
     assert "Hiddify-Windows-Setup.exe" in body
-    assert 'href="/download/windows"' in body
+    assert 'href="/download/windows/exe"' in body
     assert 'href="/download/apk"' in body
     assert "<details" in body
     assert "aivpn-windows.zip" not in body
 
 
-async def test_download_page_renders_stored_aivpn_key():
+async def test_download_page_shows_no_connection_keys():
+    """Страница /download не показывает ключи: подключение только кнопкой."""
     from app.services.aivpn import build_aivpn_uri
 
     await db.init_db()
@@ -144,7 +146,26 @@ async def test_download_page_renders_stored_aivpn_key():
     async with _client() as c:
         resp = await c.get("/download", params={"token": token})
     assert resp.status_code == 200
-    assert key in resp.text
+    assert key not in resp.text
+
+
+async def test_download_page_renders_no_aivpn_key():
+    """Ключ AIVPN тоже не показываем: клиенты подключаются кнопкой."""
+    from app.services.aivpn import build_aivpn_uri
+
+    await db.init_db()
+    uid = 970203
+    token = await db.upsert_customer(uid, "pwd-win3", int(time.time()) + 86400, "month")
+    key = build_aivpn_uri("1.2.3.4", 8443, "c2VydmVyLXB1YmtleQ", psk="cHNr", client_ip="10.8.0.2")
+    async with db.conn() as conn:
+        await conn.execute(
+            "UPDATE customers SET aivpn_uri = ? WHERE telegram_id = ?",
+            (key, uid),
+        )
+    async with _client() as c:
+        resp = await c.get("/download", params={"token": token})
+    assert resp.status_code == 200
+    assert key not in resp.text
 
 
 async def test_download_page_hides_dead_vless_style_aivpn_key():

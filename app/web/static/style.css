@@ -787,10 +787,6 @@ select:disabled { opacity: .5; }
 .plan-row .btn.sm {
   flex: 1 1 100%;
   margin-top: 2px;
-  background: var(--soft);
-  border-color: var(--border-2);
-  color: var(--text);
-  box-shadow: none;
 }
 
 .row-key { padding: 10px 0; border-bottom: 1px solid rgba(255, 255, 255, .05); }

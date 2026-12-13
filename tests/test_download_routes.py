@@ -33,6 +33,16 @@ def test_download_routes_allow_head():
     }
     assert allowed["/download/apk"] == {"GET", "HEAD"}
     assert allowed["/download/windows"] == {"GET", "HEAD"}
+    assert allowed["/download/windows/exe"] == {"GET", "HEAD"}
+
+
+def test_download_windows_exe_unpacks_single_binary():
+    """На сайте Windows отдаётся одним .exe, без архива."""
+    if not pages.WINDOWS_ZIP_PATH.exists():
+        pytest.skip("архив Windows-клиента не собран в этом окружении")
+    path = pages._ensure_windows_exe()
+    assert path.name == "KOGateway.exe"
+    assert path.stat().st_size > 0
 
 
 async def test_download_windows_is_attachment_zip():
@@ -56,7 +66,7 @@ def test_app_links_use_download_endpoints_and_app_store():
     apps = api_client._app_links(_Req())
 
     assert apps["android"].endswith("/download/apk")
-    assert apps["windows"].endswith("/download/windows")
+    assert apps["windows"].endswith("/download/windows/exe")
     # Основной клиент iPhone — VK Turn Proxy из TestFlight, TestFlight ставится
     # из App Store. Оба адреса приходят в мини-апп экраном «Скачать клиенты».
     assert apps["ios_vkturn"] == pages.config.APP_IOS_VKTURN_URL

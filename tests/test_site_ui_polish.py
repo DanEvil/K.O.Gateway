@@ -1,0 +1,77 @@
+"""Сайт: без ключей, реферальная ссылка на сайт, подписи клиентов."""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+import time
+from pathlib import Path
+
+from app.db import database as db
+from app.web.routes import api_client, subscriptions as subscr
+
+
+STATIC = Path(__file__).resolve().parents[1] / "app" / "web" / "static"
+
+
+class _Req:
+    base_url = "https://site.example/"
+    cookies: dict = {}
+    headers: dict = {}
+
+
+def test_connect_page_names_android_button():
+    from aiohttp.test_utils import make_mocked_request
+
+    req = make_mocked_request(
+        "GET",
+        "/connect/tok-AND1",
+        match_info={"token": "tok-AND1"},
+        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8)"},
+    )
+    resp = asyncio.run(subscr.handle_connect(req))
+    assert resp.status == 200
+    assert "Подключить на Android (K.O. Gateway)" in resp.text
+    assert "Установить VK Turn Proxy" not in resp.text
+    assert "Скопировать ключ WDTT" not in resp.text
+
+
+def test_referrals_return_site_link(monkeypatch):
+    """Ссылка «поделиться сайтом» — это /r/<referral_code> из site_users."""
+    monkeypatch.setattr(api_client.config, "SITE_URL", "https://site.example")
+    uid = 970501
+    code = "ref" + secrets.token_hex(3)
+
+    async def scenario():
+        await db.init_db()
+        await db.upsert_customer(uid, "ref-user", int(time.time()) + 86400, "month")
+        async with db.conn() as conn:
+            await conn.execute(
+                "INSERT OR REPLACE INTO site_users "
+                "(email, username, password_hash, telegram_id, referral_code, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (f"ref_{uid}@wdtt.local", "ref", "", uid, code, int(time.time())),
+            )
+        return await api_client.referrals(_Req(), uid)
+
+    payload = asyncio.run(scenario())
+    assert payload["site_link"] == f"https://site.example/r/{code}"
+    assert payload["link"] == payload["site_link"]
+    if api_client.config.TELEGRAM_BOT_USERNAME:
+        assert payload["bot_link"].startswith("https://t.me/")
+
+
+def test_cabinet_js_has_site_share_and_expected_labels():
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "data-share" in js
+    assert "me.ref_link" in js
+    assert "K.O. Gateway (.exe)" in js
+    assert "WDTT</span>" in js
+    assert "Ключи подключения" not in js
+
+
+def test_prolong_buttons_are_red():
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    block = css.split(".plan-row .btn.sm {", 1)[1].split("}", 1)[0]
+    assert "background" not in block
+    assert "color" not in block

@@ -1345,6 +1345,15 @@ async def get_site_user_by_email(email: str) -> dict | None:
         return dict(row) if row else None
 
 
+async def get_site_user_by_telegram_id(telegram_id: int) -> dict | None:
+    async with conn() as db:
+        cur = await db.execute(
+            "SELECT * FROM site_users WHERE telegram_id = ?", (int(telegram_id),)
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
 # ---------- сайт-рефералы (отдельно от тг-рефералов) ----------
 
 def generate_referral_code(length: int = 8) -> str:

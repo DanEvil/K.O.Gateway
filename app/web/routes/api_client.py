@@ -203,7 +203,7 @@ def _app_links(request: Request) -> dict:
     site = (config.SITE_URL or str(request.base_url)).rstrip("/")
     return {
         "android": f"{site}/download/apk",
-        "windows": f"{site}/download/windows",
+        "windows": f"{site}/download/windows/exe",
         "ios_vkturn": config.APP_IOS_VKTURN_URL,
         "ios_testflight": config.APP_IOS_TESTFLIGHT_URL,
         "ios_kogateway": config.APP_IOS_KOGATEWAY_URL,
@@ -380,17 +380,31 @@ async def delete_account(request: Request, uid: int = Depends(current_user)) -> 
 
 @router.get("/referrals")
 async def referrals(request: Request, uid: int = Depends(current_user)) -> dict:
+    """Реферальные ссылки: сайт (site_users.referral_code) и бот в Telegram."""
     customer = await _customer_or_404(uid)
+    site_user = await db.get_site_user_by_telegram_id(uid)
     async with db.conn() as conn:
         row = await (await conn.execute(
             "SELECT COUNT(*) AS c FROM referrals WHERE referrer_id = ?", (uid,)
         )).fetchone()
     count = int(row["c"] or 0)
-    base = _base_url(request)
-    code = customer.get("sub_token") or ""
+    site_count = 0
+    code = str((site_user or {}).get("referral_code") or "")
+    if site_user:
+        try:
+            site_count = await db.get_site_referrals_count(int(site_user["id"]))
+        except Exception:
+            site_count = 0
+    site_base = (config.SITE_URL or _base_url(request)).rstrip("/")
+    site_link = f"{site_base}/r/{code}" if code else ""
+    bot_username = (config.TELEGRAM_BOT_USERNAME or "").strip().lstrip("@")
+    bot_link = f"https://t.me/{bot_username}" if bot_username else ""
     return {
-        "link": f"{base}/r/{code}" if code else "",
+        "link": site_link,
+        "site_link": site_link,
+        "bot_link": bot_link,
         "count": count,
+        "site_count": site_count,
         "reward_days": config.REFERRAL_REWARD_DAYS,
         "percent": int(customer.get("ref_percent") or 0),
     }

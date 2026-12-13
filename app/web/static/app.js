@@ -256,11 +256,13 @@
   async function loadMe() {
     if (!authed) return;
     try {
-      const [auth, status] = await Promise.all([
+      const [auth, status, ref] = await Promise.all([
         api('/api/v1/auth/me'),
         api('/api/v1/status').catch(() => null),
+        api('/api/v1/referrals').catch(() => null),
       ]);
       me = mergeMe(auth, status);
+      if (ref && ref.link) me.ref_link = ref.link;
     } catch (e) {
       me = null;
     }
@@ -413,51 +415,37 @@
 
     const apps = me.apps || {};
     const apkUrl = apps.android || '/download/apk';
-    const winUrl = apps.windows || '/download/windows';
+    const winUrl = apps.windows || '/download/windows/exe';
     const iosVkTurnUrl = apps.ios_vkturn || '';
-    const iosKoUrl = apps.ios_kogateway || '';
 
     const appsHtml = `
       <div class="card">
         <h3>📱 Скачать клиенты</h3>
         <div class="app-grid">
-          ${iosVkTurnUrl ? `
-          <a class="app-card" href="${esc(iosVkTurnUrl)}" target="_blank" rel="noopener">
-            <span class="app-ico">📲</span><span>iPhone / iPad — VK Turn Proxy</span><span class="app-sub">WDTT, TestFlight</span>
-          </a>` : ''}
-          <a class="app-card" href="${esc(apkUrl)}" download>
-            <span class="app-ico">🤖</span><span>Android (APK)</span><span class="app-sub">KOGateway + AIVPN</span>
+          <a class="app-card" href="${esc(iosVkTurnUrl || '/download')}" ${iosVkTurnUrl ? 'target="_blank" rel="noopener"' : ''}>
+            <span class="app-ico">📲</span><span>iPhone / iPad</span><span class="app-sub">WDTT</span>
           </a>
-          ${iosKoUrl ? `
-          <a class="app-card" href="${esc(iosKoUrl)}" target="_blank" rel="noopener">
-            <span class="app-ico">📲</span><span>iOS — K.O. Gateway</span><span class="app-sub">Сборка по приглашению</span>
-          </a>` : ''}
+          <a class="app-card" href="${esc(apkUrl)}" download>
+            <span class="app-ico">🤖</span><span>Android (APK)</span><span class="app-sub">K.O. Gateway</span>
+          </a>
           <a class="app-card" href="${esc(winUrl)}" download>
-            <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">PWDTT / AIVPN (zip)</span>
+            <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">K.O. Gateway (.exe)</span>
           </a>
         </div>
-        <p class="note">iPhone: сначала поставьте TestFlight из App Store, затем карточка «VK Turn Proxy» → «Принять» в TestFlight. Сервер добавляется кнопкой «📲 Подключить на iPhone (WDTT)». Android: скачайте APK и разрешите установку из этого источника. Везде до подключения обязателен вход в VK.</p>
+        <p class="note">iPhone: клиент WDTT, сервер добавляется кнопкой «Подключить на iPhone». Android: скачайте APK и разрешите установку из этого источника. Везде до подключения обязателен вход в VK.</p>
       </div>
     `;
 
     const connectUrl = me.links && me.links.unified;
-    const keyLabels = { unified: 'Ссылка подключения', subscription: 'Ссылка подписки', site: 'Сайт' };
-    const keysRows = (me.links && Object.keys(me.links).length) ?
-      Object.entries(me.links).map(([k, v]) =>
-        `<div class="row-key"><span class="k">${keyLabels[k] || k}</span><span class="v"><span class="link-text">${esc(v)}</span><span class="copy" data-copy="${esc(v)}">копировать</span></span></div>`
-      ).join('') :
-      '<p class="note">Ключи появятся после первого запроса подписки.</p>';
 
     const connectHtml = `
       <div class="card">
         <h3>⚡ Подключение в 1 клик</h3>
         ${(isSubActive && connectUrl) ? `
           <p>Один тап: откроем клиент и добавим туда вашу подписку.</p>
-          <a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть приложение и добавить подписку</a>
-          <p class="note">Android — K.O. Gateway, iPhone — клиент WDTT, Windows — Hiddify/PWDTT. Если приложение не открылось, на странице будут кнопки и ссылка для копирования.</p>
+          <a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Подключить на Android (K.O. Gateway)</a>
+          <p class="note">Android — K.O. Gateway, iPhone — клиент WDTT, Windows — K.O. Gateway. Если приложение не открылось, на странице подключения будут запасные кнопки.</p>
         ` : '<p class="note">Подписка не активна — продлите тариф, чтобы подключиться в один клик.</p>'}
-        <div class="card-subhead">🔑 Ключи подключения</div>
-        ${keysRows}
       </div>
     `;
 
@@ -482,6 +470,22 @@
       </div>
     ` : '';
 
+    const refLink = me.ref_link || '';
+    const botUrl = me.bot_url || '';
+    const referralHtml = `
+      <div class="card">
+        <h3>👥 Реферальная программа</h3>
+        <p>Пригласите друга — получите бонусные дни. Делитесь сайтом или ботом в Telegram.</p>
+        ${refLink ? `
+          <div class="link-box"><span class="link-text">${esc(refLink)}</span><span class="copy" data-copy="${esc(refLink)}">копировать</span></div>
+          <button class="btn" data-share="${esc(refLink)}">Поделиться сайтом</button>
+        ` : ''}
+        ${botUrl ? `
+          <p class="note" style="margin-top:12px">Ссылка на бота в Telegram:</p>
+          <div class="link-box"><span class="link-text">${esc(botUrl)}</span><span class="copy" data-copy="${esc(botUrl)}">копировать</span></div>
+        ` : ''}
+      </div>`;
+
     return headHtml('Личный кабинет', 'Управление подпиской') +
       emailBanner +
       `<div class="card hero-card">
@@ -489,13 +493,8 @@
         <div class="hero-sub">Активна до ${fmtDate(me.expires_at)} · ${days}</div>
         <span class="badge ${isSubActive ? 'ok' : 'err'}">${isSubActive ? '● Активна' : '● Не активна'}</span>
       </div>` +
-      appsHtml + connectHtml + plansHtml + whiteListHtml +
-      `<div class="card">
-        <h3>👥 Реферальная программа</h3>
-        <p>Пригласите друга — получите бонусные дни.</p>
-        <div class="link-box"><span class="link-text">${esc(me.bot_url || '')}</span><span class="copy" data-copy="${esc(me.bot_url || '')}">копировать</span></div>
-      </div>
-      <button class="btn secondary" onclick="authLogout()">Выйти</button>`;
+      appsHtml + connectHtml + plansHtml + whiteListHtml + referralHtml +
+      `<button class="btn secondary" onclick="authLogout()">Выйти</button>`;
   }
 
   /* ---------- рендер ---------- */
@@ -577,6 +576,21 @@
   document.addEventListener('click', (e) => {
     const el = e.target.closest('.copy[data-copy]');
     if (el) copy(el.getAttribute('data-copy') || '');
+  });
+
+  document.addEventListener('click', async (e) => {
+    const el = e.target.closest('[data-share]');
+    if (!el) return;
+    const url = el.getAttribute('data-share') || '';
+    if (!url) return;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'K.O. Gateway', text: 'Быстрый VPN на WDTT', url });
+        return;
+      } catch (_) {}
+    }
+    copy(url);
+    toast('Ссылка скопирована — отправьте её другу');
   });
 
   document.addEventListener('DOMContentLoaded', init);

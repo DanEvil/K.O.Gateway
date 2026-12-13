@@ -1763,7 +1763,6 @@ async def handle_connect(request: web.Request) -> web.Response:
     # iOS: основной клиент — VK Turn Proxy из TestFlight (схема wdtt://).
     # K.O. Gateway на iPhone — сборка по приглашению, ссылка из env.
     ios_app_url = (config.APP_IOS_KOGATEWAY_URL or "").strip()
-    ios_vkturn_url = (getattr(config, "APP_IOS_VKTURN_URL", "") or "").strip()
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1799,7 +1798,6 @@ details.key summary::-webkit-details-marker{{display:none}}
 <h1>⚡ Подключение в 1 клик</h1>
 <p class="sub" id="suburl">{sub_esc}</p>
 <div id="btns"></div>
-<div id="wdtt-key"></div>
 <p class="note">⚠️ Вход в VK обязателен до подключения: VK отключил анонимный вход в звонки. На iOS — <b>Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…»</b> (Session должна стать Active), на Android — <b>«Лаборатория аккаунтов» → «Привязать аккаунт VK»</b>, в PWDTT на Windows — кнопка VK в левом меню («Режим: cookies»). Без этого WDTT покажет «anonymous calls are disabled» или «ссылка недействительна». После входа импортируйте ключ заново.</p>
 <p class="note">Открываем приложение автоматически и сразу добавляем подписку. Если браузер спросит разрешение — подтвердите. Все оплаченные дни сохраняются; ниже есть запасные кнопки.</p>
 </div>
@@ -1816,28 +1814,23 @@ details.key summary::-webkit-details-marker{{display:none}}
   var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
   var appDeep = {json.dumps(app_deep)};
   var iosApp = {json.dumps(ios_app_url)};
-  var iosVkTurn = {json.dumps(ios_vkturn_url)};
-  // iOS: клиент по умолчанию — VK Turn Proxy (схема wdtt://). Ссылку ждём
-  // из /links: панель отдаёт готовый ключ с VK-хешами, и только он добавляет
-  // сервер в приложение одним тапом. rawline:// оставляем на случай, если
-  // стоит сборка K.O. Gateway.
+  // iOS: клиент по умолчанию — WDTT (VK Turn Proxy). Ссылку ждём из /links:
+  // панель отдаёт готовый payload, и только он добавляет сервер одним тапом.
   var deep = isWindows
     ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
     : (isIOS ? '' : appDeep);
   var btns = [];
   if (isAndroid) {{
-    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
+    btns.push(['Подключить на Android (K.O. Gateway)', appDeep, 'primary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
   }} else if (isIOS) {{
-    if (iosVkTurn) btns.push(['📲 Установить VK Turn Proxy (TestFlight)', iosVkTurn, 'secondary']);
-    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'secondary']);
     if (iosApp) btns.push(['📲 K.O. Gateway для iOS', iosApp, 'secondary']);
-    btns.push(['Подключение идёт через VK Turn Proxy: кнопка ниже добавляет сервер в приложение одним тапом.', '', 'note']);
+    btns.push(['Подключение идёт через WDTT: кнопка ниже добавляет сервер в приложение одним тапом.', '', 'note']);
   }} else if (isWindows) {{
     btns.push(['⚡ Импортировать в Hiddify', deep, 'primary']);
     btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
   }} else {{
-    btns.push(['⚡ Открыть K.O. Gateway и добавить подписку', appDeep, 'primary']);
+    btns.push(['Подключить на Android (K.O. Gateway)', appDeep, 'primary']);
   }}
   function copyText(text) {{
     if (navigator.clipboard && window.isSecureContext) {{
@@ -1875,49 +1868,14 @@ details.key summary::-webkit-details-marker{{display:none}}
     .then(function(r) {{ return r.ok ? r.json() : null; }})
     .then(function(d) {{
       if (!d) return;
-      var extra = [];
       if (isIOS) {{
-        // wdtt://… с фрагментом-именем: vk-turn-proxy-ios покажет
-        // «Import Connection Link?» → Import → сервер появится в списке
-        // и сразу станет активным. Это и есть «подключить одним тапом».
+        // vkturnproxy://import?data=… — сервер добавляется в приложение
+        // одним тапом, ключ вручную не копируют.
         if (d.wdtt_ios_deep) extra.push(['📲 Подключить на iPhone (WDTT)', d.wdtt_ios_deep, 'primary']);
-        else extra.push(['Ключ WDTT ещё готовится: обновите страницу через минуту.', '', 'note']);
+        else extra.push(['Сервер ещё готовится: обновите страницу через минуту.', '', 'note']);
         if (d.ios_kogateway) extra.push(['📲 K.O. Gateway для iOS', d.ios_kogateway, 'secondary']);
-      }} else if (isAndroid) {{
-        if (d.wdtt_android) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_android, 'secondary']);
-      }} else if (isWindows) {{
-        if (d.wdtt_windows) extra.push(['🧩 Скопировать ключ WDTT (PWDTT)', 'copy:' + d.wdtt_windows, 'secondary']);
-      }} else {{
-        if (d.wdtt_windows) extra.push(['🧩 Скопировать ключ WDTT', 'copy:' + d.wdtt_windows, 'secondary']);
       }}
       if (extra.length) renderBtns(isIOS ? extra.concat(btns) : btns.concat(extra));
-      // Ключ показываем текстом только там, где он нужен для ручного импорта:
-      // на iOS сервер добавляется кнопкой wdtt://, ключ вручную не копируют.
-      var wdttKey = isAndroid
-        ? (d.wdtt_android || d.wdtt_windows)
-        : (isIOS && d.wdtt_ios_deep ? '' : (d.wdtt_ios || d.wdtt_windows));
-      if (wdttKey) {{
-        var det = document.createElement('details');
-        det.className = 'key';
-        var sum = document.createElement('summary');
-        sum.textContent = '🔑 Ключ WDTT — вставить вручную';
-        var box = document.createElement('div');
-        box.className = 'mono';
-        var code = document.createElement('code');
-        code.textContent = wdttKey;
-        box.appendChild(code);
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn secondary';
-        btn.textContent = '📋 Скопировать ключ WDTT';
-        btn.addEventListener('click', function() {{
-          if (navigator.clipboard) navigator.clipboard.writeText(wdttKey);
-        }});
-        det.appendChild(sum);
-        det.appendChild(box);
-        det.appendChild(btn);
-        document.getElementById('wdtt-key').appendChild(det);
-      }}
     }})
     .catch(function() {{}});
   // Безопасно: html строится только из server-side значений — token валидирован
@@ -1934,10 +1892,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     var box = document.createElement('p');
     box.id = 'ios-hint';
     box.style.cssText = 'font-size:12px;color:#ffb4b9;margin:14px 0 0;text-align:center;line-height:1.5';
-    var tail = iosVkTurn
-      ? '<a href="' + iosVkTurn + '" style="color:#ff5a63;text-decoration:underline">Установите VK Turn Proxy из TestFlight</a>, откройте его один раз, затем вернитесь сюда.'
-      : 'Установите VK Turn Proxy из TestFlight, откройте его один раз, затем вернитесь сюда.';
-    box.innerHTML = 'VK Turn Proxy не открылся. ' + tail;
+    box.textContent = 'WDTT не открылся. Обновите страницу и нажмите кнопку ещё раз.';
     var host = document.getElementById('btns');
     if (host && host.parentNode) host.parentNode.insertBefore(box, host.nextSibling);
   }}

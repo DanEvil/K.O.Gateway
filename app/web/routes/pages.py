@@ -32,6 +32,8 @@ WINDOWS_ZIP_PATH = (
     Path(__file__).resolve().parent.parent
     / "static" / "downloads" / "KOGateway-Windows.zip"
 )
+WINDOWS_EXE_PATH = WINDOWS_ZIP_PATH.with_name("KOGateway.exe")
+WINDOWS_EXE_MEDIA_TYPE = "application/vnd.microsoft.portable-executable"
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _REF_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 MAX_SOS_BYTES = 15 * 1024
@@ -168,14 +170,10 @@ __KEY_LINE__
 <p><b>iOS:</b> Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…» → Session должна стать Active.</p>
 <p><b>Windows:</b> в PWDTT нажмите кнопку VK в левом меню и войдите — плашка покажет «Режим: cookies».</p>
 </div>
-<div class="card"><h1>🔑 Ключ WDTT</h1>
-__WDTT_BLOCK__
-</div>
 <div class="card"><h1>📲 iPhone / iPad</h1>
 __IOS_BLOCK__</div>
 <div class="card"><h1>🪟 Windows</h1>
-<p>K.O. Gateway для Windows — приложение на Rust с тем же туннелем и QR-привязкой: архив → распаковать → запустить <code>KOGateway.exe</code>. Режим по умолчанию — системный прокси без прав администратора, TUN включается отдельно.</p>
-__AIVPN_BLOCK__
+<p>K.O. Gateway для Windows — приложение на Rust с тем же туннелем и QR-привязкой: скачайте <code>KOGateway.exe</code> и запустите. Режим по умолчанию — системный прокси без прав администратора, TUN включается отдельно.</p>
 __ZIP_BUTTON__
 <p class="apk-meta">__ZIP_META__</p>
 <a class="btn ghost" href="/pair">Подключить Windows по QR с телефона</a>
@@ -198,7 +196,7 @@ document.addEventListener('click', function(e) {
 
 
 def _zip_button() -> str:
-    """Кнопка скачивания Windows-клиента или честная заглушка, пока архива нет."""
+    """Кнопка скачивания Windows-клиента одним .exe (или честная заглушка)."""
     try:
         ready = WINDOWS_ZIP_PATH.stat().st_size > 0
     except OSError:
@@ -206,22 +204,57 @@ def _zip_button() -> str:
     if not ready:
         return (
             '<p class="apk-meta">Сборка для Windows готовится — '
-            "кнопка появится, как только архив будет выложен.</p>"
+            "кнопка появится, как только файл будет выложен.</p>"
         )
-    return '<a class="btn" href="/download/windows" download>Скачать K.O. Gateway для Windows (.zip)</a>'
+    return (
+        '<a class="btn" href="/download/windows/exe" download>'
+        "Скачать K.O. Gateway для Windows (.exe)</a>"
+    )
+
+
+def _ensure_windows_exe() -> Path:
+    """Достать KOGateway.exe из архива: на сайте отдаём один файл.
+
+    Архив приходит из CI, exe внутри него свежий; распаковываем лениво и
+    только если exe старше архива, чтобы обновление zip подхватывалось само.
+    """
+    try:
+        zip_mtime = WINDOWS_ZIP_PATH.stat().st_mtime
+    except OSError:
+        return WINDOWS_EXE_PATH
+    try:
+        if WINDOWS_EXE_PATH.exists() and WINDOWS_EXE_PATH.stat().st_mtime >= zip_mtime:
+            return WINDOWS_EXE_PATH
+        import zipfile
+
+        with zipfile.ZipFile(WINDOWS_ZIP_PATH) as archive:
+            member = next(
+                (name for name in archive.namelist() if name.lower().endswith("kogateway.exe")),
+                "",
+            )
+            if not member:
+                return WINDOWS_EXE_PATH
+            data = archive.read(member)
+        tmp = WINDOWS_EXE_PATH.with_name(WINDOWS_EXE_PATH.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(WINDOWS_EXE_PATH)
+    except Exception as exc:  # архив может быть недокачан — страница не падает
+        log.debug("windows exe: распаковка не удалась: %s", exc)
+    return WINDOWS_EXE_PATH
 
 
 def _zip_meta() -> str:
-    """Размер архива Windows-клиента; честно сообщает, если файл ещё не залит."""
+    """Размер exe-файла Windows-клиента; честно сообщает, если файла нет."""
     try:
-        size = WINDOWS_ZIP_PATH.stat().st_size
+        _ensure_windows_exe()
+        size = WINDOWS_EXE_PATH.stat().st_size
     except OSError:
-        return "Архив ещё не загружен на сервер — загрузите его через админку."
+        return "Файл ещё не загружен на сервер — загрузите его через админку."
     if size <= 0:
-        return "Архив ещё не загружен на сервер — загрузите его через админку."
+        return "Файл ещё не загружен на сервер — загрузите его через админку."
     return (
-        f"{size / (1024 * 1024):.1f} МиБ · распакуйте архив → "
-        "запустите KOGateway.exe → вставьте ключ"
+        f"{size / (1024 * 1024):.1f} МиБ · один файл, запускается сразу → "
+        "вставьте ключ подключения"
     )
 
 
@@ -272,96 +305,17 @@ async def download_windows() -> FileResponse:
     return _binary_response(WINDOWS_ZIP_PATH, "application/zip", WINDOWS_ZIP_NAME)
 
 
+@router.api_route("/download/windows/exe", methods=["GET", "HEAD"], include_in_schema=False)
+async def download_windows_exe() -> FileResponse:
+    """K.O. Gateway для Windows одним исполняемым файлом."""
+    path = await asyncio.to_thread(_ensure_windows_exe)
+    return _binary_response(path, WINDOWS_EXE_MEDIA_TYPE, "KOGateway.exe")
+
+
 @router.get("/download", include_in_schema=False)
 async def download_page(token: str = Query(default="", max_length=128)) -> HTMLResponse:
-    """Публичная страница установки: APK, импорт ключа, аварийная оплата."""
+    """Публичная страница установки: клиенты, вход в VK, аварийная оплата."""
     safe_token = token if _TOKEN_RE.fullmatch(token or "") else ""
-    customer = None
-    if safe_token:
-        try:
-            from app.db.database import get_customer_by_subscription_token
-
-            customer = await get_customer_by_subscription_token(safe_token)
-        except Exception as exc:  # страница не должна падать из-за БД
-            log.debug("download: клиент недоступен: %s", exc)
-    aivpn_uri = str((customer or {}).get("aivpn_uri") or "").strip()
-    if aivpn_uri:
-        from app.services.aivpn import is_valid_aivpn_uri
-
-        if not is_valid_aivpn_uri(aivpn_uri):
-            aivpn_uri = ""
-    if aivpn_uri:
-        aivpn_block = (
-            '<p style="margin:10px 0 8px">Ключ: '
-            f'<code>{html.escape(aivpn_uri)}</code></p>'
-        )
-    else:
-        aivpn_block = (
-            '<p style="margin:10px 0 8px">Ключ появится после первого '
-            "запроса подписки на ноде с AIVPN.</p>"
-        )
-    wdtt_block = (
-        '<p style="margin:0">Ключ появится после первой выдачи подписки '
-        "(нужна активная подписка).</p>"
-    )
-    if customer and customer.get("wdtt_password"):
-        try:
-            from app.services.sub_generator import SubGenerator
-            import bot as _bot
-
-            generator = SubGenerator(getattr(_bot, "redis_client", None))
-            key_ios, key_win = await asyncio.gather(
-                generator.resolve_wdtt_link(customer, "ios"),
-                generator.resolve_wdtt_link(customer, "windows"),
-            )
-            vk_note = (
-                '<p class="note" style="margin:12px 0 0">⚠️ Вход в VK обязателен до '
-                "подключения: VK отключил анонимный вход в звонки. На iOS — "
-                "<b>Settings → VK Account Auth → «Use VK account (cookie) auth» → "
-                "«Log in to VK…»</b> (Session должна стать Active); на Android — "
-                "«Лаборатория аккаунтов» → «Привязать аккаунт VK»; в PWDTT на Windows — "
-                "кнопка VK в левом меню → «Режим: cookies». Без этого WDTT покажет "
-                "«anonymous calls are disabled» или «ссылка недействительна».</p>"
-            )
-            parts = []
-            if key_win:
-                parts.append(
-                    '<p style="margin:10px 0 4px">Windows — PWDTT:</p>'
-                    f'<div class="mono"><code>{html.escape(key_win)}</code></div>'
-                    '<button class="btn ghost" data-copy="'
-                    + html.escape(key_win, quote=True)
-                    + '">📋 Скопировать ключ WDTT (Windows)</button>'
-                )
-            if key_ios:
-                from app.services.sub_generator import (
-                    wdtt_link_is_ready,
-                    wdtt_vkturnproxy_link,
-                    wdtt_link_with_name,
-                )
-
-                # Без настоящего VK-хеша кнопка ведёт в «Connection Link
-                # Invalid»: такой ключ показываем только текстом-заглушкой.
-                if wdtt_link_is_ready(key_ios):
-                    # Имя сервера в VK Turn Proxy — ровно «K.O. Gateway»,
-                    # без хвоста из токена.
-                    ios_name = "K.O. Gateway"
-                    # Safari отвергает colon-форму как невалидный URL, поэтому
-                    # кнопка несёт vkturnproxy://import?data=… (нативный payload).
-                    ios_deep = wdtt_vkturnproxy_link(
-                        key_ios, ios_name
-                    ) or wdtt_link_with_name(key_ios, ios_name)
-                    parts.append(
-                        '<p style="margin:16px 0 4px">iOS — одно нажатие:</p>'
-                        '<a class="btn" href="'
-                        + html.escape(ios_deep, quote=True)
-                        + '">📲 Подключить на iPhone (WDTT)</a>'
-                        '<p class="note" style="margin:8px 0 0">Откроется VK Turn Proxy: '
-                        "подтвердите «Import» — сервер добавится в список и станет активным.</p>"
-                    )
-            if parts:
-                wdtt_block = "".join(parts) + vk_note
-        except Exception as exc:  # панель может быть недоступна — не роняем страницу
-            log.debug("download: WDTT-ключ недоступен: %s", exc)
     if config.APP_IOS_KOGATEWAY_URL.strip():
         ios_app_btn = (
             '<a class="btn" href="'
@@ -401,7 +355,10 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
     # Без токена личных ссылок нет: /connect/ без токена отдаёт 404, поэтому
     # кнопки ведут на вход, а вместо пустого ключа показывается подсказка.
     if safe_token:
-        key_line = f'<p>Ключ: <code>{html.escape(safe_token)}</code></p>'
+        key_line = (
+            '<p style="margin:0 0 6px">Доступ готов: нажмите «Подключить в '
+            "приложении» — ключ подставится сам, вручную его вводить не нужно.</p>"
+        )
         connect_href = html.escape(f"/connect/{safe_token}", quote=True)
         sos_href = html.escape(f"/sos?token={safe_token}", quote=True)
     else:
@@ -417,8 +374,6 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         .replace("__APK_META__", html.escape(_apk_meta()))
         .replace("__ZIP_BUTTON__", _zip_button())
         .replace("__ZIP_META__", html.escape(_zip_meta()))
-        .replace("__AIVPN_BLOCK__", aivpn_block)
-        .replace("__WDTT_BLOCK__", wdtt_block)
         .replace("__IOS_BLOCK__", ios_block)
         .replace("__KEY_LINE__", key_line)
         .replace("__CONNECT__", connect_href)
