@@ -4,10 +4,10 @@ use std::time::Duration;
 
 pub const APP_NAME: &str = "KOGateway";
 pub const APP_TITLE: &str = "K.O. Gateway";
-pub const USER_AGENT: &str = "KOGateway/0.3 (Windows)";
+pub const USER_AGENT: &str = "KOGateway/0.3.1 (Windows)";
 pub const DEFAULT_API: &str = "https://sub.ko-gateway.ru";
 pub const PROXY_ADDR: &str = "127.0.0.1:2080";
-pub const APP_VERSION: &str = "0.3.0";
+pub const APP_VERSION: &str = "0.3.1";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Mode {
