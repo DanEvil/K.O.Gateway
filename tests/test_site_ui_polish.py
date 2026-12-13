@@ -12,6 +12,7 @@ from app.web.routes import api_client, subscriptions as subscr
 
 
 STATIC = Path(__file__).resolve().parents[1] / "app" / "web" / "static"
+SRC = Path(__file__).resolve().parents[1] / "app" / "web"
 
 
 class _Req:
@@ -77,6 +78,29 @@ def test_miniapp_shows_visible_site_link_for_desktop():
     assert "tdesktop" in js
     assert "Открыть сайт в браузере" in js
     assert 'id="cabinet-open"' in js
+
+
+def test_cabinet_connect_button_follows_device():
+    """Кабинет на ПК не должен предлагать Android — платформа определяется сама."""
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "function detectPlatform()" in js
+    assert "Подключить на iPhone (WDTT)" in js
+    assert "Скачать K.O. Gateway для Windows (.exe)" in js
+    assert "Открыть страницу подключения" in js
+    block = js.split("const connectUrl = me.links", 1)[1].split("const connectHtml", 1)[0]
+    assert "plat === 'android'" in block
+    assert "plat === 'ios'" in block
+    assert "plat === 'windows'" in block
+    assert "const plat = detectPlatform();" in block
+    assert "${connectBtn}" in js.split("const connectHtml", 1)[1].split("`;", 1)[0]
+
+
+def test_connect_page_defines_extra_buttons():
+    """extra объявляется до push, иначе iOS-кнопка падала в ReferenceError."""
+    page = (SRC / "routes" / "subscriptions.py").read_text(encoding="utf-8")
+    chunk = page.split("fetch('/connect/'", 1)[1].split(".catch(function", 1)[0]
+    assert "var extra = [];" in chunk
+    assert chunk.index("var extra = [];") < chunk.index("extra.push")
 
 
 def test_prolong_buttons_are_red():

@@ -1868,6 +1868,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     .then(function(r) {{ return r.ok ? r.json() : null; }})
     .then(function(d) {{
       if (!d) return;
+      var extra = [];
       if (isIOS) {{
         // vkturnproxy://import?data=… — сервер добавляется в приложение
         // одним тапом, ключ вручную не копируют.

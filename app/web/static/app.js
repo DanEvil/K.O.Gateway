@@ -77,6 +77,21 @@
     return /Windows NT|Win64|WOW64/i.test(ua);
   }
 
+  /* Платформа по Telegram + User-Agent: кабинет открывают и на телефоне,
+     и в Telegram Desktop на ПК, и в обычном браузере. */
+  function detectPlatform() {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    const plat = tgPlatform();
+    if (plat === 'ios' || /iPhone|iPad|iPod/i.test(ua)) return 'ios';
+    if (plat === 'android' || /Android/i.test(ua)) return 'android';
+    if (plat === 'tdesktop' || plat === 'macos' || plat === 'web' || plat === 'webk') {
+      return isWindowsClient() ? 'windows' : 'other';
+    }
+    if (/Windows NT|Win64|WOW64/i.test(ua)) return 'windows';
+    if (/Macintosh|Mac OS X/i.test(ua)) return 'macos';
+    return 'other';
+  }
+
   /* ---------- API ---------- */
   async function api(path, opts = {}) {
     const headers = { 'Content-Type': 'application/json' };
@@ -459,13 +474,35 @@
 
     const connectUrl = me.links && me.links.unified;
 
+    // Кабинет открывают с разных устройств — кнопка одна, но своя для каждого.
+    const plat = detectPlatform();
+    let connectBtn = '';
+    let connectNote = '';
+    if (plat === 'android') {
+      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Подключить на Android (K.O. Gateway)</a>`;
+      connectNote = 'K.O. Gateway откроется сам и добавит подписку. Если не открылся — на странице подключения есть APK.';
+    } else if (plat === 'ios') {
+      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Подключить на iPhone (WDTT)</a>`;
+      connectNote = 'Клиент — WDTT, сервер добавляется одним тапом. Если приложение не открылось — обновите страницу и нажмите снова.';
+    } else if (plat === 'windows') {
+      connectBtn = `<a class="btn" href="${esc(winUrl)}" download>🪟 Скачать K.O. Gateway для Windows (.exe)</a>
+            <a class="btn secondary" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть страницу подключения</a>`;
+      connectNote = 'Windows: скачайте K.O. Gateway (.exe), запустите и нажмите «Добавить подписку». Запасные кнопки — на странице подключения.';
+    } else if (plat === 'macos') {
+      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть страницу подключения</a>`;
+      connectNote = 'Отдельного клиента для macOS нет — подключитесь с iPhone (WDTT) или с Windows-клиента.';
+    } else {
+      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть страницу подключения</a>`;
+      connectNote = 'Android — K.O. Gateway, iPhone — WDTT, Windows — K.O. Gateway (.exe). Страница подключения сама подберёт клиент.';
+    }
+
     const connectHtml = `
       <div class="card">
         <h3>⚡ Подключение в 1 клик</h3>
         ${(isSubActive && connectUrl) ? `
           <p>Один тап: откроем клиент и добавим туда вашу подписку.</p>
-          <a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Подключить на Android (K.O. Gateway)</a>
-          <p class="note">Android — K.O. Gateway, iPhone — клиент WDTT, Windows — K.O. Gateway. Если приложение не открылось, на странице подключения будут запасные кнопки.</p>
+          ${connectBtn}
+          <p class="note">${connectNote}</p>
         ` : '<p class="note">Подписка не активна — продлите тариф, чтобы подключиться в один клик.</p>'}
       </div>
     `;
