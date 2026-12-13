@@ -70,6 +70,15 @@ def test_cabinet_js_has_site_share_and_expected_labels():
     assert "Ключи подключения" not in js
 
 
+def test_miniapp_shows_visible_site_link_for_desktop():
+    """В Telegram Desktop tg.openLink молчит — ссылка должна быть на экране."""
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "cabinetLinkHtml" in js
+    assert "tdesktop" in js
+    assert "Открыть сайт в браузере" in js
+    assert 'id="cabinet-open"' in js
+
+
 def test_prolong_buttons_are_red():
     css = (STATIC / "style.css").read_text(encoding="utf-8")
     block = css.split(".plan-row .btn.sm {", 1)[1].split("}", 1)[0]

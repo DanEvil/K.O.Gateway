@@ -361,6 +361,7 @@
         </div>
 
         <button class="btn btn-main" onclick="openCabinet()">🌐 Перейти в личный кабинет на сайте</button>
+        <div id="cabinet-open"></div>
 
         <div class="miniapp-fallback">
           <button class="btn secondary" onclick="copySiteLink()">📋 Скопировать ссылку на сайт</button>
@@ -369,19 +370,39 @@
       </div>`;
   }
 
+  function cabinetLinkHtml(url) {
+    return `
+      <a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Открыть сайт в браузере</a>
+      <div class="link-box"><span class="link-text">${esc(url)}</span><span class="copy" data-copy="${esc(url)}">копировать</span></div>
+      <p class="note">Ссылка одноразовая, живёт 5 минут. Если браузер не открылся — скопируйте её в адресную строку.</p>
+    `;
+  }
+
   async function openCabinet() {
     try {
       const data = await apiTg('/api/v1/miniapp/handoff', { method: 'POST', body: JSON.stringify({ initData: tg.initData }) });
-      if (data.bridge_url) {
-        if (tg && tg.openLink) {
-          tg.openLink(data.bridge_url);
-        } else {
-          copy(data.bridge_url);
-          toast('Ссылка скопирована — откройте её в браузере');
-        }
-      } else {
+      const url = data && data.bridge_url;
+      if (!url) {
         toast('Не удалось получить ссылку на кабинет');
+        return;
       }
+      // Ссылку показываем всегда: в Telegram Desktop tg.openLink часто
+      // молчит, и без видимой ссылки открыть сайт нечем.
+      const host = document.getElementById('cabinet-open');
+      if (host) host.innerHTML = cabinetLinkHtml(url);
+
+      const plat = tgPlatform();
+      const desktop = plat === 'tdesktop' || plat === 'macos' || plat === 'web' || plat === 'webk';
+      if (desktop) {
+        try { window.open(url, '_blank'); } catch (_) {}
+        toast('Ссылка готова — нажмите «Открыть сайт в браузере»');
+        return;
+      }
+      if (tg && typeof tg.openLink === 'function') {
+        tg.openLink(url);
+        return;
+      }
+      window.location.href = url;
     } catch (e) {
       toast(e.message || 'Ошибка открытия кабинета');
     }
