@@ -4,11 +4,15 @@ use std::process::{Child, Command, Stdio};
 
 pub struct Core {
     child: Option<Child>,
+    mode: Option<Mode>,
 }
 
 impl Core {
     pub fn new() -> Self {
-        Self { child: None }
+        Self {
+            child: None,
+            mode: None,
+        }
     }
 
     pub fn running(&mut self) -> bool {
@@ -55,6 +59,7 @@ impl Core {
             .map_err(|e| format!("Ядро не запустилось: {e}"))?;
         let _ = std::fs::write(util::core_pid_path(), child.id().to_string());
         self.child = Some(child);
+        self.mode = Some(mode);
         if mode == Mode::SystemProxy {
             crate::proxy::enable();
         }
@@ -63,6 +68,7 @@ impl Core {
 
     pub fn stop(&mut self) {
         self.stop_child();
+        self.mode = None;
         crate::proxy::disable();
     }
 
@@ -77,6 +83,10 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        // Окно закрыли на подключении: прокси не должен остаться в реестре.
+        if self.mode.take() == Some(Mode::SystemProxy) || self.child.is_some() {
+            crate::proxy::disable();
+        }
         self.stop_child();
     }
 }

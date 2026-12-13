@@ -415,6 +415,7 @@ mod win32 {
     #[link(name = "kernel32")]
     extern "system" {
         fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+        fn CreateMutexW(attributes: *const c_void, owner: i32, name: *const u16) -> isize;
     }
 
     pub unsafe fn find_window(class: *const u16, title: *const u16) -> isize {
@@ -430,10 +431,14 @@ mod win32 {
     }
 
     /// Иконка в панели задач берётся из своего AppUserModelID, а не из ярлыка.
-    pub fn set_app_id(app: &[u16]) {
+    /// Именованный мьютекс видит установщик: пока приложение открыто, Inno Setup
+    /// просит его закрыть, а не ломает обновление файла.
+    pub fn set_app_id(app: &[u16], mutex: &[u16]) {
         unsafe {
             SetProcessDPIAware();
             SetCurrentProcessExplicitAppUserModelID(app.as_ptr());
+            // Хэндл живёт до выхода из процесса — отпускать его не нужно.
+            CreateMutexW(std::ptr::null(), 0, mutex.as_ptr());
         }
     }
 }
@@ -443,6 +448,7 @@ pub fn init_process() {
     #[cfg(windows)]
     {
         let app = wide("KOGateway.Windows");
-        win32::set_app_id(&app);
+        let mutex = wide("KOGateway.Windows.Single");
+        win32::set_app_id(&app, &mutex);
     }
 }

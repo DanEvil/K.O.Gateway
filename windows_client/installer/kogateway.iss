@@ -9,6 +9,7 @@
 
 [Setup]
 AppId={{8E7F2C1A-5C3D-4B7A-9E61-2B4A0D7C93F1}
+AppMutex=KOGateway.Windows.Single
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}

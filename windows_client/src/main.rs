@@ -87,7 +87,9 @@ impl App {
         install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx);
         core::kill_stale_core();
-        util::init_process();
+        // Прошлая сессия могла закрыться аварийно: системный прокси помнит
+        // мёртвый порт, пока приложение не подключится заново.
+        proxy::disable();
 
         let mut settings = util::load_settings();
         // Сайт отдаёт подписку схемой kogateway://addsub?url=… — профиль
@@ -808,16 +810,19 @@ fn install_fonts(ctx: &egui::Context) {
         );
         fonts
             .families
-            .entry(egui::FontFamily::Name(Arc::from(SEMIBOLD)))
-            .or_default()
-            .push(SEMIBOLD.to_owned());
+            .insert(egui::FontFamily::Name(Arc::from(SEMIBOLD)), vec![SEMIBOLD.to_owned()]);
     } else {
-        // Без Segoe UI SemiBold акцентные строки берут обычный шрифт.
-        fonts
+        // Без Segoe UI SemiBold акцентные строки берут первый шрифт пропорционального
+        // семейства: несвязанное семейство egui не рисует.
+        let fallback = fonts
             .families
-            .entry(egui::FontFamily::Name(Arc::from(SEMIBOLD)))
-            .or_default()
-            .push("segui".to_owned());
+            .get(&egui::FontFamily::Proportional)
+            .and_then(|list| list.first().cloned());
+        if let Some(name) = fallback {
+            fonts
+                .families
+                .insert(egui::FontFamily::Name(Arc::from(SEMIBOLD)), vec![name]);
+        }
     }
     ctx.set_fonts(fonts);
 }
@@ -902,6 +907,8 @@ fn main() -> eframe::Result {
     util::install_panic_hook();
     // Одна панель на пользователя: новая копия гасит прежнее окно.
     util::close_running_instances();
+    // DPI и группа панели задач — до создания окна.
+    util::init_process();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
