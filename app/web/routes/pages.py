@@ -34,6 +34,12 @@ TV_APK_PATH = (
     Path(__file__).resolve().parent.parent
     / "static" / "downloads" / "KOGateway-armeabi-v7a.apk"
 )
+# Универсальная сборка: все ABI в одном файле, для устройств, где не угадать
+# разрядность (старые приставки, китайские TV-боксы, планшеты).
+UNIVERSAL_APK_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "static" / "downloads" / "KOGateway-universal.apk"
+)
 WINDOWS_ZIP_PATH = (
     Path(__file__).resolve().parent.parent
     / "static" / "downloads" / "KOGateway-Windows.zip"
@@ -173,6 +179,8 @@ html.tv .tv-step b{color:#ff7a84}
 <a class="btn" href="/download/tv" download>Скачать K.O. Gateway для телевизора (.apk)</a>
 <p class="apk-meta">__TV_APK_META__</p>
 <p class="tv-step">Если телевизор новый и на <b>arm64</b>, подойдёт обычная сборка: <a href="/download/apk" download>K.O. Gateway (.apk)</a>.</p>
+<a class="btn ghost" href="/download/universal" download>Универсальная сборка (все процессоры)</a>
+<p class="apk-meta">__UNIVERSAL_APK_META__</p>
 <p class="tv-step"><b>1.</b> Откройте этот адрес в браузере телевизора и нажмите кнопку выше.</p>
 <p class="tv-step"><b>2.</b> Разрешите установку из неизвестного источника для браузера, когда телевизор спросит.</p>
 <p class="tv-step"><b>3.</b> Запустите K.O. Gateway на телевизоре и отсканируйте QR с телефона — подписка перенесётся сама.</p>
@@ -182,6 +190,7 @@ __KEY_LINE__
 <a class="btn" href="__CONNECT__">Подключить в приложении</a>
 <a class="btn ghost" href="/download/apk" download>Скачать K.O. Gateway (.apk)</a>
 <p class="apk-meta">__APK_META__</p>
+<p class="apk-meta">Не ставится? <a href="/download/universal" download>Универсальная сборка</a> — все ABI в одном файле.</p>
 <a class="btn ghost" href="__SOS__">Оплатить или продлить</a>
 </div>
 <div class="card"><span class="tag">Обязательно</span><h1>🔑 Вход в VK</h1>
@@ -309,6 +318,7 @@ def _apk_meta(path: Path | None = None) -> str:
 
 APK_NAME = "KOGateway-arm64-v8a.apk"
 TV_APK_NAME = "KOGateway-armeabi-v7a.apk"
+UNIVERSAL_APK_NAME = "KOGateway-universal.apk"
 APK_MEDIA_TYPE = "application/vnd.android.package-archive"
 WINDOWS_ZIP_NAME = "KOGateway-Windows.zip"
 
@@ -339,6 +349,12 @@ async def download_apk() -> FileResponse:
 async def download_tv_apk() -> FileResponse:
     """32-битная сборка для Android TV (armeabi-v7a): ставится на любую приставку."""
     return _binary_response(TV_APK_PATH, APK_MEDIA_TYPE, TV_APK_NAME)
+
+
+@router.api_route("/download/universal", methods=["GET", "HEAD"], include_in_schema=False)
+async def download_universal_apk() -> FileResponse:
+    """Универсальная сборка: все ABI сразу, если разрядность устройства неизвестна."""
+    return _binary_response(UNIVERSAL_APK_PATH, APK_MEDIA_TYPE, UNIVERSAL_APK_NAME)
 
 
 @router.api_route("/download/windows", methods=["GET", "HEAD"], include_in_schema=False)
@@ -415,6 +431,7 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         DOWNLOAD_TEMPLATE
         .replace("__APK_META__", html.escape(_apk_meta()))
         .replace("__TV_APK_META__", html.escape(_apk_meta(TV_APK_PATH)))
+        .replace("__UNIVERSAL_APK_META__", html.escape(_apk_meta(UNIVERSAL_APK_PATH)))
         .replace("__ZIP_BUTTON__", _zip_button())
         .replace("__ZIP_META__", html.escape(_zip_meta()))
         .replace("__IOS_BLOCK__", ios_block)

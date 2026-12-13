@@ -33,6 +33,7 @@ def test_download_routes_allow_head():
     }
     assert allowed["/download/apk"] == {"GET", "HEAD"}
     assert allowed["/download/tv"] == {"GET", "HEAD"}
+    assert allowed["/download/universal"] == {"GET", "HEAD"}
     assert allowed["/download/windows"] == {"GET", "HEAD"}
     assert allowed["/download/windows/exe"] == {"GET", "HEAD"}
 
