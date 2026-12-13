@@ -24,6 +24,27 @@ html.tv body {
 
 html.tv #app { max-width: 100%; }
 
+/* ===== страницы с .wrap (доступ, SOS, правовые) ===== */
+html.tv .wrap {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(460px, 640px));
+  justify-content: center;
+  align-items: start;
+  gap: 1.2rem;
+  max-width: min(96vw, 1500px);
+  margin: 0 auto;
+}
+html.tv .wrap > .brand {
+  grid-column: 1 / -1;
+  justify-content: center;
+  padding-bottom: .6rem;
+  font-size: 1.3rem;
+}
+html.tv .wrap > .card { margin: 0; }
+html.tv .wrap > .card p,
+html.tv .wrap > .card .tv-step { max-width: 60ch; }
+html.tv .auth-wrap { max-width: min(94vw, 760px); }
+
 /* ===== фокус: видно с дивана ===== */
 html.tv :focus { outline: none; }
 
