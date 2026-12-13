@@ -32,8 +32,20 @@ def test_download_routes_allow_head():
         if getattr(route, "path", "").startswith("/download/")
     }
     assert allowed["/download/apk"] == {"GET", "HEAD"}
+    assert allowed["/download/tv"] == {"GET", "HEAD"}
     assert allowed["/download/windows"] == {"GET", "HEAD"}
     assert allowed["/download/windows/exe"] == {"GET", "HEAD"}
+
+
+async def test_download_tv_apk_is_armeabi_attachment():
+    """Android TV ставит только 32-битную сборку: отдельный файл и имя."""
+    if not pages.TV_APK_PATH.exists():
+        pytest.skip("32-битная APK-сборка не залита в этом окружении")
+    response = await pages.download_tv_apk()
+    headers = {k.lower(): v for k, v in response.headers.items()}
+
+    assert response.media_type == "application/vnd.android.package-archive"
+    assert headers["content-disposition"] == 'attachment; filename="KOGateway-armeabi-v7a.apk"'
 
 
 def test_download_windows_exe_unpacks_single_binary():

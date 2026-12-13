@@ -17,6 +17,12 @@ http:
       service: koapp
       middlewares:
         - redirect-to-https
+    kosub_http:
+      rule: Host(`sub.ko-gateway.ru`)
+      entryPoints: [web]
+      service: koauth
+      middlewares:
+        - redirect-to-https
     koauth:
       rule: Host(`auth.ko-gateway.ru`)
       entryPoints: [websecure]
@@ -29,6 +35,14 @@ http:
       tls:
         certResolver: letsencrypt
       service: koapp
+    # Домен подписки живёт на этом сервере: у части операторов IP ноды
+    # 78.17.16.23 закрыт полностью, и подписка обязана обновляться тут.
+    kosub:
+      rule: Host(`sub.ko-gateway.ru`)
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: koauth
   services:
     koauth:
       loadBalancer:
