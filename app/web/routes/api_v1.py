@@ -1511,9 +1511,15 @@ def register_v1_routes(app: web.Application, prefix: str = "/api/v1") -> None:
     app.router.add_get(f"{prefix}/plans", h_plans)
     app.router.add_get(f"{prefix}/me", h_me)
     # Версия Android-клиента для автообновления (публично, без авторизации).
-    from app.web.routes.api_miniapp import h_client_version
+    from app.web.routes.api_miniapp import (
+        h_client_apk_range,
+        h_client_delta,
+        h_client_version,
+    )
 
     app.router.add_get(f"{prefix}/client/version", h_client_version)
+    app.router.add_get(f"{prefix}/client/delta", h_client_delta)
+    app.router.add_get(f"{prefix}/client/apk", h_client_apk_range)
     app.router.add_get(f"{prefix}/vless-links", h_vless_links)
     app.router.add_post(f"{prefix}/create-payment", h_create_payment)
     app.router.add_get(f"{prefix}/check-payment", h_check_payment)

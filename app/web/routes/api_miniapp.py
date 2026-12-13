@@ -21,6 +21,7 @@ from aiohttp import web
 
 import config
 from app.services.call_bridge_manager import get_bridge_manager
+from app.web import delta as delta_mod
 from api import (  # единый API экосистемы: сессии, initData, /api/v1/*
     SESSION_TTL,
     is_admin_uid,
@@ -206,10 +207,73 @@ async def h_client_version(request: web.Request) -> web.Response:
             "file_size_mb": round(size_bytes / (1024 * 1024), 1) if size_bytes else 0.0,
             "file_size_bytes": size_bytes,
             "sha256": meta["sha256"],
+            "delta_url": f"{prefix}/api/v1/client/delta" if apk_ready else "",
+            "delta_range_url": f"{prefix}/api/v1/client/apk" if apk_ready else "",
             "release_notes": notes,
         },
         headers={"Cache-Control": "no-cache, must-revalidate"},
     )
+
+
+DELTA_MAX_RANGE_BYTES = 8 * 1024 * 1024
+
+
+async def h_client_delta(request: web.Request) -> web.Response:
+    """GET /api/v1/client/delta — список кусков опубликованного APK для дельта-обновления."""
+    meta = await _apk_meta(CLIENT_APK_PATH)
+    if not meta["size_bytes"] or not meta["sha256"]:
+        raise web.HTTPNotFound(text="APK is not published")
+    etag = '"%s"' % meta["sha256"][:40]
+    if (request.headers.get("If-None-Match") or "").strip() == etag:
+        return web.Response(status=304, headers={"ETag": etag})
+    try:
+        blob = await asyncio.get_running_loop().run_in_executor(
+            None,
+            delta_mod.ensure_control,
+            CLIENT_APK_PATH,
+            int(meta["size_bytes"]),
+            str(meta["sha256"]),
+        )
+    except (OSError, ValueError) as exc:
+        log.warning("client delta control: %s", exc)
+        raise web.HTTPServiceUnavailable(text="Delta control is unavailable") from exc
+    return web.Response(
+        body=blob,
+        content_type="application/octet-stream",
+        headers={
+            "ETag": etag,
+            "Cache-Control": "public, max-age=600",
+            "Content-Length": str(len(blob)),
+        },
+    )
+
+
+async def h_client_apk_range(request: web.Request) -> web.Response:
+    """GET /api/v1/client/apk?start=&end= — байты опубликованного APK (end не включён)."""
+    try:
+        start = int(request.query.get("start", ""))
+        end = int(request.query.get("end", ""))
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(text="start/end must be integers")
+    meta = await _apk_meta(CLIENT_APK_PATH)
+    size = int(meta["size_bytes"])
+    if not size:
+        raise web.HTTPNotFound(text="APK is not published")
+    if start < 0 or end <= start or end > size or end - start > DELTA_MAX_RANGE_BYTES:
+        raise web.HTTPRequestRangeNotSatisfiable(text="bad range")
+    try:
+        body = await asyncio.get_running_loop().run_in_executor(
+            None, delta_mod.read_range, CLIENT_APK_PATH, start, end
+        )
+    except (OSError, ValueError) as exc:
+        log.warning("client apk range: %s", exc)
+        raise web.HTTPInternalServerError(text="Range is unavailable") from exc
+    return web.Response(
+        body=body,
+        content_type="application/octet-stream",
+        headers={"Cache-Control": "no-store", "Content-Length": str(len(body))},
+    )
+
 
 
 # ---------- auth ----------
