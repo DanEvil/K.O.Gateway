@@ -68,3 +68,7 @@ app/web/static/downloads/*.sha256
 *.keystore
 keystore.properties
 .unlazy/
+
+# Rust Windows client build artifacts
+windows_client/target/
+windows_client/dist/

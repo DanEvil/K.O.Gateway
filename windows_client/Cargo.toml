@@ -1,0 +1,24 @@
+[package]
+name = "kogateway-windows"
+version = "0.1.0"
+edition = "2021"
+description = "K.O. Gateway for Windows: sing-box core, subscription import, QR pairing"
+license = "MIT"
+
+[[bin]]
+name = "KOGateway"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", features = ["json", "tls"] }
+qrcode = "0.14"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

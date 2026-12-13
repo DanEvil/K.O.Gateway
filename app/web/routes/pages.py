@@ -174,9 +174,9 @@ __WDTT_BLOCK__
 <div class="card"><h1>📲 iPhone / iPad</h1>
 __IOS_BLOCK__</div>
 <div class="card"><h1>🪟 Windows</h1>
-<p>K.O. Gateway для Windows — тот же AIVPN-туннель: скачайте архив, распакуйте и вставьте ключ подключения в приложение.</p>
+<p>K.O. Gateway для Windows — приложение на Rust с тем же туннелем и QR-привязкой: архив → распаковать → запустить <code>KOGateway.exe</code>. Режим по умолчанию — системный прокси без прав администратора, TUN включается отдельно.</p>
 __AIVPN_BLOCK__
-<a class="btn" href="/download/windows" download>Скачать K.O. Gateway для Windows (.zip)</a>
+__ZIP_BUTTON__
 <p class="apk-meta">__ZIP_META__</p>
 <a class="btn ghost" href="/pair">Подключить Windows по QR с телефона</a>
 <details style="margin-top:12px">
@@ -195,6 +195,20 @@ document.addEventListener('click', function(e) {
 });
 </script>
 </body></html>"""
+
+
+def _zip_button() -> str:
+    """Кнопка скачивания Windows-клиента или честная заглушка, пока архива нет."""
+    try:
+        ready = WINDOWS_ZIP_PATH.stat().st_size > 0
+    except OSError:
+        ready = False
+    if not ready:
+        return (
+            '<p class="apk-meta">Сборка для Windows готовится — '
+            "кнопка появится, как только архив будет выложен.</p>"
+        )
+    return '<a class="btn" href="/download/windows" download>Скачать K.O. Gateway для Windows (.zip)</a>'
 
 
 def _zip_meta() -> str:
@@ -379,6 +393,7 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
     body = (
         DOWNLOAD_TEMPLATE
         .replace("__APK_META__", html.escape(_apk_meta()))
+        .replace("__ZIP_BUTTON__", _zip_button())
         .replace("__ZIP_META__", html.escape(_zip_meta()))
         .replace("__AIVPN_BLOCK__", aivpn_block)
         .replace("__WDTT_BLOCK__", wdtt_block)
