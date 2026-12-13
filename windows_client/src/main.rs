@@ -120,7 +120,9 @@ impl App {
             raw: None,
             tx,
             rx,
-            elevated: false,
+            // Перезапуск через UAC помечен аргументом: до ответа PowerShell
+            // окно уже знает, что работает с правами.
+            elevated: elevated_restart,
             autostart,
             pair: None,
             pair_api: util::DEFAULT_API.to_string(),
@@ -148,6 +150,15 @@ impl App {
     fn connect(&mut self) {
         if self.settings.sub_url.trim().is_empty() {
             self.status = Status::Failed("Сначала укажите ссылку подписки".to_string());
+            return;
+        }
+        // TUN без прав администратора не поднимется: сразу просим UAC,
+        // подключение продолжит новая копия с аргументом --elevated.
+        if self.settings.mode.needs_admin() && !self.elevated {
+            self.status = Status::Off;
+            self.note = "Открываю запрос прав администратора…".to_string();
+            self.restart_at = Some(Instant::now());
+            util::relaunch_elevated();
             return;
         }
         self.status = Status::Busy;
