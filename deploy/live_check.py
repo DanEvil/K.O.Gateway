@@ -18,13 +18,18 @@ SITE = "https://auth.ko-gateway.ru"
 TIMEOUT = 20
 
 
-def get(url: str, *, headers: dict | None = None) -> tuple[int, bytes, dict]:
+def get(url: str, *, headers: dict | None = None, timeout: int = TIMEOUT) -> tuple[int, bytes, dict]:
+    """GET с обычным ``dict`` заголовков в нижнем регистре.
+
+    Имена заголовков по RFC 7230 регистронезависимы, а uvicorn отдаёт ``Etag``
+    вместо ``ETag`` — сверять их напрямую нельзя.
+    """
     req = urllib.request.Request(url, headers=headers or {"User-Agent": "ko-live-check/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            return resp.status, resp.read(), dict(resp.headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), {k.lower(): v for k, v in resp.headers.items()}
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read(), dict(exc.headers)
+        return exc.code, exc.read(), {k.lower(): v for k, v in exc.headers.items()}
 
 
 def fail(message: str) -> int:
@@ -49,7 +54,7 @@ def check_status_page() -> str | None:
     status, body, headers = get(f"{SUB}/status")
     if status != 200:
         return f"/status {status}"
-    if headers.get("Cache-Control") != "no-store":
+    if headers.get("cache-control") != "no-store":
         return "/status без no-store"
     text = body.decode("utf-8", "replace")
     if "K.O. Gateway — статус" not in text:
@@ -77,10 +82,12 @@ def check_manifest(abi: str, expected_suffix: str) -> str | None:
 
 
 def check_delta() -> str | None:
-    status, body, headers = get(f"{SUB}/api/v1/client/delta?abi=arm64-v8a")
+    # Первый запрос после публикации APK пересобирает контрольный файл —
+    # на 140 МБ это десятки секунд, поэтому таймаут здесь отдельный.
+    status, body, headers = get(f"{SUB}/api/v1/client/delta?abi=arm64-v8a", timeout=90)
     if status != 200:
         return f"delta {status}"
-    if not headers.get("ETag"):
+    if not headers.get("etag"):
         return "delta без ETag"
     if len(body) < 16:
         return "delta пустой"
