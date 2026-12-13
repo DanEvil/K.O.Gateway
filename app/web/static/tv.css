@@ -1,0 +1,162 @@
+/* ============================================================
+   K.O. Gateway — телевизоры и большие экраны
+   Подключается всегда, включается классом .tv на <html>.
+   Задача слоя: читаемый кегль с трёх метров, широкие поля под
+   overscan, заметный фокус и предсказуемые размеры целей пульта.
+   ============================================================ */
+
+html.tv {
+  /* 1080p в браузере ТВ = 1920 CSS px; 1.3vw даёт ~25px базового кегля */
+  font-size: clamp(19px, 1.3vw, 30px);
+  --focus: #ff3542;
+  --focus-halo: rgba(224, 30, 43, .34);
+}
+
+/* ===== каркас: поля под overscan (5% с каждой стороны) ===== */
+html.tv body {
+  max-width: min(94vw, 1660px);
+  margin: 0 auto;
+  padding: 2.6rem clamp(1.8rem, 3.2vw, 4.4rem) 4.4rem;
+  font-size: 1.02rem;
+  line-height: 1.6;
+  background-attachment: fixed;
+}
+
+html.tv #app { max-width: 100%; }
+
+/* ===== фокус: видно с дивана ===== */
+html.tv :focus { outline: none; }
+
+html.tv a:focus-visible,
+html.tv button:focus-visible,
+html.tv input:focus-visible,
+html.tv select:focus-visible,
+html.tv textarea:focus-visible,
+html.tv summary:focus-visible,
+html.tv [tabindex]:focus-visible,
+html.tv .tv-focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 4px;
+  box-shadow: 0 0 0 8px var(--focus-halo);
+}
+
+html.tv .btn.tv-focus,
+html.tv a.btn.tv-focus {
+  filter: brightness(1.08);
+}
+
+/* ===== шапка и навигация ===== */
+html.tv .topbar { padding: 1.3rem 0; margin-bottom: 1.6rem; }
+html.tv .topbar .brand { font-size: 1.5rem; }
+html.tv .topbar .user { font-size: 1rem; }
+html.tv .topbar-right { gap: 1rem; }
+
+html.tv .nav { gap: .55rem; margin-bottom: 2rem; flex-wrap: wrap; }
+html.tv .nav a {
+  padding: .72rem 1.35rem;
+  font-size: 1rem;
+  border-radius: 999px;
+}
+html.tv .nav a.active { box-shadow: 0 0 0 1px rgba(224, 30, 43, .45) inset; }
+
+/* ===== типографика ===== */
+html.tv h1, html.tv .page-title { font-size: clamp(1.9rem, 2.6vw, 2.9rem); }
+html.tv h2 { font-size: clamp(1.5rem, 2vw, 2.2rem); }
+html.tv h3 { font-size: clamp(1.15rem, 1.4vw, 1.6rem); }
+html.tv .card h3 { font-size: 1.15rem; letter-spacing: -.01em; }
+html.tv .card-subhead { font-size: .82rem; letter-spacing: .12em; }
+html.tv .page-sub { font-size: .95rem; margin: -.6rem 0 1.6rem; }
+html.tv p, html.tv li { font-size: 1rem; }
+html.tv .card p, html.tv .card li { max-width: 74ch; }
+html.tv small, html.tv .note, html.tv figcaption { font-size: .88rem; }
+html.tv code, html.tv .mono { font-size: .82rem; }
+
+/* ===== карточки и сетки ===== */
+html.tv .card {
+  padding: clamp(1.4rem, 1.8vw, 2.5rem);
+  margin: 1.1rem 0;
+  border-radius: 24px;
+}
+html.tv .dev-grid,
+html.tv .plans { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.4rem; }
+html.tv .app-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
+
+/* ===== кнопки и цели пульта ===== */
+html.tv .btn,
+html.tv a.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 4.2rem;
+  padding: 1.05rem 1.8rem;
+  font-size: 1.02rem;
+  border-radius: 16px;
+  text-align: center;
+}
+html.tv .btn.sm { min-height: 3.4rem; font-size: .92rem; padding: .8rem 1.2rem; }
+html.tv .btn + .btn { margin-top: .7rem; }
+html.tv .plan .actions .btn { margin-top: 0; }
+html.tv .ctrl-grid .btn { min-height: 3.6rem; font-size: .92rem; }
+html.tv .fb-stars button { width: 3.2rem; height: 3.2rem; font-size: 1.4rem; }
+
+/* ===== формы ===== */
+html.tv input:not([type="checkbox"]):not([type="radio"]),
+html.tv select,
+html.tv textarea,
+html.tv .inp {
+  font-size: 1rem;
+  padding: 1rem 1.1rem;
+  border-radius: 14px;
+  min-height: 3.6rem;
+}
+html.tv label,
+html.tv .sub-label,
+html.tv .check { font-size: .95rem; }
+html.tv .check input { width: 1.6rem; height: 1.6rem; }
+
+/* ===== переключатели и мелкие элементы ===== */
+html.tv .switch { width: 4.2rem; height: 2.5rem; }
+html.tv .switch span::before { width: 1.7rem; height: 1.7rem; }
+html.tv .switch input:checked + span::before { transform: translateX(1.7rem); }
+html.tv .copy { padding: .55rem 1rem; font-size: .82rem; border-radius: 12px; }
+html.tv .link-box .link-text { padding-right: 7.2rem; }
+html.tv .badge { font-size: .78rem; padding: .35rem .8rem; }
+
+/* ===== Mini App: экран подписки ===== */
+html.tv .header { padding: 1.6rem 1.2rem .5rem; font-size: 1.9rem; }
+html.tv .header small { font-size: .78rem; margin-top: .35rem; }
+html.tv .header .brand-mark {
+  height: 3.1rem;
+  min-width: 3.1rem;
+  padding: 0 .85rem;
+  font-size: 1rem;
+  border-radius: 17px;
+}
+html.tv .hero-card { padding: 1.8rem 1.5rem; border-radius: 24px; }
+html.tv .hero-title { font-size: 1.7rem; }
+html.tv .hero-sub { font-size: 1rem; }
+html.tv .row .k { font-size: .95rem; }
+html.tv .row .v { font-size: 1rem; }
+html.tv .sub-value { font-size: 1.7rem; }
+html.tv .miniapp-title { font-size: 1.5rem; }
+html.tv .miniapp-sub,
+html.tv .miniapp-note p { font-size: .95rem; }
+html.tv .nav button { font-size: .78rem; padding: .8rem 0; }
+html.tv .nav button .ico { font-size: 1.15rem; }
+html.tv .site-link { padding: 1rem 1.2rem; font-size: 1rem; }
+html.tv .app-card { padding: 1.1rem; }
+html.tv .app-card .app-ico { font-size: 1.7rem; }
+html.tv .app-card .app-name { font-size: 1rem; }
+html.tv .app-card .app-sub { font-size: .82rem; }
+html.tv .wl-name { font-size: 1rem; }
+html.tv .wl-link .link-text { font-size: .8rem; }
+html.tv .event-row { font-size: .9rem; padding: .8rem 0; }
+
+/* ===== таблицы: не ломаем на ширине ТВ ===== */
+html.tv table { font-size: .95rem; }
+html.tv th, html.tv td { padding: .8rem .9rem; }
+
+/* ===== прокрутка: тонкая полоса не мешает фокусу ===== */
+html.tv * { scrollbar-width: thin; }
+html.tv ::-webkit-scrollbar { width: 10px; height: 10px; }
+html.tv ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .18); border-radius: 999px; }

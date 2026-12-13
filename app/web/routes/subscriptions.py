@@ -337,7 +337,9 @@ def _page(title: str, body: str, session: dict | None = None, active: str = "", 
 <meta property="og:type" content="website">
 <link rel="icon" href="{_FAVICON}">
 <link rel="stylesheet" href="/static/site.css">
+<link rel="stylesheet" href="/static/tv.css?v=20261213a">
 <title>K.O.Gateway</title>
+<script src="/static/tv.js?v=20261213a"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Перейти к содержимому</a>
@@ -786,6 +788,8 @@ _TG_LOGIN_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Вход через Telegram</title>
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/tv.css?v=20261213a">
+<script src="/static/tv.js?v=20261213a"></script>
 </head><body><main class="auth-wrap"><div class="card" style="text-align:center">
 <h2>Вход через Telegram</h2>
 <p class="note" id="msg">Проверяем данные…</p>

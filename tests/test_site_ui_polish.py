@@ -122,6 +122,48 @@ def test_connect_page_defines_extra_buttons():
     assert chunk.index("var extra = [];") < chunk.index("extra.push")
 
 
+def test_tv_layer_is_wired_on_every_page():
+    """Слой телевизора подключён и в кабинет, и в страницы сайта."""
+    index = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert "/static/tv.css" in index
+    assert "/static/tv.js" in index
+
+    site = (SRC / "routes" / "subscriptions.py").read_text(encoding="utf-8")
+    assert site.count("/static/tv.css") >= 2
+    assert site.count("/static/tv.js") >= 2
+
+    pages = (SRC / "routes" / "pages.py").read_text(encoding="utf-8")
+    assert pages.count("/static/tv.css") >= 4
+    assert pages.count("/static/tv.js") >= 4
+
+    sos = (STATIC / "sos.html").read_text(encoding="utf-8")
+    assert "/static/tv.css" in sos and "/static/tv.js" in sos
+
+
+def test_tv_styles_and_remote_navigation():
+    """Крупный кегль, видимый фокус и ход стрелками — то, чем живёт пульт."""
+    css = (STATIC / "tv.css").read_text(encoding="utf-8")
+    assert "html.tv body" in css
+    assert "focus-visible" in css
+    assert "outline: 3px solid var(--focus)" in css
+
+    js = (STATIC / "tv.js").read_text(encoding="utf-8")
+    assert "classList.add('tv')" in js
+    assert "'ArrowLeft'" in js and "'ArrowDown'" in js
+    assert "history.back" in js
+    assert "MutationObserver" in js
+    assert "pointer: none" in js
+
+
+def test_tv_download_page_offers_the_tv_apk():
+    """На телевизоре приложение ставится с этой же страницы — без магазина."""
+    pages = (SRC / "routes" / "pages.py").read_text(encoding="utf-8")
+    assert 'class="card tv-only"' in pages
+    assert "Установка на Android TV" in pages
+    assert 'href="/download/apk" download' in pages
+
+
+
 def test_prolong_buttons_are_red():
     css = (STATIC / "style.css").read_text(encoding="utf-8")
     block = css.split(".plan-row .btn.sm {", 1)[1].split("}", 1)[0]

@@ -111,7 +111,7 @@ h1{margin:0 0 12px;font-size:22px}
 .err{color:#f2a4a4}
 a{display:inline-block;margin-top:18px;padding:12px 20px;border-radius:10px;
 background:#2f81f7;color:#fff;text-decoration:none}
-</style></head><body><div class="card"><h1>Ссылка не найдена</h1>
+</style><link rel="stylesheet" href="/static/tv.css?v=20261213a"><script src="/static/tv.js?v=20261213a"></script></head><body><div class="card"><h1>Ссылка не найдена</h1>
 <p class="err">Реферальный код не существует или устарел.</p>
 <a href="/register">Зарегистрироваться</a></div></body></html>"""
     return HTMLResponse(body, status_code=404)
@@ -156,8 +156,20 @@ code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospac
 border:1px solid rgba(255,255,255,.07);word-break:break-all;font-size:11.5px;line-height:1.45}
 .apk-meta{color:#8b8b95;font-size:11.5px;margin:-2px 0 12px;text-align:center}
 .tag{display:inline-block;padding:3px 9px;border-radius:999px;background:rgba(224,30,43,.14);color:#ff7a84;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px}
-</style></head><body><div class="wrap">
+.tv-only{display:none}
+html.tv .tv-only{display:block}
+html.tv .tv-step{margin:0 0 10px;font-size:14.5px;line-height:1.6;color:#cfcfd6}
+html.tv .tv-step b{color:#ff7a84}
+</style><link rel="stylesheet" href="/static/tv.css?v=20261213a"><script src="/static/tv.js?v=20261213a"></script></head><body><div class="wrap">
 <div class="brand"><i>K.O.</i>K.O. Gateway</div>
+<div class="card tv-only"><span class="tag">Телевизор</span><h1>Установка на Android TV</h1>
+<p class="tv-step">Приложение K.O. Gateway для телевизора — тот же <b>.apk</b>, что и для телефона: пультом управляется, QR-сопряжение поддерживается.</p>
+<a class="btn" href="/download/apk" download>Скачать K.O. Gateway для телевизора (.apk)</a>
+<p class="apk-meta">__APK_META__</p>
+<p class="tv-step"><b>1.</b> Откройте этот адрес в браузере телевизора и нажмите кнопку выше.</p>
+<p class="tv-step"><b>2.</b> Разрешите установку из неизвестного источника для браузера, когда телевизор спросит.</p>
+<p class="tv-step"><b>3.</b> Запустите K.O. Gateway на телевизоре и отсканируйте QR с телефона — подписка перенесётся сама.</p>
+</div>
 <div class="card"><span class="tag">Доступ</span><h1>Доступ без Telegram</h1>
 __KEY_LINE__
 <a class="btn" href="__CONNECT__">Подключить в приложении</a>
@@ -424,7 +436,7 @@ p,li{color:#a3a6b4;font-size:13.5px;margin:0 0 10px}
 ul{padding-left:18px}
 a{color:#ff8a93}
 .muted{color:#6f7386;font-size:11.5px}
-</style></head><body><div class="wrap">
+</style><link rel="stylesheet" href="/static/tv.css?v=20261213a"><script src="/static/tv.js?v=20261213a"></script></head><body><div class="wrap">
 <div class="brand"><i>K.O.</i><a href="/">K.O. Gateway</a></div>
 <div class="card">__BODY__</div>
 <div class="card"><p class="muted">Редакция от 7 декабря 2026 года. K.O. Gateway · поддержка через Telegram-бот.</p></div>
@@ -516,7 +528,7 @@ border:1px solid #2d3748;background:#1b2130;color:#e8eaed;font:inherit;cursor:po
 .b:focus{outline:2px solid #6ea8fe;outline-offset:2px}
 [hidden]{display:none!important}
 .done{font-size:15px;color:#7ee2a8;margin-top:10px}
-</style></head><body>
+</style><link rel="stylesheet" href="/static/tv.css?v=20261213a"><script src="/static/tv.js?v=20261213a"></script></head><body>
 <div class="card">
 <h1>Подключение компьютера</h1>
 <p>Отсканируйте код приложением K.O. Gateway на телефоне.</p>
