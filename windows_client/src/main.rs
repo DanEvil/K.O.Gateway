@@ -107,7 +107,7 @@ impl App {
         }
     }
 
-    fn save(&self) {
+    fn persist(&self) {
         util::save_settings(&self.settings);
     }
 
@@ -221,7 +221,7 @@ impl App {
                     self.settings.sub_url = windows.clone();
                     self.link_input = windows;
                     self.raw = None;
-                    self.save();
+                    self.persist();
                     self.connect();
                 }
                 Msg::PairPolled(Ok(net::PairState::Expired)) => {
@@ -257,7 +257,7 @@ impl App {
                 let link = self.link_input.trim().to_string();
                 self.settings.sub_url = link;
                 self.raw = None;
-                self.save();
+                self.persist();
                 self.note = "Ссылка сохранена".to_string();
             }
             Action::StartPair => self.start_pairing(),
@@ -314,7 +314,7 @@ impl eframe::App for App {
             let label = if on { "Отключить" } else { "Подключить" };
             let button = egui::Button::new(egui::RichText::new(label).size(20.0).strong().color(egui::Color32::WHITE))
                 .fill(if on { egui::Color32::from_rgb(42, 18, 24) } else { ACCENT })
-                .stroke(egui::Stroke::new(1.5, ACCENT))
+                .stroke(egui::Stroke::new(1.5_f32, ACCENT))
                 .min_size(egui::vec2(ui.available_width(), 54.0));
             if ui.add_enabled(!busy, button).clicked() {
                 action = Some(if on { Action::Disconnect } else { Action::Connect });
@@ -326,7 +326,7 @@ impl eframe::App for App {
             ui.radio_value(&mut mode, Mode::Tun, "TUN — весь трафик (нужен администратор)");
             if mode != self.settings.mode {
                 self.settings.mode = mode;
-                self.save();
+                self.persist();
                 if on {
                     action = Some(Action::Refresh);
                 }
@@ -365,7 +365,7 @@ impl eframe::App for App {
                     .strong(),
             )
             .fill(SURFACE_HI)
-            .stroke(egui::Stroke::new(1.5, ACCENT));
+            .stroke(egui::Stroke::new(1.5_f32, ACCENT));
             if ui
                 .add_sized([ui.available_width(), 44.0], pair_button)
                 .clicked()
@@ -443,34 +443,34 @@ fn apply_theme(ctx: &egui::Context) {
     visuals.override_text_color = Some(TEXT);
     visuals.hyperlink_color = ACCENT_SOFT;
     visuals.selection.bg_fill = ACCENT;
-    visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
-    visuals.window_stroke = egui::Stroke::new(1.0, LINE);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, LINE);
     visuals.window_corner_radius = egui::CornerRadius::same(8);
 
     visuals.widgets.noninteractive.bg_fill = SURFACE;
     visuals.widgets.noninteractive.weak_bg_fill = SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, LINE);
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
 
     visuals.widgets.inactive.weak_bg_fill = SURFACE_HI;
     visuals.widgets.inactive.bg_fill = SURFACE_HI;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, LINE);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
 
     visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(64, 20, 26);
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(74, 22, 29);
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
 
     visuals.widgets.active.weak_bg_fill = ACCENT_DEEP;
     visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT_SOFT);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT_SOFT);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
 
     visuals.widgets.open.weak_bg_fill = ACCENT_DEEP;
     visuals.widgets.open.bg_fill = SURFACE_HI;
-    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
 
     ctx.set_visuals(visuals);
 

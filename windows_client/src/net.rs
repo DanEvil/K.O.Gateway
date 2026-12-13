@@ -1,7 +1,6 @@
 use crate::util::{self, HiddenWindow, USER_AGENT};
 use serde::Deserialize;
 use serde_json::Value;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
