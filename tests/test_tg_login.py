@@ -33,6 +33,14 @@ class _Req:
         return self._body
 
 
+class _QReq:
+    """Минимальный запрос для QR-входа: query-параметры и cookie."""
+
+    def __init__(self, code: str | None = None, cookies: dict | None = None):
+        self.query = {"code": code} if code is not None else {}
+        self.cookies = cookies or {}
+
+
 TG_USER = 555000111
 
 
@@ -99,3 +107,42 @@ async def test_tg_login_page():
         assert ei.value.location == "/profile"
     finally:
         await web_app.delete_site_session(sid)
+
+
+async def test_login_qr_page_creates_code_and_polls(monkeypatch):
+    """ТВ получает QR и страницу, которая сама ждёт подтверждения с телефона."""
+    monkeypatch.setattr(web_app, "BOT_USERNAME", "test_bot")
+    resp = await web_app.handle_login_qr(_QReq())
+    assert resp.status == 200
+    text = resp.body.decode()
+    assert "/login/qr/status?code=" in text
+    assert "Ждём подтверждения" in text
+    assert "data:image/png;base64," in text
+
+
+async def test_login_qr_status_pending_then_logs_in():
+    """Poll до подтверждения — pending, после подтверждения ботом — cookie и /profile."""
+    code = f"qr-test-{__import__('secrets').token_hex(6)}"
+    await web_app.create_login_request(code)
+    try:
+        resp = await web_app.handle_login_qr_status(_QReq(code))
+        assert resp.status == 200
+        assert __import__("json").loads(resp.body).get("pending") is True
+
+        tg_id = 555000222
+        assert await web_app.confirm_login_request(code, tg_id, "qruser")
+
+        resp = await web_app.handle_login_qr_status(_QReq(code))
+        payload = __import__("json").loads(resp.body)
+        assert payload["ok"] is True and payload["redirect"] == "/profile"
+        cookie = resp.cookies.get("session_id")
+        assert cookie and cookie["httponly"]
+        sess = await web_app.get_site_session(cookie.value)
+        assert sess and sess["telegram_id"] == tg_id
+
+        # код одноразовый: второй poll уже не пускает
+        resp = await web_app.handle_login_qr_status(_QReq(code))
+        assert __import__("json").loads(resp.body).get("expired") is True
+        await web_app.delete_site_session(cookie.value)
+    finally:
+        await web_app.mark_login_request_used(code)

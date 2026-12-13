@@ -24,6 +24,16 @@ html.tv body {
 
 html.tv #app { max-width: 100%; }
 
+/* ===== то, что показываем только на телевизоре ===== */
+html:not(.tv) .tv-only { display: none !important; }
+
+/* Telegram-вход на ТВ некуда открыть: deep link остаётся на телефоне */
+html.tv .tg-auth,
+html.tv a[href="/login/telegram"] { display: none !important; }
+
+/* QR входа: код должен читаться камерой с дивана */
+html.tv .qr-box img { width: min(46vh, 430px); }
+
 /* ===== страницы с .wrap (доступ, SOS, правовые) ===== */
 html.tv .wrap {
   display: grid;
@@ -44,6 +54,13 @@ html.tv .wrap > .card { margin: 0; }
 html.tv .wrap > .card p,
 html.tv .wrap > .card .tv-step { max-width: 60ch; }
 html.tv .auth-wrap { max-width: min(94vw, 760px); }
+
+/* формы входа и регистрации: 400px мало с трёх метров */
+html.tv main > .card {
+  max-width: min(92vw, 820px) !important;
+  margin-left: auto;
+  margin-right: auto;
+}
 
 /* ===== фокус: видно с дивана ===== */
 html.tv :focus { outline: none; }

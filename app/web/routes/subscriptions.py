@@ -25,6 +25,7 @@ import base64
 import hashlib
 import hmac
 import html
+import io
 import json
 import logging
 import os
@@ -460,10 +461,11 @@ async def handle_index(request: web.Request) -> web.Response:
         # для гостей — заметная кнопка входа через Telegram
         login_cta = """
     <div class="card tg-cta">
-      <h3>🔐 Вход через Telegram</h3>
-      <p>Войдите одним нажатием — без пароля. Подписка, ссылки для подключения
+      <h3>🔐 Вход в аккаунт</h3>
+      <p>Войдите удобным способом — подписка, ссылки для подключения
          и реферальная программа сразу появятся в профиле.</p>
       <a href="/login/telegram" class="btn">Войти через Telegram</a>
+      <a href="/login/qr" class="btn secondary tv-only">📱 Войти по QR с телефона</a>
       <a href="/login" class="btn secondary">Войти по email</a>
     </div>
         """ if BOT_USERNAME else ""
@@ -555,6 +557,12 @@ def _login_form(request) -> str:
     </label>
     <button class="btn" type="submit" style="width:100%">Войти</button>
   </form>
+  <div class="tv-only">
+    <div class="sep"><span>или с телефона</span></div>
+    <p style="text-align:center;margin:0">
+      <a class="btn secondary" href="/login/qr">📱 Войти по QR с телефона</a>
+    </p>
+  </div>
   {_tg_login_block(request)}
   <p style="text-align:center;margin-top:1rem;color:var(--muted);font-size:.9rem">
     Нет аккаунта? <a href="/register">Зарегистрироваться</a>
@@ -679,20 +687,17 @@ async def handle_login_telegram(request: web.Request) -> web.Response:
     raise web.HTTPFound(f"https://t.me/{BOT_USERNAME}?start=web_login_{code}")
 
 
-async def _telegram_login_by_code(code: str, max_age: int) -> web.Response:
-    """Вход на сайт по одноразовому коду из login_requests (telegram_id уже записан).
+async def _login_session_from_code(code: str, max_age: int) -> dict | None:
+    """Одноразовый код из login_requests -> поля cookie-сессии сайта.
 
-    max_age — срок жизни ссылки в секундах (для автовхода из бота — 10 минут).
+    None, пока бот не подтвердил код, код уже использован или истёк срок.
+    Общий путь для ссылки из бота, подтверждения и QR-входа на телевизоре.
     """
     await init_db()
     row = await get_login_request(code)
     if (not row or not row.get("telegram_id") or row.get("used")
             or int(row.get("created_at") or 0) < int(time.time()) - max_age):
-        return web.Response(
-            text=_page("Ошибка", "<p class='err'>Ссылка входа недействительна или уже использована.</p>"
-                              "<p><a href='/login'>Войти заново</a></p>"),
-            status=400,
-        )
+        return None
     telegram_id = int(row["telegram_id"])
     username = row.get("username") or None
 
@@ -721,13 +726,28 @@ async def _telegram_login_by_code(code: str, max_age: int) -> web.Response:
         )
 
     await mark_login_request_used(code)
-    response = web.HTTPFound("/profile")
-    await set_site_session(response, {
+    return {
         "id": site_user_id,
         "email": None,
         "username": user_name,
         "telegram_id": telegram_id,
-    })
+    }
+
+
+async def _telegram_login_by_code(code: str, max_age: int) -> web.Response:
+    """Вход на сайт по одноразовому коду из login_requests (telegram_id уже записан).
+
+    max_age — срок жизни ссылки в секундах (для автовхода из бота — 10 минут).
+    """
+    session = await _login_session_from_code(code, max_age)
+    if session is None:
+        return web.Response(
+            text=_page("Ошибка", "<p class='err'>Ссылка входа недействительна или уже использована.</p>"
+                              "<p><a href='/login'>Войти заново</a></p>"),
+            status=400,
+        )
+    response = web.HTTPFound("/profile")
+    await set_site_session(response, session)
     return response
 
 
@@ -745,6 +765,110 @@ async def handle_login_auto(request: web.Request) -> web.Response:
     """
     code = (request.query.get("code") or "").strip()
     return await _telegram_login_by_code(code, max_age=600)
+
+
+_QR_LOGIN_PAGE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#090D16">
+<title>Вход по QR - K.O. Gateway</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/tv.css?v=20261213a">
+<script src="/static/tv.js?v=20261213a"></script>
+<style>
+.qr-wrap{display:grid;justify-items:center;gap:16px;margin:22px 0}
+.qr-box{background:#fff;border-radius:18px;padding:14px;line-height:0}
+.qr-box img{display:block;width:min(70vw,300px);height:auto}
+.qr-state{margin:0;color:var(--muted);font-size:.95rem}
+</style>
+</head><body><main class="auth-wrap"><div class="card" style="text-align:center;max-width:560px">
+<h2>Вход с телефона</h2>
+<p class="note">Откройте Telegram на телефоне и отсканируйте код - телевизор войдёт в аккаунт сам.</p>
+<div class="qr-wrap">__QR_BLOCK__
+<p class="qr-state" id="qr-state">Ждём подтверждения…</p></div>
+<p class="note">Если отсканировать не получается, войдите по email.</p>
+<a class="btn secondary" href="/login">Войти по email</a>
+</div></main>
+<script>
+(function () {
+  var code = "__CODE__";
+  var state = document.getElementById('qr-state');
+  var timer = setInterval(function () {
+    fetch('/login/qr/status?code=' + encodeURIComponent(code), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.ok) {
+          clearInterval(timer);
+          state.textContent = 'Готово, входим…';
+          location.replace(d.redirect || '/profile');
+        } else if (d && d.expired) {
+          clearInterval(timer);
+          state.textContent = 'Код устарел - обновите страницу.';
+        }
+      })
+      .catch(function () {});
+  }, 2000);
+})();
+</script>
+</body></html>"""
+
+
+async def handle_login_qr(request: web.Request) -> web.Response:
+    """GET /login/qr — вход на телевизоре: QR для телефона и ожидание подтверждения."""
+    if not BOT_USERNAME:
+        raise web.HTTPNotFound()
+    session = await _get_session(request)
+    if session:
+        raise web.HTTPFound("/profile")
+    await init_db()
+    code = secrets.token_urlsafe(24)
+    await create_login_request(code)
+    deep_link = _bot_link(f"web_login_{code}")
+    try:
+        import qrcode
+
+        buffer = io.BytesIO()
+        qrcode.make(deep_link, box_size=8, border=3).save(buffer, format="PNG")
+        qr = base64.b64encode(buffer.getvalue()).decode("ascii")
+        qr_block = f'<div class="qr-box"><img src="data:image/png;base64,{qr}" alt="QR-код для входа"></div>'
+    except Exception as exc:  # QR не должен ломать сам вход
+        log.warning("login qr: QR не нарисован: %s", exc)
+        qr_block = f'<p><a class="btn" href="{html.escape(deep_link)}">Открыть Telegram</a></p>'
+    page = _QR_LOGIN_PAGE.replace("__QR_BLOCK__", qr_block).replace("__CODE__", code)
+    return web.Response(
+        text=page,
+        content_type="text/html",
+        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"},
+    )
+
+
+# rate-limit опроса QR: code -> времена запросов (не больше 150 за 5 минут)
+_QR_POLL_TIMES: dict[str, deque] = defaultdict(deque)
+
+
+async def handle_login_qr_status(request: web.Request) -> web.Response:
+    """GET /login/qr/status?code= — телевизор ждёт, пока бот подтвердит вход с телефона."""
+    code = (request.query.get("code") or "").strip()
+    if not code:
+        return web.json_response({"expired": True})
+    now = time.time()
+    polls = _QR_POLL_TIMES[code]
+    while polls and now - polls[0] > 300:
+        polls.popleft()
+    if len(polls) >= 150:
+        return web.json_response({"error": "too many polls"}, status=429)
+    polls.append(now)
+
+    session = await _login_session_from_code(code, max_age=600)
+    if session is None:
+        row = await get_login_request(code)
+        if (not row or row.get("used")
+                or int(row.get("created_at") or 0) < int(now) - 600):
+            return web.json_response({"expired": True})
+        return web.json_response({"pending": True})
+    response = web.json_response({"ok": True, "redirect": "/profile"})
+    await set_site_session(response, session)
+    return response
 
 
 async def _telegram_user_site_login(telegram_id: int, username: str | None, first_name: str) -> dict:
@@ -2059,6 +2183,8 @@ def make_app() -> web.Application:
     app.router.add_post("/login", handle_login_post)
     app.router.add_get("/login/telegram", handle_login_telegram)
     app.router.add_get("/login/auto", handle_login_auto)
+    app.router.add_get("/login/qr", handle_login_qr)
+    app.router.add_get("/login/qr/status", handle_login_qr_status)
     app.router.add_get("/tg-login", handle_tg_login_page)
     app.router.add_post("/tg-login/do", handle_tg_login_do)
     app.router.add_get("/auth/telegram/confirm", handle_login_confirm)

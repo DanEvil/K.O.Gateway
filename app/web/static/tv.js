@@ -34,6 +34,10 @@
     isTV = false;
   } else {
     var byUA = TV_UA.test(UA) && !MOBILE_UA.test(UA);
+    // ТВ-приставки и Android TV часто ходят без слова TV в UA:
+    // «Linux; Android 10» без Mobile и с крупным экраном — это коробка.
+    var byBox = /Android/i.test(UA) && !/Mobile/i.test(UA) &&
+      Math.min(screen.width || 0, screen.height || 0) >= 480;
     var byRemote = false;
     try {
       byRemote = window.matchMedia('(pointer: none)').matches &&
@@ -41,7 +45,7 @@
     } catch (e) {
       byRemote = false;
     }
-    isTV = byUA || byRemote;
+    isTV = byUA || byBox || byRemote;
   }
 
   if (!isTV) return;

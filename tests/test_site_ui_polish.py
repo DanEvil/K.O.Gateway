@@ -137,7 +137,9 @@ def test_tv_layer_is_wired_on_every_page():
     assert pages.count("/static/tv.js") >= 4
 
     sos = (STATIC / "sos.html").read_text(encoding="utf-8")
-    assert "/static/tv.css" in sos and "/static/tv.js" in sos
+    # аварийная страница остаётся одним файлом для медленного туннеля
+    assert "/static/tv.css" not in sos and "/static/tv.js" not in sos
+    assert "min-width:1100px" in sos
 
 
 def test_tv_styles_and_remote_navigation():
@@ -153,6 +155,19 @@ def test_tv_styles_and_remote_navigation():
     assert "history.back" in js
     assert "MutationObserver" in js
     assert "pointer: none" in js
+    assert "byBox" in js  # Android TV без слова TV в UA
+
+
+def test_tv_login_works_without_telegram_on_the_box():
+    """На телевизоре вход идёт по QR с телефона, а не через deep link."""
+    site = (SRC / "routes" / "subscriptions.py").read_text(encoding="utf-8")
+    assert 'href="/login/qr"' in site
+    assert 'class="btn secondary tv-only"' in site
+    assert "async def handle_login_qr(" in site
+    assert "async def handle_login_qr_status(" in site
+    css = (STATIC / "tv.css").read_text(encoding="utf-8")
+    assert "html:not(.tv) .tv-only" in css
+    assert "tg-auth" in css
 
 
 def test_tv_download_page_offers_the_tv_apk():
