@@ -349,7 +349,7 @@
           <div class="plan-desc">${p.days} дней · до ${p.max_devices} устройств</div>
         </div>
         <div class="plan-price">${Math.round(p.price)}&nbsp;₽</div>
-        <a class="btn sm" href="/buy/${encodeURIComponent(p.id)}">Продлить</a>
+        <a class="btn sm renew" href="/buy/${encodeURIComponent(p.id)}">Продлить</a>
       </div>`).join('');
   }
 
@@ -477,6 +477,36 @@
       </div>
     `;
 
+    // Лимит устройств: человек должен видеть, сколько уже занято, а не
+    // ловить тихий блок при подключении четвёртого.
+    const devUsed = Number(me.devices_online || 0);
+    const devLimit = Number(me.max_devices || 0);
+    let devicesHtml = '';
+    if (devLimit > 0 && isSubActive) {
+      const over = devUsed > devLimit;
+      const full = devUsed >= devLimit;
+      const soon = !full && devUsed === devLimit - 1;
+      const cls = over || full ? 'devices-card full' : (soon ? 'devices-card soon' : 'devices-card');
+      const note = over
+        ? `Занято больше устройств, чем разрешено (${devUsed} из ${devLimit}). Новые подключения не откроются, пока не отключите лишние.`
+        : full
+          ? `Все ${devLimit} слота заняты. Чтобы подключить ещё одно устройство, отключите лишние.`
+          : soon
+            ? `${devUsed} из ${devLimit}. Остался один свободный слот.`
+            : `${devUsed} из ${devLimit}. Свободно ${devLimit - devUsed}.`;
+      devicesHtml = `
+        <div class="${cls}">
+          <h3>📱 Устройства</h3>
+          <div class="devices-count"><b>${devUsed}</b> из ${devLimit}</div>
+          <p class="note">${note}</p>
+          ${over || full ? `
+            <button class="btn" id="devices-reset" type="button">Отключить лишние</button>
+            <p class="note">Подписка на этом устройстве перевыпустится: остальные устройства нужно будет подключить заново по свежей ссылке.</p>
+          ` : ''}
+        </div>
+      `;
+    }
+
     const connectUrl = me.links && me.links.unified;
 
     // Кабинет открывают с разных устройств — кнопка одна, но своя для каждого.
@@ -563,7 +593,7 @@
         <div class="hero-sub">Активна до ${fmtDate(me.expires_at)} · ${days}</div>
         <span class="badge ${isSubActive ? 'ok' : 'err'}">${isSubActive ? '● Активна' : '● Не активна'}</span>
       </div>` +
-      appsHtml + connectHtml + plansHtml + whiteListHtml + referralHtml +
+      appsHtml + devicesHtml + connectHtml + plansHtml + whiteListHtml + referralHtml +
       `<button class="btn secondary" onclick="authLogout()">Выйти</button>`;
   }
 
@@ -661,6 +691,21 @@
     }
     copy(url);
     toast('Ссылка скопирована — отправьте её другу');
+  });
+
+  document.addEventListener('click', async (e) => {
+    const el = e.target.closest('#devices-reset');
+    if (!el) return;
+    if (!confirm('Отключить все устройства и выпустить новую ссылку подписки?')) return;
+    el.disabled = true;
+    try {
+      await api('/api/v1/devices/reset', { method: 'POST' });
+      toast('Устройства отключены — подключите их заново по свежей ссылке');
+      await openCabinet();
+    } catch (_) {
+      toast('Не удалось отключить устройства, попробуйте ещё раз');
+      el.disabled = false;
+    }
   });
 
   document.addEventListener('DOMContentLoaded', init);

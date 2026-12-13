@@ -185,12 +185,20 @@ html.tv .tv-step b{color:#ff7a84}
 <p class="tv-step"><b>2.</b> Разрешите установку из неизвестного источника для браузера, когда телевизор спросит.</p>
 <p class="tv-step"><b>3.</b> Запустите K.O. Gateway на телевизоре и отсканируйте QR с телефона — подписка перенесётся сама.</p>
 </div>
+<div class="card" id="android"><span class="tag">Android</span><h1>Android</h1>
+<p>Основная сборка — 64-битная, подходит почти всем телефонам. Если установка заканчивается надписью «Приложение не установлено», берите 32-битную или универсальную: универсальная содержит все процессоры сразу.</p>
+<a class="btn" href="/download/apk" download>Скачать K.O. Gateway (.apk)</a>
+<p class="apk-meta">__APK_META__</p>
+<a class="btn ghost" href="/download/universal" download>Универсальный APK (все процессоры)</a>
+<p class="apk-meta">__UNIVERSAL_APK_META__</p>
+<a class="btn ghost" href="/download/tv" download>32-битная сборка (Android TV и приставки)</a>
+<p class="apk-meta">__TV_APK_META__</p>
+</div>
 <div class="card"><span class="tag">Доступ</span><h1>Доступ без Telegram</h1>
 __KEY_LINE__
 <a class="btn" href="__CONNECT__">Подключить в приложении</a>
 <a class="btn ghost" href="/download/apk" download>Скачать K.O. Gateway (.apk)</a>
 <p class="apk-meta">__APK_META__</p>
-<p class="apk-meta">Не ставится? <a href="/download/universal" download>Универсальная сборка</a> — все ABI в одном файле.</p>
 <a class="btn ghost" href="__SOS__">Оплатить или продлить</a>
 </div>
 <div class="card"><span class="tag">Обязательно</span><h1>🔑 Вход в VK</h1>

@@ -1403,11 +1403,125 @@ async def handle_instruction_device(request: web.Request) -> web.Response:
 
 # ---------- админ ----------
 
+# Пароль оператора: MAIN_PASSWORD из окружения. Панель живёт на том же сайте,
+# поэтому вход не должен зависеть от Telegram-сессии — иначе при потере
+# Telegram-логина управление сервером остаётся только через SSH.
+_ADMIN_LOGIN_ATTEMPTS: dict[str, deque] = defaultdict(deque)
+_ADMIN_LOGIN_WINDOW = 600
+_ADMIN_LOGIN_MAX = 8
+
+_ADMIN_LOGIN_FORM = """
+<div class="card" style="max-width:420px;margin:2rem auto">
+  <h3>🛠 Админ-панель</h3>
+  <p class="note">Вход по паролю оператора. Пароль задаётся в окружении сервера (MAIN_PASSWORD).</p>
+  <form method="post" action="/admin/login">
+    <label>Пароль
+      <input type="password" name="password" required autocomplete="current-password" autofocus>
+    </label>
+    <button class="btn" type="submit" style="width:100%">Войти</button>
+  </form>
+  <div class="err">{err}</div>
+</div>
+"""
+
+
+def _admin_password() -> str:
+    return (os.getenv("MAIN_PASSWORD", "") or "").strip()
+
+
+def _admin_login_target_id() -> int:
+    raw = (os.getenv("MAIN_ADMIN_TELEGRAM_ID", "") or "").strip()
+    if raw.isdigit():
+        return int(raw)
+    return sorted(ADMIN_IDS)[0] if ADMIN_IDS else 0
+
+
+def _admin_login_rate_ok(ip: str) -> bool:
+    now = time.time()
+    bucket = _ADMIN_LOGIN_ATTEMPTS[ip]
+    while bucket and now - bucket[0] > _ADMIN_LOGIN_WINDOW:
+        bucket.popleft()
+    return len(bucket) < _ADMIN_LOGIN_MAX
+
+
+def _admin_login_note(ip: str) -> None:
+    _ADMIN_LOGIN_ATTEMPTS[ip].append(time.time())
+
+
+def _admin_request_ip(request: web.Request) -> str:
+    forwarded = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    peer = getattr(request, "remote", None)
+    return str(peer or "unknown")
+
+
+async def handle_admin_login(request: web.Request) -> web.Response:
+    """POST /admin/login — вход в панель по паролю оператора."""
+    expected = _admin_password()
+    if not expected:
+        return web.Response(
+            text=_page("Админ-панель", "<p class='err'>Пароль оператора не задан (MAIN_PASSWORD).</p>"),
+            status=503,
+            content_type="text/html",
+        )
+    admin_id = _admin_login_target_id()
+    if not admin_id:
+        return web.Response(
+            text=_page("Админ-панель", "<p class='err'>ADMIN_IDS пуст — назначьте Telegram ID оператора.</p>"),
+            status=503,
+            content_type="text/html",
+        )
+    ip = _admin_request_ip(request)
+    if not _admin_login_rate_ok(ip):
+        return web.Response(
+            text=_page(
+                "Админ-панель",
+                _ADMIN_LOGIN_FORM.replace(
+                    "{err}", "Слишком много попыток. Повторите через 10 минут."
+                ),
+            ),
+            status=429,
+            content_type="text/html",
+        )
+    form = await request.post()
+    supplied = str(form.get("password") or "")
+    if not hmac.compare_digest(expected, supplied):
+        _admin_login_note(ip)
+        return web.Response(
+            text=_page("Админ-панель", _ADMIN_LOGIN_FORM.replace("{err}", "Неверный пароль.")),
+            status=403,
+            content_type="text/html",
+        )
+    _ADMIN_LOGIN_ATTEMPTS.pop(ip, None)
+    response = web.HTTPFound("/admin")
+    await set_site_session(
+        response,
+        {
+            "id": 0,
+            "email": f"admin-{admin_id}@ko-gateway.local",
+            "username": "admin",
+            "telegram_id": admin_id,
+        },
+    )
+    log.info("admin: вход по паролю оператора с %s", ip)
+    raise response
+
+
 async def handle_admin(request: web.Request) -> web.Response:
-    session = await _require_site_session(request)
-    tg_id = session.get("telegram_id")
-    if not tg_id or not _is_admin(tg_id):
-        return web.Response(text=_page("Ошибка", "<p class='err'>Доступ только для администратора.</p>"), status=403)
+    session = await _get_session(request)
+    tg_id = (session or {}).get("telegram_id")
+    if not tg_id or not _is_admin(int(tg_id)):
+        return web.Response(
+            text=_page(
+                "Админ-панель",
+                _ADMIN_LOGIN_FORM.replace("{err}", ""),
+                session,
+                active="/admin",
+                subtitle="Вход по паролю оператора",
+            ),
+            content_type="text/html",
+        )
     await init_db()
     s = await stats()
     servers = await list_servers()
@@ -2199,6 +2313,7 @@ def make_app() -> web.Application:
     app.router.add_get("/instruction", handle_instruction)
     app.router.add_get("/instruction/{device}", handle_instruction_device)
     app.router.add_get("/admin", handle_admin)
+    app.router.add_post("/admin/login", handle_admin_login)
     app.router.add_post("/admin/server/install", handle_admin_install_server)
     app.router.add_post("/admin/admins/add", handle_admin_add_admin)
     app.router.add_post("/admin/admins/remove", handle_admin_remove_admin)

@@ -788,6 +788,28 @@ select:disabled { opacity: .5; }
   flex: 1 1 100%;
   margin-top: 2px;
 }
+/* Продление — главное действие тарифа: красная плашка, не серая ссылка. */
+.plan-row .btn.sm.renew {
+  background: linear-gradient(135deg, #ef2d3a, var(--btn, #e01e2b));
+  border-color: rgba(224, 30, 43, .55);
+  color: #fff;
+  font-weight: 650;
+  letter-spacing: .2px;
+  box-shadow: 0 8px 20px -10px rgba(224, 30, 43, .8);
+  text-align: center;
+}
+.plan-row .btn.sm.renew:active { filter: brightness(1.08); }
+
+/* Лимит устройств */
+.devices-card { margin: 0 0 14px; padding: 14px 16px; border-radius: 16px; background: var(--card, rgba(255, 255, 255, .04)); border: 1px solid var(--border, rgba(255, 255, 255, .07)); }
+.devices-card h3 { margin: 0 0 6px; font-size: 14.5px; font-weight: 650; }
+.devices-count { font-size: 12.5px; color: var(--text-2); }
+.devices-count b { font-size: 17px; color: var(--text); }
+.devices-card .note { margin-top: 6px; }
+.devices-card.soon { border-color: rgba(240, 180, 41, .35); }
+.devices-card.full { border-color: rgba(224, 30, 43, .45); }
+.devices-card.full .devices-count b { color: #ff8b94; }
+.devices-card .btn { margin-top: 10px; }
 
 .row-key { padding: 10px 0; border-bottom: 1px solid rgba(255, 255, 255, .05); }
 .row-key:last-child { border-bottom: 0; }

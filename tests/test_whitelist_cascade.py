@@ -125,20 +125,21 @@ def _profile(platform: str, cfg: _Cfg | None = None, user: dict | None = None) -
 
 
 # ---------------------------------------------------------------------------
-# 1. CDN — no multiplex / no fragment
+# 1. CDN XHTTP — packet-up, no multiplex / no fragment
 # ---------------------------------------------------------------------------
 
 
 def test_cdn_outbound_no_multiplex_no_fragment():
     cfg = _Cfg(
+        CDN_XHTTP_ENABLED=True,
         CDN_HOST="cdn.example.test",
         VLESS_UUID=VALID_UUID,
-        CDN_WS_PATH="/cdn-stream-v1",
     )
     profile = _profile("android", cfg)
-    cdn = next(o for o in profile["outbounds"] if o.get("tag") == "0-ru-cdn")
+    cdn = next(o for o in profile["outbounds"] if o.get("tag") == "0-ru-cdn-fast")
     assert cdn["type"] == "vless"
-    assert cdn["transport"]["type"] == "ws"
+    assert cdn["transport"]["type"] == "xhttp"
+    assert cdn["transport"]["mode"] == "packet-up"
     assert "multiplex" not in cdn, "CDN не должен иметь multiplex"
     assert "fragment" not in cdn.get("tls", {}), "CDN не должен иметь tls.fragment"
     assert cdn["server"] == "cdn.example.test"
@@ -146,12 +147,13 @@ def test_cdn_outbound_no_multiplex_no_fragment():
 
 def test_cdn_outbound_first_in_auto_select():
     cfg = _Cfg(
+        CDN_XHTTP_ENABLED=True,
         CDN_HOST="cdn.example.test",
         VLESS_UUID=VALID_UUID,
     )
     profile = _profile("android", cfg)
     auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
-    assert auto["outbounds"][0] == "0-ru-cdn", "CDN должен быть первым в auto-select"
+    assert auto["outbounds"][0] == "0-ru-cdn-fast", "CDN должен быть первым в auto-select"
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +167,8 @@ def test_yc_serverless_outbound_no_multiplex_no_fragment():
         YC_SERVERLESS_UUID=VALID_UUID,
         YC_SERVERLESS_PATH="/api/v1/stream",
     )
-    profile = _profile("android", cfg)
+    # YC Serverless — резервный канал iOS: на Android профиль не отдаётся.
+    profile = _profile("ios", cfg)
     yc = next(o for o in profile["outbounds"] if o.get("tag") == "0-yc-serverless")
     assert yc["type"] == "vless"
     assert yc["transport"]["type"] == "xhttp"
@@ -180,12 +183,16 @@ def test_yc_serverless_outbound_no_multiplex_no_fragment():
 # ---------------------------------------------------------------------------
 
 
+MRTT_ACCESS = '{"pin":"sha256/AbCdEf0123456789","provider":"vk"}'
+
+
 def test_mrtt_outbound_uses_public_host_not_zero():
     cfg = _Cfg(
         MRTT_ENABLED=True,
         MRTT_LISTEN="0.0.0.0:56000",
         MRTT_PUBLIC_HOST="mrtt.example.test",
         MRTT_PASSWORD="mrtt-secret",
+        MRTT_SERVER_ACCESS=MRTT_ACCESS,
     )
     profile = _profile("android", cfg)
     mrtt = next(o for o in profile["outbounds"] if o.get("tag") == "0-mrtt")
@@ -194,6 +201,18 @@ def test_mrtt_outbound_uses_public_host_not_zero():
     assert mrtt["link"] == "mrtt://mrtt.example.test:56000:mrtt-secret"
     assert mrtt["type"] == "mrtt"
     assert "0-mrtt" in [o["tag"] for o in profile["outbounds"] if o["type"] != "selector"]
+
+
+def test_mrtt_outbound_needs_server_access():
+    """Без MRTT_SERVER_ACCESS и без аккаунта устройства профиль не отдаётся."""
+    cfg = _Cfg(
+        MRTT_ENABLED=True,
+        MRTT_LISTEN="0.0.0.0:56000",
+        MRTT_PUBLIC_HOST="mrtt.example.test",
+        MRTT_PASSWORD="mrtt-secret",
+    )
+    profile = _profile("android", cfg)
+    assert not any(o.get("tag") == "0-mrtt" for o in profile["outbounds"])
 
 
 def test_mrtt_outbound_disabled_when_no_public_host():
@@ -213,10 +232,27 @@ def test_mrtt_in_auto_select_first():
         MRTT_ENABLED=True,
         MRTT_LISTEN="0.0.0.0:56000",
         MRTT_PUBLIC_HOST="mrtt.example.test",
+        MRTT_SERVER_ACCESS=MRTT_ACCESS,
     )
     profile = _profile("android", cfg)
     auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
     assert "0-mrtt" in auto["outbounds"], "MRTT должен быть в auto-select"
+
+
+def test_xhttp_stays_out_of_auto_select():
+    """XHTTP понимает только Xray: в urltest ему нельзя, только в ручной выбор."""
+    cfg = _Cfg(
+        VLESS_XHTTP_ENABLED=True,
+        VLESS_XHTTP_HOST="sub.example.test",
+        VLESS_UUID=VALID_UUID,
+    )
+    profile = _profile("android", cfg)
+    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
+    reserve = next(o for o in profile["outbounds"] if o["tag"] == "reserve-manual")
+    assert "3-vless-xhttp-front" not in auto["outbounds"]
+    assert "3-vless-xhttp-front" in reserve["outbounds"]
+    # WS-фронт на том же узле stock sing-box понимает — он в auto-select остаётся.
+    assert "3-vless-ws-front" in auto["outbounds"]
 
 
 # ---------------------------------------------------------------------------

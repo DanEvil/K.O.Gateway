@@ -1706,7 +1706,10 @@ def build_smart_subscription(
         outbounds.append(hysteria2)
         primary_tags.append("2-hysteria2")
 
-    # VLESS XHTTP (линейный)
+    # VLESS XHTTP (линейный). XHTTP понимает только Xray, а не stock sing-box,
+    # поэтому в auto-select он попадает лишь по явному флагу: иначе urltest
+    # тратит попытки на канал, который клиент не поднимет.
+    xhttp_manual_tag: str | None = None
     if (
         not wdtt_only
         and _cfg_get(cfg, "VLESS_XHTTP_ENABLED", False)
@@ -1715,7 +1718,10 @@ def build_smart_subscription(
     ):
         xhttp_tag = "3-vless-xhttp-front" if android else "2-vless-xhttp-front"
         outbounds.append(_vless_xhttp(xhttp_tag, cfg, _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or None))
-        primary_tags.append(xhttp_tag)
+        if _cfg_get(cfg, "VLESS_XHTTP_IN_URTEST", False):
+            primary_tags.append(xhttp_tag)
+        else:
+            xhttp_manual_tag = xhttp_tag
 
     # VLESS WebSocket через веб-узел: работает там, где IP ноды недоступен,
     # и его понимает stock sing-box (в отличие от Xray XHTTP).
@@ -1743,6 +1749,8 @@ def build_smart_subscription(
 
     # ---------- reserve-manual ----------
     reserve_tags: list[str] = []
+    if xhttp_manual_tag:
+        reserve_tags.append(xhttp_manual_tag)
     if not wdtt_only:
         if ru_exit:
             reserve_tags.append("4-ru-exit")
