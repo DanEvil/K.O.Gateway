@@ -195,7 +195,7 @@
         <h3>📲 Приложение</h3>
         <div class="app-grid">
           <a class="app-card" href="/download/apk" download>
-            <span class="app-ico">🤖</span><span>Android (APK)</span><span class="app-sub">K.O. Gateway · ARM64</span>
+            <span class="app-ico">🤖</span><span>Android</span><span class="app-sub">K.O. Gateway (.apk, ARM64)</span>
           </a>
           <a class="app-card" href="/download" target="_blank" rel="noopener">
             <span class="app-ico">📲</span><span>iPhone / iPad</span><span class="app-sub">Инструкции и клиенты</span>
@@ -464,13 +464,16 @@
             <span class="app-ico">📲</span><span>iPhone / iPad</span><span class="app-sub">WDTT</span>
           </a>
           <a class="app-card" href="${esc(apkUrl)}" download>
-            <span class="app-ico">🤖</span><span>Android (APK)</span><span class="app-sub">K.O. Gateway</span>
+            <span class="app-ico">🤖</span><span>Android</span><span class="app-sub">K.O. Gateway (.apk)</span>
+          </a>
+          <a class="app-card" href="/download/tv" download>
+            <span class="app-ico">📺</span><span>Android TV</span><span class="app-sub">K.O. Gateway (.apk, 32-бит)</span>
           </a>
           <a class="app-card" href="${esc(winUrl)}" download>
             <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">K.O. Gateway (.exe)</span>
           </a>
         </div>
-        <p class="note">iPhone: клиент WDTT, сервер добавляется кнопкой «Подключить на iPhone». Android: скачайте APK и разрешите установку из этого источника. Windows: установщик ставит приложение и ярлык в меню «Пуск». Везде до подключения обязателен вход в VK.</p>
+        <p class="note">iPhone: клиент WDTT, сервер добавляется кнопкой «Подключить на iPhone». Android: скачайте APK и разрешите установку из этого источника. Android TV: 32-битная сборка ставится на любую приставку, вход — по QR с телефона. Windows: установщик ставит приложение и ярлык в меню «Пуск». Везде до подключения обязателен вход в VK.</p>
       </div>
     `;
 

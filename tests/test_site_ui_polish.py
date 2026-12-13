@@ -179,6 +179,31 @@ def test_tv_download_page_offers_the_tv_apk():
 
 
 
+def test_download_clients_section_lists_android_tv_without_extension_in_the_name():
+    """Android назван как Windows — без расширения в заголовке, файл в подписи.
+
+    В разделе «Скачать клиенты» четыре карточки, и у каждой расширение стоит
+    в подписи, а не в названии платформы.
+    """
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    block = app_js.split("📱 Скачать клиенты", 1)[1].split("const connectUrl", 1)[0]
+
+    assert block.count('class="app-card"') == 4
+    assert "<span>Android</span><span class=\"app-sub\">K.O. Gateway (.apk)</span>" in block
+    assert "<span>Android TV</span><span class=\"app-sub\">K.O. Gateway (.apk, 32-бит)</span>" in block
+    assert "<span>Windows</span><span class=\"app-sub\">K.O. Gateway (.exe)</span>" in block
+    assert 'href="/download/tv"' in block
+    assert "Android (APK)" not in block
+
+
+def test_download_clients_grid_holds_four_cards():
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    spread = css.split("@media (min-width: 600px)", 1)[1]
+
+    assert ".app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }" in spread
+
+
+
 def test_prolong_buttons_are_red():
     css = (STATIC / "style.css").read_text(encoding="utf-8")
     block = css.split(".plan-row .btn.sm {", 1)[1].split("}", 1)[0]
