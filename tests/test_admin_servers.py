@@ -22,6 +22,12 @@ def _session_lookup(telegram_id: int):
     return lookup
 
 
+def _async_value(value):
+    async def getter(*args, **kwargs):
+        return value
+    return getter
+
+
 class _Req:
     def __init__(self, data: dict):
         self._data = data
@@ -54,18 +60,28 @@ def _mock_admin_db(monkeypatch):
 async def test_admin_page_shows_install_form(monkeypatch):
     """Админ видит форму /admin/server/install и таблицу серверов с лимитами."""
     _mock_admin_db(monkeypatch)
-    monkeypatch.setattr(web_app, "_get_site_session", _session_lookup(ADMIN_TG))
+    monkeypatch.setattr(web_app, "_get_session", _session_lookup(ADMIN_TG))
+    monkeypatch.setattr(web_app, "_is_admin", lambda tg: tg == ADMIN_TG)
+    monkeypatch.setattr(web_app, "get_app_windows_url", _async_value(""))
+    monkeypatch.setattr(web_app, "list_admins", _async_value([]))
+    monkeypatch.setattr(web_app, "list_admin_invites", _async_value([]))
     resp = await web_app.handle_admin(_Req({}))
     assert resp.status == 200
     assert "/admin/server/install" in resp.text
     assert "Автоустановка" in resp.text or "автоустановка" in resp.text
 
 
-async def test_admin_page_forbidden_for_non_admin(monkeypatch):
+async def test_admin_page_shows_password_login_without_session(monkeypatch):
+    """Без сессии панель не пускает внутрь: отдаёт форму пароля оператора."""
     _mock_admin_db(monkeypatch)
-    monkeypatch.setattr(web_app, "_get_site_session", _session_lookup(999999))
+    async def _no_session(request):
+        return None
+
+    monkeypatch.setattr(web_app, "_get_session", _no_session)
     resp = await web_app.handle_admin(_Req({}))
-    assert resp.status == 403
+    assert resp.status == 200
+    assert 'action="/admin/login"' in resp.text
+    assert "/admin/server/install" not in resp.text
 
 
 async def test_install_requires_admin(monkeypatch):

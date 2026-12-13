@@ -50,7 +50,9 @@ def test_urltest_profile_android_has_echelons_and_ru_direct():
     assert urltest["interval"] == "45s" and urltest["tolerance"] == 50
     tags = [o["tag"] for o in prof["outbounds"] if o["type"] == "vless"]
     assert "1-vless-reality" in tags and "3-vless-xhttp-front" in tags
-    assert urltest["outbounds"] == tags
+    # XHTTP не входит в urltest: его понимает только Xray.
+    assert "3-vless-xhttp-front" not in urltest["outbounds"]
+    assert [t for t in tags if t != "3-vless-xhttp-front"] == urltest["outbounds"]
     rules = prof["route"]["rules"]
     assert any(r.get("rule_set") == "geoip-ru" and r["outbound"] == "direct" for r in rules)
     assert any(".ru" in r.get("domain_suffix", []) and ".xn--p1ai" in r.get("domain_suffix", []) for r in rules)

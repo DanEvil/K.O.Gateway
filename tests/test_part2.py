@@ -44,12 +44,18 @@ def test_disabled_protocol_excluded_from_subscription():
     assert "1-vless-reality" not in tags
     urltest = next(item for item in profile["outbounds"] if item["type"] == "urltest")
     assert "1-vless-reality" not in urltest["outbounds"]
-    assert "3-vless-xhttp-front" in urltest["outbounds"]
+    # XHTTP живёт только в ручном селекторе: stock sing-box его не умеет.
+    assert "3-vless-ws-front" in urltest["outbounds"]
+    reserve = next(item for item in profile["outbounds"] if item["tag"] == "reserve-manual")
+    assert "3-vless-xhttp-front" in reserve["outbounds"]
 
 
 def test_all_primary_down_falls_back_to_reality():
     profile = json.loads(sg.build_smart_subscription(
-        "ios", "K.O.", cfg=_Cfg(), excluded={"vless_reality", "vless_xhttp"}
+        "ios",
+        "K.O.",
+        cfg=_Cfg(),
+        excluded={"vless_reality", "vless_xhttp", "vless_ws_front", "call_bridge", "yc_serverless"},
     ))
     urltest = next(item for item in profile["outbounds"] if item["type"] == "urltest")
     assert urltest["outbounds"] == ["0-vless-reality-fallback"]

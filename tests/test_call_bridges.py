@@ -291,9 +291,10 @@ async def test_api_me_returns_call_bridges():
     manager = CallBridgeManager(redis_client=redis)
     manager.ssh_host = ""
 
-    # Мокаем get_bridge_manager, чтобы вернуть наш менеджер с Redis
+    # Мокаем get_bridge_manager по месту импорта в api_miniapp: там он
+    # уже привязан к модулю, патч сервиса до вызова не дотянется.
     with patch(
-        "app.services.call_bridge_manager.get_bridge_manager",
+        "app.web.routes.api_miniapp.get_bridge_manager",
         return_value=manager,
     ):
         async with httpx.AsyncClient(

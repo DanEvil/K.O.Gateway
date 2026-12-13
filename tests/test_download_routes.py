@@ -15,6 +15,8 @@ class _Req:
 
 
 async def test_download_apk_is_attachment_with_android_mime():
+    if not Path(pages.APK_PATH).exists():
+        pytest.skip("APK не залита в этом окружении")
     response = await pages.download_apk()
     headers = {k.lower(): v for k, v in response.headers.items()}
 
@@ -59,6 +61,8 @@ def test_download_windows_exe_unpacks_single_binary():
 
 
 async def test_download_windows_is_attachment_zip():
+    if not pages.WINDOWS_ZIP_PATH.exists():
+        pytest.skip("архив Windows-клиента не собран в этом окружении")
     response = await pages.download_windows()
     headers = {k.lower(): v for k, v in response.headers.items()}
 

@@ -87,6 +87,14 @@ def test_wdtt_link_is_ready_ignores_panel_placeholder():
     assert not sg.wdtt_link_is_ready("")
 
 
+def test_wdtt_fallback_link_without_hash_is_not_ready():
+    """Аварийная ссылка без панели: последнее поле — пароль, а не хеш."""
+    fallback = "wdtt://1.2.3.4:56000:56001:9000:pw"
+    assert sg._wdtt_link_hashes(fallback) == []
+    assert not sg.wdtt_link_is_ready(fallback)
+    assert sg._wdtt_link_parts(fallback)["hash"] == ""
+
+
 def test_wdtt_outbound_from_colon_link():
     out = sg._wdtt_outbound_from_link(
         "wdtt://1.2.3.4:56000:56001:9000:user%2Fpass:h1,h2#WDTT"

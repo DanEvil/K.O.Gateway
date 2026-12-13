@@ -84,6 +84,7 @@ def _cfg(**values):
         "VLESS_SHORT_ID": "deadbeef",
         "VLESS_SNI": "ya.ru",
         "VLESS_XHTTP_ENABLED": False,
+        "CDN_XHTTP_ENABLED": True,
         "CDN_HOST": CDN_HOST,
         "CDN_WS_PATH": CDN_PATH,
     }
@@ -92,7 +93,11 @@ def _cfg(**values):
 
 
 def _cdn_tags(profile):
-    return [item["tag"] for item in profile["outbounds"] if item.get("tag") == "0-ru-cdn"]
+    return [
+        item["tag"]
+        for item in profile["outbounds"]
+        if item.get("tag") == "0-ru-cdn-fast"
+    ]
 
 
 def test_cdn_three_failures_flip_status_and_alert_once(monkeypatch):
@@ -165,7 +170,7 @@ def test_down_cdn_is_excluded_from_subscription(monkeypatch):
     ))
     assert _cdn_tags(profile) == []
     auto = next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
-    assert "0-ru-cdn" not in auto["outbounds"]
+    assert "0-ru-cdn-fast" not in auto["outbounds"]
 
 
 def test_healthy_cdn_is_back_in_subscription(monkeypatch):
@@ -178,9 +183,9 @@ def test_healthy_cdn_is_back_in_subscription(monkeypatch):
     profile = json.loads(sg.build_smart_subscription(
         "android", "K.O.", cfg=_cfg(), excluded=excluded
     ))
-    assert _cdn_tags(profile) == ["0-ru-cdn"]
+    assert _cdn_tags(profile) == ["0-ru-cdn-fast"]
     auto = next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
-    assert auto["outbounds"][0] == "0-ru-cdn"
+    assert auto["outbounds"][0] == "0-ru-cdn-fast"
 
 
 def asyncio_run(coro):

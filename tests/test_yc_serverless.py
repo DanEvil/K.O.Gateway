@@ -49,30 +49,37 @@ def _profile(platform: str = "android", **values) -> dict:
     )
 
 
-def test_yc_outbound_first_priority_for_all_platforms():
-    for platform in ("android", "ios", "windows"):
-        profile = _profile(platform)
-        outbounds = profile["outbounds"]
-        auto = next(item for item in outbounds if item["tag"] == "auto-select")
-        assert auto["outbounds"][0] == "0-yc-serverless"
-        yc = next(item for item in outbounds if item["tag"] == "0-yc-serverless")
-        assert yc["server"] == YC_HOST
-        assert yc["server_port"] == 443
-        assert yc["uuid"] == YC_UUID
-        assert yc["tls"]["server_name"] == YC_HOST
-        assert yc["tls"]["utls"] == {"enabled": True, "fingerprint": "chrome"}
-        assert "fragment" not in yc["tls"], "fragment ломает HTTP/2 на балансировщике"
-        assert "reality" not in yc["tls"]
-        assert "multiplex" not in yc, "multiplex должен быть выключен"
-        assert yc["transport"] == {
-            "type": "xhttp",
-            "path": "/api/v1/stream",
-            "mode": "packet-up",
-        }
+def test_yc_outbound_is_ios_priority():
+    # Yandex Serverless — резерв под iOS: там нет WDTT-цепочки,
+    # XHTTP-вход даёт живой маршрут без Xray.
+    profile = _profile("ios")
+    outbounds = profile["outbounds"]
+    auto = next(item for item in outbounds if item["tag"] == "auto-select")
+    assert "0-yc-serverless" in auto["outbounds"]
+    yc = next(item for item in outbounds if item["tag"] == "0-yc-serverless")
+    assert yc["server"] == YC_HOST
+    assert yc["server_port"] == 443
+    assert yc["uuid"] == YC_UUID
+    assert yc["tls"]["server_name"] == YC_HOST
+    assert yc["tls"]["utls"] == {"enabled": True, "fingerprint": "chrome"}
+    assert "fragment" not in yc["tls"], "fragment ломает HTTP/2 на балансировщике"
+    assert "reality" not in yc["tls"]
+    assert "multiplex" not in yc, "multiplex должен быть выключен"
+    assert yc["transport"] == {
+        "type": "xhttp",
+        "path": "/api/v1/stream",
+        "mode": "packet-up",
+    }
+
+    for platform in ("android", "windows"):
+        other = _profile(platform)
+        assert not any(
+            item.get("tag") == "0-yc-serverless" for item in other["outbounds"]
+        ), platform
 
 
 def test_yc_host_with_scheme_is_normalized():
-    profile = _profile(YC_SERVERLESS_HOST=f"https://{YC_HOST}/")
+    profile = _profile("ios", YC_SERVERLESS_HOST=f"https://{YC_HOST}/")
     yc = next(item for item in profile["outbounds"] if item["tag"] == "0-yc-serverless")
     assert yc["server"] == YC_HOST
 
@@ -237,7 +244,7 @@ def test_yc_profile_passes_singbox_check_and_vless_link(tmp_path, monkeypatch):
     балансировщик Яндекса, фрагментация ломает HTTP/2, а mux душит
     packet-up на одном контейнере.
     """
-    profile = _profile("android")
+    profile = _profile("ios")
     yc = next(item for item in profile["outbounds"] if item["tag"] == "0-yc-serverless")
     assert "multiplex" not in yc
     assert "fragment" not in yc.get("tls", {})

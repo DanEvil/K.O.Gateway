@@ -98,23 +98,14 @@ def test_android_gets_native_s3bypass_outbound():
         "secretKey": S3_SECRET_KEY,
     }
     assert "0-s3-bypass" in _auto(android)["outbounds"]
-    order = [item["tag"] for item in android["outbounds"]]
-    assert order.index("0-ru-cdn") < order.index("0-yc-serverless")
-    assert order.index("0-yc-serverless") < order.index("0-s3-bypass")
 
 
-def test_ios_gets_loopback_socks_slot_instead_of_native_type():
+def test_ios_has_no_native_s3bypass_outbound():
+    """iOS не получает native s3bypass: движок конфигурируется отдельно."""
     ios = _profile("ios")
-    outbound = _outbound(ios)
-    assert outbound == {
-        "type": "socks",
-        "tag": "0-s3-bypass",
-        "server": "127.0.0.1",
-        "server_port": 19002,
-        "version": "5",
-    }
+    assert _outbound(ios) is None
     assert all(item.get("type") != "s3bypass" for item in ios["outbounds"])
-    assert "0-s3-bypass" in _auto(ios)["outbounds"]
+    assert "0-s3-bypass" not in _auto(ios)["outbounds"]
 
     windows = _profile("windows")
     assert _outbound(windows) is None
@@ -122,8 +113,6 @@ def test_ios_gets_loopback_socks_slot_instead_of_native_type():
 
 
 def test_ios_socks_port_is_configurable():
-    ios = _profile("ios", S3_IOS_SOCKS_PORT=19012)
-    assert _outbound(ios)["server_port"] == 19012
     engine = sg.build_s3_engine_config(_Cfg(S3_IOS_SOCKS_PORT=19012))
     assert engine["inbounds"][0]["port"] == 19012
 

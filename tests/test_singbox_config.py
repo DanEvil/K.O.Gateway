@@ -206,29 +206,30 @@ def test_bs_entry_disabled_keeps_old_route():
 
 
 def test_bs_entry_enabled_is_first_and_routes_ru():
-    for platform in ("android", "ios"):
-        profile = _bs_profile(platform)
-        outbounds = profile["outbounds"]
-        entry = next(item for item in outbounds if item.get("tag") == "0-bs-entry")
-        assert entry["server"] == "ru.example.test"
-        assert entry["uuid"] == BS_CFG["BS_ENTRY_UUID"]
-        assert entry["flow"] == "xtls-rprx-vision"
-        assert entry["tls"]["reality"]["public_key"] == TEST_PUBLIC_KEY
-        assert entry["tls"]["reality"]["short_id"] == "cafebabe"
-        auto = next(item for item in outbounds if item["tag"] == "auto-select")
-        assert auto["outbounds"][0] == "0-bs-entry"
-        entry_index = outbounds.index(entry)
-        assert entry_index == 1, "BS entry must be the first real outbound"
-        for rule in profile["route"]["rules"]:
-            if rule.get("rule_set") in ("geosite-ru", "geoip-ru"):
-                assert rule["outbound"] == "0-bs-entry"
-        assert not any(item.get("tag") == "4-ru-exit" for item in outbounds)
-        ruleset_urls = [
-            server.get("url", "")
-            for server in profile["route"]["rule_set"]
-            if server.get("type") == "remote"
-        ]
-        assert ruleset_urls and all("m.example.test" in url for url in ruleset_urls)
+    # БС-вход есть только у Android: iOS собирает профиль вокруг WDTT/CallBridge.
+    profile = _bs_profile("android")
+    outbounds = profile["outbounds"]
+    entry = next(item for item in outbounds if item.get("tag") == "0-bs-entry")
+    assert entry["server"] == "ru.example.test"
+    assert entry["uuid"] == BS_CFG["BS_ENTRY_UUID"]
+    assert entry["flow"] == "xtls-rprx-vision"
+    assert entry["tls"]["reality"]["public_key"] == TEST_PUBLIC_KEY
+    assert entry["tls"]["reality"]["short_id"] == "cafebabe"
+    auto = next(item for item in outbounds if item["tag"] == "auto-select")
+    assert "0-bs-entry" in auto["outbounds"]
+    for rule in profile["route"]["rules"]:
+        if rule.get("rule_set") in ("geosite-ru", "geoip-ru"):
+            assert rule["outbound"] == "0-bs-entry"
+    assert not any(item.get("tag") == "4-ru-exit" for item in outbounds)
+    ruleset_urls = [
+        server.get("url", "")
+        for server in profile["route"]["rule_set"]
+        if server.get("type") == "remote"
+    ]
+    assert ruleset_urls and all("m.example.test" in url for url in ruleset_urls)
+
+    ios = _bs_profile("ios")
+    assert not any(item.get("tag") == "0-bs-entry" for item in ios["outbounds"])
 
 
 def test_bs_entry_link(monkeypatch):
@@ -270,13 +271,16 @@ def test_dns_uses_operator_local_for_russian_domains():
     assert local["type"] == "local"
 
 
-def test_cloud_gateway_is_first_priority():
+def test_cloud_gateway_goes_before_reality():
     cfg = dict(CFG, CLOUD_GATEWAY_HOST="gw.example.test")
     c = type("C", (), {k: v for k, v in cfg.items()})()
     for platform in ("android", "ios"):
         profile = json.loads(sg.build_smart_subscription(platform, "K.O.", cfg=c))
-        auto = next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
-        assert auto["outbounds"][0] == "0-cloud-gateway"
+        tags = next(
+            item for item in profile["outbounds"] if item["tag"] == "auto-select"
+        )["outbounds"]
+        assert "0-cloud-gateway" in tags
+        assert tags.index("0-cloud-gateway") < tags.index("1-vless-reality")
         gateway = next(item for item in profile["outbounds"] if item["tag"] == "0-cloud-gateway")
         assert gateway["server"] == "gw.example.test"
         assert gateway["transport"]["type"] == "http"

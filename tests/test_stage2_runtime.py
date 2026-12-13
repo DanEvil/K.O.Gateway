@@ -160,8 +160,8 @@ def test_aivpn_default_masks_become_separate_profiles():
     assert [item["mask"] for item in profiles] == list(AIVPN_DEFAULT_MASKS)
     assert [item["tag"] for item in profiles] == ["r-aivpn", "r-aivpn-2", "r-aivpn-3"]
     assert all(item["key"] == _key() for item in profiles)
-    reserve = next(o for o in profile["outbounds"] if o["tag"] == "reserve-manual")
-    assert all(item["tag"] in reserve["outbounds"] for item in profiles)
+    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
+    assert all(item["tag"] in auto["outbounds"] for item in profiles)
 
 
 def test_aivpn_unknown_mask_is_dropped():

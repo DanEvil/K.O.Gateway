@@ -125,10 +125,11 @@ async def test_download_page_windows_block_and_aivpn_spoiler():
         resp = await c.get("/download")
     assert resp.status_code == 200
     body = resp.text
-    assert "Hiddify-Windows-Setup.exe" in body
+    # Windows качается нашим установщиком: Hiddify-фолбэк убран.
     assert 'href="/download/windows/exe"' in body
+    assert "Hiddify-Windows-Setup.exe" not in body
     assert 'href="/download/apk"' in body
-    assert "<details" in body
+    assert "<details" not in body
     assert "aivpn-windows.zip" not in body
 
 
