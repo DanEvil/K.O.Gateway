@@ -470,7 +470,7 @@
             <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">K.O. Gateway (.exe)</span>
           </a>
         </div>
-        <p class="note">iPhone: клиент WDTT, сервер добавляется кнопкой «Подключить на iPhone». Android: скачайте APK и разрешите установку из этого источника. Везде до подключения обязателен вход в VK.</p>
+        <p class="note">iPhone: клиент WDTT, сервер добавляется кнопкой «Подключить на iPhone». Android: скачайте APK и разрешите установку из этого источника. Windows: установщик ставит приложение и ярлык в меню «Пуск». Везде до подключения обязателен вход в VK.</p>
       </div>
     `;
 
@@ -495,8 +495,8 @@
       const href = deep.windows || '';
       connectBtn = `
             ${href ? `<a class="btn" href="${esc(href)}">Подключить на Windows (K.O. Gateway)</a>` : ''}
-            <a class="btn ${href ? 'secondary' : ''}" href="${esc(winUrl)}" download>🪟 Скачать K.O. Gateway (.exe)</a>`;
-      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если клиент ещё не установлен — сначала скачайте .exe, потом нажмите «Подключить».';
+            <a class="btn ${href ? 'secondary' : ''}" href="${esc(winUrl)}" download>🪟 Скачать установщик (.exe)</a>`;
+      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если клиент ещё не установлен — сначала скачайте установщик, поставьте приложение, потом нажмите «Подключить».';
     } else if (plat === 'macos') {
       connectBtn = `<a class="btn" href="${esc(connectUrl)}">Открыть страницу подключения</a>`;
       connectNote = 'Отдельного клиента для macOS нет — подключитесь с iPhone (WDTT) или с Windows-клиента.';

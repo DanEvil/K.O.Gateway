@@ -3,14 +3,54 @@ use crate::util::{HiddenWindow, PROXY_ADDR};
 const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
 pub fn enable() {
-    reg(&["add", KEY, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"]);
-    reg(&["add", KEY, "/v", "ProxyServer", "/t", "REG_SZ", "/d", PROXY_ADDR, "/f"]);
-    reg(&["add", KEY, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", "<local>", "/f"]);
+    reg(&[
+        "add",
+        KEY,
+        "/v",
+        "ProxyEnable",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "1",
+        "/f",
+    ]);
+    reg(&[
+        "add",
+        KEY,
+        "/v",
+        "ProxyServer",
+        "/t",
+        "REG_SZ",
+        "/d",
+        PROXY_ADDR,
+        "/f",
+    ]);
+    reg(&[
+        "add",
+        KEY,
+        "/v",
+        "ProxyOverride",
+        "/t",
+        "REG_SZ",
+        "/d",
+        "<local>",
+        "/f",
+    ]);
     notify();
 }
 
 pub fn disable() {
-    reg(&["add", KEY, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"]);
+    reg(&[
+        "add",
+        KEY,
+        "/v",
+        "ProxyEnable",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+        "/f",
+    ]);
     notify();
 }
 

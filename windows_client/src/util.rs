@@ -1,10 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const APP_NAME: &str = "KOGateway";
-pub const USER_AGENT: &str = "KOGateway/0.2 (Windows)";
+pub const APP_TITLE: &str = "K.O. Gateway";
+pub const USER_AGENT: &str = "KOGateway/0.3 (Windows)";
 pub const DEFAULT_API: &str = "https://sub.ko-gateway.ru";
 pub const PROXY_ADDR: &str = "127.0.0.1:2080";
+pub const APP_VERSION: &str = "0.3.0";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Mode {
@@ -13,6 +16,28 @@ pub enum Mode {
     SystemProxy,
     /// TUN adapter: whole machine, needs an elevated process.
     Tun,
+}
+
+impl Mode {
+    pub fn title(self) -> &'static str {
+        match self {
+            Mode::SystemProxy => "Системный прокси",
+            Mode::Tun => "TUN — весь трафик",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Mode::SystemProxy => {
+                "Браузер и приложения, которые читают настройки прокси. Без прав администратора."
+            }
+            Mode::Tun => "Перехватывает трафик всей машины. Нужен запуск от имени администратора.",
+        }
+    }
+
+    pub fn needs_admin(self) -> bool {
+        matches!(self, Mode::Tun)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -41,6 +66,10 @@ pub fn core_path() -> PathBuf {
     core_dir().join("sing-box.exe")
 }
 
+pub fn core_pid_path() -> PathBuf {
+    core_dir().join("sing-box.pid")
+}
+
 pub fn settings_path() -> PathBuf {
     app_dir().join("settings.json")
 }
@@ -51,6 +80,10 @@ pub fn config_path() -> PathBuf {
 
 pub fn log_path() -> PathBuf {
     app_dir().join("core.log")
+}
+
+pub fn panic_log_path() -> PathBuf {
+    app_dir().join("error.log")
 }
 
 pub fn load_settings() -> Settings {
@@ -160,10 +193,38 @@ pub fn register_uri_scheme() {
             .creation_no_window()
             .output();
     };
-    reg(&["add", key, "/ve", "/t", "REG_SZ", "/d", "URL:K.O. Gateway", "/f"]);
+    reg(&[
+        "add",
+        key,
+        "/ve",
+        "/t",
+        "REG_SZ",
+        "/d",
+        "URL:K.O. Gateway",
+        "/f",
+    ]);
     // Пустое значение URL Protocol — стандартный маркер обработчика схемы.
-    reg(&["add", key, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"]);
-    reg(&["add", &open, "/ve", "/t", "REG_SZ", "/d", command.as_str(), "/f"]);
+    reg(&[
+        "add",
+        key,
+        "/v",
+        "URL Protocol",
+        "/t",
+        "REG_SZ",
+        "/d",
+        "",
+        "/f",
+    ]);
+    reg(&[
+        "add",
+        &open,
+        "/ve",
+        "/t",
+        "REG_SZ",
+        "/d",
+        command.as_str(),
+        "/f",
+    ]);
 }
 
 /// Ссылка подписки из командной строки: `kogateway://addsub?url=https%3A%2F%2F…`
@@ -208,13 +269,26 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-pub fn is_elevated() -> bool {    let script = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
+pub fn is_elevated() -> bool {
+    let script =
+        "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
                   .IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
     std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
         .creation_no_window()
         .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().eq_ignore_ascii_case("true"))
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .eq_ignore_ascii_case("true")
+        })
         .unwrap_or(false)
 }
 
@@ -234,16 +308,141 @@ impl HiddenWindow for std::process::Command {
 }
 
 pub fn open_path(path: &Path) {
-    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    let _ = std::process::Command::new("explorer")
+        .arg(path)
+        .creation_no_window()
+        .spawn();
 }
 
-/// UAC prompt for the same executable; TUN needs the elevated token.
+/// Закрыть окно предыдущей копии: приложение одно на пользователя.
+///
+/// Новый экземпляр (обычный запуск, перезапуск от админа, смена режима)
+/// первым делом гасит старое окно, поэтому на экране всегда одна панель.
+pub fn close_running_instances() {
+    #[cfg(windows)]
+    {
+        let title = wide(APP_TITLE);
+        for _ in 0..50 {
+            let hwnd = unsafe { win32::find_window(std::ptr::null(), title.as_ptr()) };
+            if hwnd == 0 {
+                return;
+            }
+            unsafe { win32::post_close(hwnd) };
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// UAC prompt for the same executable; the elevated copy closes this window on start.
 pub fn relaunch_elevated() {
-    if let Ok(exe) = std::env::current_exe() {
-        let script = format!("Start-Process -FilePath '{}' -Verb RunAs", exe.display());
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .creation_no_window()
-            .spawn();
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let quoted = exe.display().to_string().replace('\'', "''");
+    let script =
+        format!("Start-Process -FilePath '{quoted}' -ArgumentList '--elevated' -Verb RunAs");
+    let _ = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_no_window()
+        .spawn();
+}
+
+pub fn message_box(text: &str) {
+    #[cfg(windows)]
+    {
+        let body = wide(text);
+        let caption = wide(APP_TITLE);
+        // MB_OK | MB_ICONERROR | MB_SETFOREGROUND
+        unsafe {
+            win32::message_box(
+                0,
+                body.as_ptr(),
+                caption.as_ptr(),
+                0x0001_0010 | 0x0001_0000,
+            )
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("{text}");
+    }
+}
+
+/// Ошибки паники в GUI-сборке уходят в файл: консоли у приложения нет.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let text = format!("[{stamp}] {info}\n");
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(panic_log_path())
+        {
+            let _ = file.write_all(text.as_bytes());
+        }
+    }));
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+
+    const WM_CLOSE: u32 = 0x0010;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        fn SetProcessDPIAware() -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+
+    pub unsafe fn find_window(class: *const u16, title: *const u16) -> isize {
+        FindWindowW(class, title)
+    }
+
+    pub unsafe fn post_close(hwnd: isize) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+
+    pub unsafe fn message_box(hwnd: isize, text: *const u16, caption: *const u16, kind: u32) {
+        MessageBoxW(hwnd, text, caption, kind);
+    }
+
+    /// Иконка в панели задач берётся из своего AppUserModelID, а не из ярлыка.
+    pub fn set_app_id(app: &[u16]) {
+        unsafe {
+            SetProcessDPIAware();
+            SetCurrentProcessExplicitAppUserModelID(app.as_ptr());
+        }
+    }
+}
+
+/// Пометка для панели задач: K.O. Gateway со своей иконкой и отдельной группой.
+pub fn init_process() {
+    #[cfg(windows)]
+    {
+        let app = wide("KOGateway.Windows");
+        win32::set_app_id(&app);
     }
 }

@@ -1,9 +1,10 @@
 [package]
 name = "kogateway-windows"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "K.O. Gateway for Windows: sing-box core, subscription import, QR pairing"
 license = "MIT"
+build = "build.rs"
 
 [[bin]]
 name = "KOGateway"
@@ -15,6 +16,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2.12", features = ["json", "tls"] }
 qrcode = "0.14"
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = "s"

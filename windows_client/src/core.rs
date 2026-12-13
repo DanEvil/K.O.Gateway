@@ -17,6 +17,7 @@ impl Core {
                 Ok(None) => true,
                 _ => {
                     self.child = None;
+                    let _ = std::fs::remove_file(util::core_pid_path());
                     false
                 }
             }
@@ -31,7 +32,7 @@ impl Core {
         if !core.exists() {
             return Err("Ядро sing-box не скачано".to_string());
         }
-        if mode == Mode::Tun && !util::is_elevated() {
+        if mode.needs_admin() && !util::is_elevated() {
             return Err("TUN-режим требует запуска от имени администратора".to_string());
         }
         let log = OpenOptions::new()
@@ -45,10 +46,14 @@ impl Core {
             .arg("-c")
             .arg(util::config_path())
             .arg("--disable-color")
+            .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
             .stderr(Stdio::from(log));
         command.creation_no_window();
-        let child = command.spawn().map_err(|e| format!("Ядро не запустилось: {e}"))?;
+        let child = command
+            .spawn()
+            .map_err(|e| format!("Ядро не запустилось: {e}"))?;
+        let _ = std::fs::write(util::core_pid_path(), child.id().to_string());
         self.child = Some(child);
         if mode == Mode::SystemProxy {
             crate::proxy::enable();
@@ -61,16 +66,54 @@ impl Core {
         crate::proxy::disable();
     }
 
-    fn stop_child(&mut self) {
+    pub fn stop_child(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        let _ = std::fs::remove_file(util::core_pid_path());
     }
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
         self.stop_child();
+    }
+}
+
+/// Ядро могло остаться от прошлой сессии: PID пишем при старте и убираем при штатном
+/// выходе, поэтому живой PID в файле — это осиротевший sing-box после падения окна.
+pub fn kill_stale_core() {
+    let Ok(text) = std::fs::read_to_string(util::core_pid_path()) else {
+        return;
+    };
+    let Ok(pid) = text.trim().parse::<u32>() else {
+        let _ = std::fs::remove_file(util::core_pid_path());
+        return;
+    };
+    if pid == 0 || !image_matches(pid) {
+        let _ = std::fs::remove_file(util::core_pid_path());
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F", "/T"])
+        .creation_no_window()
+        .output();
+    let _ = std::fs::remove_file(util::core_pid_path());
+}
+
+/// PID мог достаться другому процессу: гасим только своё ядро.
+fn image_matches(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    match Command::new("tasklist")
+        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .creation_no_window()
+        .output()
+    {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            text.contains("sing-box")
+        }
+        Err(_) => false,
     }
 }

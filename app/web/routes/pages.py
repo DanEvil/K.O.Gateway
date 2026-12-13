@@ -33,6 +33,7 @@ WINDOWS_ZIP_PATH = (
     / "static" / "downloads" / "KOGateway-Windows.zip"
 )
 WINDOWS_EXE_PATH = WINDOWS_ZIP_PATH.with_name("KOGateway.exe")
+WINDOWS_SETUP_PATH = WINDOWS_ZIP_PATH.with_name("KOGateway-Setup.exe")
 WINDOWS_EXE_MEDIA_TYPE = "application/vnd.microsoft.portable-executable"
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _REF_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
@@ -173,7 +174,7 @@ __KEY_LINE__
 <div class="card"><h1>📲 iPhone / iPad</h1>
 __IOS_BLOCK__</div>
 <div class="card"><h1>🪟 Windows</h1>
-<p>K.O. Gateway для Windows — приложение на Rust с тем же туннелем и QR-привязкой: скачайте <code>KOGateway.exe</code> и запустите. Режим по умолчанию — системный прокси без прав администратора, TUN включается отдельно.</p>
+<p>K.O. Gateway для Windows — приложение на Rust с тем же туннелем и QR-привязкой. Скачайте установщик <code>KOGateway-Setup.exe</code>, запустите его — ярлык появится в меню «Пуск». Режим по умолчанию — системный прокси без прав администратора, TUN включается отдельно.</p>
 __ZIP_BUTTON__
 <p class="apk-meta">__ZIP_META__</p>
 <a class="btn ghost" href="/pair">Подключить Windows по QR с телефона</a>
@@ -198,7 +199,7 @@ document.addEventListener('click', function(e) {
 def _zip_button() -> str:
     """Кнопка скачивания Windows-клиента одним .exe (или честная заглушка)."""
     try:
-        ready = WINDOWS_ZIP_PATH.stat().st_size > 0
+        ready = _windows_artifact().stat().st_size > 0
     except OSError:
         ready = False
     if not ready:
@@ -208,8 +209,18 @@ def _zip_button() -> str:
         )
     return (
         '<a class="btn" href="/download/windows/exe" download>'
-        "Скачать K.O. Gateway для Windows (.exe)</a>"
+        "Скачать установщик K.O. Gateway для Windows (.exe)</a>"
     )
+
+
+def _windows_artifact() -> Path:
+    """Установщик, если он загружен; иначе распакованный из архива KOGateway.exe."""
+    try:
+        if WINDOWS_SETUP_PATH.exists() and WINDOWS_SETUP_PATH.stat().st_size > 0:
+            return WINDOWS_SETUP_PATH
+    except OSError:
+        pass
+    return _ensure_windows_exe()
 
 
 def _ensure_windows_exe() -> Path:
@@ -244,17 +255,22 @@ def _ensure_windows_exe() -> Path:
 
 
 def _zip_meta() -> str:
-    """Размер exe-файла Windows-клиента; честно сообщает, если файла нет."""
+    """Размер установщика Windows-клиента; честно сообщает, если файла нет."""
     try:
-        _ensure_windows_exe()
-        size = WINDOWS_EXE_PATH.stat().st_size
+        path = _windows_artifact()
+        size = path.stat().st_size
     except OSError:
         return "Файл ещё не загружен на сервер — загрузите его через админку."
     if size <= 0:
         return "Файл ещё не загружен на сервер — загрузите его через админку."
+    if path.name.lower().endswith("setup.exe"):
+        return (
+            f"{size / (1024 * 1024):.1f} МиБ · установка без прав администратора → "
+            "ярлык в меню «Пуск», затем вставьте ссылку подписки"
+        )
     return (
         f"{size / (1024 * 1024):.1f} МиБ · один файл, запускается сразу → "
-        "вставьте ключ подключения"
+        "вставьте ссылку подписки"
     )
 
 
@@ -307,9 +323,9 @@ async def download_windows() -> FileResponse:
 
 @router.api_route("/download/windows/exe", methods=["GET", "HEAD"], include_in_schema=False)
 async def download_windows_exe() -> FileResponse:
-    """K.O. Gateway для Windows одним исполняемым файлом."""
-    path = await asyncio.to_thread(_ensure_windows_exe)
-    return _binary_response(path, WINDOWS_EXE_MEDIA_TYPE, "KOGateway.exe")
+    """K.O. Gateway для Windows одним исполняемым файлом: установщик из CI."""
+    path = await asyncio.to_thread(_windows_artifact)
+    return _binary_response(path, WINDOWS_EXE_MEDIA_TYPE, path.name)
 
 
 @router.get("/download", include_in_schema=False)

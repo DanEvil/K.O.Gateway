@@ -9,7 +9,11 @@ pub fn prepare(raw: &str, mode: Mode) -> Result<Value, String> {
         return Err("Подписка не является профилем sing-box".to_string());
     }
 
-    let port: u16 = PROXY_ADDR.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(2080);
+    let port: u16 = PROXY_ADDR
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(2080);
     let mixed = json!({
         "type": "mixed",
         "tag": "mixed-in",
@@ -25,9 +29,14 @@ pub fn prepare(raw: &str, mode: Mode) -> Result<Value, String> {
         .or_insert_with(|| Value::Array(Vec::new()));
     if let Some(list) = inbounds.as_array_mut() {
         match mode {
-            Mode::SystemProxy => list.retain(|item| item.get("type").and_then(Value::as_str) != Some("tun")),
+            Mode::SystemProxy => {
+                list.retain(|item| item.get("type").and_then(Value::as_str) != Some("tun"))
+            }
             Mode::Tun => {
-                if !list.iter().any(|item| item.get("type").and_then(Value::as_str) == Some("tun")) {
+                if !list
+                    .iter()
+                    .any(|item| item.get("type").and_then(Value::as_str) == Some("tun"))
+                {
                     list.insert(
                         0,
                         json!({
@@ -43,7 +52,10 @@ pub fn prepare(raw: &str, mode: Mode) -> Result<Value, String> {
                 }
             }
         }
-        if !list.iter().any(|item| item.get("type").and_then(Value::as_str) == Some("mixed")) {
+        if !list
+            .iter()
+            .any(|item| item.get("type").and_then(Value::as_str) == Some("mixed"))
+        {
             list.push(mixed);
         }
     }

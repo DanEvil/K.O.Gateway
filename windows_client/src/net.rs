@@ -40,7 +40,10 @@ pub fn pair_start(api: &str) -> Result<PairSession, String> {
         id: field(&json, "id")?,
         secret: field(&json, "secret")?,
         pair_url: field(&json, "pair_url")?,
-        expires_in: json.get("expires_in").and_then(Value::as_u64).unwrap_or(600),
+        expires_in: json
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .unwrap_or(600),
     })
 }
 
@@ -62,8 +65,16 @@ pub fn pair_status(api: &str, id: &str, secret: &str) -> Result<PairState, Strin
         "ready" => {
             let urls = json.get("urls").cloned().unwrap_or(Value::Null);
             Ok(PairState::Ready {
-                windows: urls.get("windows").and_then(Value::as_str).unwrap_or("").to_string(),
-                android: urls.get("android").and_then(Value::as_str).unwrap_or("").to_string(),
+                windows: urls
+                    .get("windows")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                android: urls
+                    .get("android")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
             })
         }
         "expired" => Ok(PairState::Expired),
@@ -81,10 +92,17 @@ pub fn fetch_subscription(sub_url: &str) -> Result<String, String> {
         .map_err(http_error)?;
     let body = response.into_string().map_err(|e| e.to_string())?;
     if !body.trim_start().starts_with('{') {
-        let hint = body.lines().next().unwrap_or("").chars().take(160).collect::<String>();
+        let hint = body
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(160)
+            .collect::<String>();
         return Err(format!("Ответ не похож на подписку: {hint}"));
     }
-    let _: Value = serde_json::from_str(&body).map_err(|e| format!("Подписка не разобрана: {e}"))?;
+    let _: Value =
+        serde_json::from_str(&body).map_err(|e| format!("Подписка не разобрана: {e}"))?;
     Ok(body)
 }
 
@@ -196,7 +214,13 @@ fn http_error(err: ureq::Error) -> String {
     match err {
         ureq::Error::Status(code, response) => {
             let body = response.into_string().unwrap_or_default();
-            let hint = body.lines().next().unwrap_or("").chars().take(160).collect::<String>();
+            let hint = body
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect::<String>();
             format!("HTTP {code}: {hint}")
         }
         ureq::Error::Transport(t) => format!("Сеть недоступна: {t}"),
@@ -207,7 +231,9 @@ fn urlencode(value: &str) -> String {
     value
         .bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()

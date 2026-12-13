@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod core;
 mod net;
 mod profile;
@@ -7,21 +9,29 @@ mod util;
 use eframe::egui;
 use qrcode::{Color, QrCode};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use util::{Mode, Settings};
 
-// Красно-чёрная палитра: чёрные поверхности с тёплым красным подтоном,
-// красный акцент на заголовке, главной кнопке, выборе и активных виджетах.
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(229, 30, 48);
-const ACCENT_DEEP: egui::Color32 = egui::Color32::from_rgb(122, 14, 25);
-const ACCENT_SOFT: egui::Color32 = egui::Color32::from_rgb(255, 107, 120);
-const SURFACE: egui::Color32 = egui::Color32::from_rgb(23, 13, 15);
-const SURFACE_HI: egui::Color32 = egui::Color32::from_rgb(38, 19, 22);
-const BG: egui::Color32 = egui::Color32::from_rgb(11, 7, 8);
-const LINE: egui::Color32 = egui::Color32::from_rgb(84, 26, 33);
-const TEXT: egui::Color32 = egui::Color32::from_rgb(244, 238, 239);
-const OK: egui::Color32 = egui::Color32::from_rgb(88, 201, 132);
-const WARN: egui::Color32 = egui::Color32::from_rgb(232, 176, 84);
+// Палитра сайта: тёмный синий фон, карточки со светлой обводкой,
+// красная кнопка действия, зелёный «подключено», красный «ошибка».
+const BG: egui::Color32 = egui::Color32::from_rgb(9, 13, 22);
+const BG_SOFT: egui::Color32 = egui::Color32::from_rgb(13, 18, 32);
+const CARD: egui::Color32 = egui::Color32::from_rgb(19, 26, 42);
+const CARD_2: egui::Color32 = egui::Color32::from_rgb(24, 33, 54);
+const ROW_ON: egui::Color32 = egui::Color32::from_rgb(32, 18, 26);
+const BORDER: egui::Color32 = egui::Color32::from_rgb(35, 42, 57);
+const BORDER_2: egui::Color32 = egui::Color32::from_rgb(52, 60, 78);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(245, 245, 247);
+const TEXT_2: egui::Color32 = egui::Color32::from_rgb(207, 207, 214);
+const HINT: egui::Color32 = egui::Color32::from_rgb(139, 139, 149);
+const BTN: egui::Color32 = egui::Color32::from_rgb(224, 30, 43);
+const BTN_HI: egui::Color32 = egui::Color32::from_rgb(255, 53, 66);
+const BTN_LO: egui::Color32 = egui::Color32::from_rgb(179, 18, 29);
+const LINK: egui::Color32 = egui::Color32::from_rgb(255, 77, 90);
+const OK: egui::Color32 = egui::Color32::from_rgb(61, 220, 151);
+const ERR: egui::Color32 = egui::Color32::from_rgb(255, 85, 99);
+const WARN: egui::Color32 = egui::Color32::from_rgb(240, 180, 41);
 
 enum Status {
     Off,
@@ -48,6 +58,7 @@ enum Action {
     OpenLog,
     OpenDir,
     Relaunch,
+    Mode(Mode),
 }
 
 struct App {
@@ -67,25 +78,37 @@ struct App {
     show_pair: bool,
     polling: bool,
     last_poll: Instant,
+    restart_at: Option<Instant>,
+    pending_connect: bool,
 }
 
 impl App {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        apply_theme(&_cc.egui_ctx);
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_fonts(&cc.egui_ctx);
+        apply_theme(&cc.egui_ctx);
+        core::kill_stale_core();
+        util::init_process();
+
         let mut settings = util::load_settings();
         // Сайт отдаёт подписку схемой kogateway://addsub?url=… — профиль
         // создаётся сразу, без копирования ключа руками.
-        if let Some(link) = util::link_from_args() {
+        let from_link = util::link_from_args();
+        if let Some(link) = from_link.clone() {
             settings.sub_url = link;
             util::save_settings(&settings);
         }
         util::register_uri_scheme();
+
         let (tx, rx) = channel();
         let elevated_tx = tx.clone();
         std::thread::spawn(move || {
             let _ = elevated_tx.send(Msg::Elevated(util::is_elevated()));
         });
         let autostart = util::autostart_enabled();
+        // Перезапуск от админа продолжает работу: ссылка есть — сразу подключаемся.
+        let elevated_restart = std::env::args().any(|arg| arg == "--elevated");
+        let pending_connect =
+            (from_link.is_some() || elevated_restart) && !settings.sub_url.trim().is_empty();
         Self {
             link_input: settings.sub_url.clone(),
             settings,
@@ -103,6 +126,8 @@ impl App {
             show_pair: false,
             polling: false,
             last_poll: Instant::now(),
+            restart_at: None,
+            pending_connect,
         }
     }
 
@@ -191,21 +216,43 @@ impl App {
         });
     }
 
+    /// Переключение режима: TUN требует админа — приложение перезапускается,
+    /// новая копия гасит это окно, на экране остаётся одна панель.
+    fn choose_mode(&mut self, mode: Mode) {
+        if mode == self.settings.mode {
+            return;
+        }
+        self.settings.mode = mode;
+        self.persist();
+        self.raw = None;
+        if mode.needs_admin() && !self.elevated {
+            self.note = "Открываю запрос прав администратора…".to_string();
+            self.restart_at = Some(Instant::now());
+            util::relaunch_elevated();
+            return;
+        }
+        if matches!(self.status, Status::On) {
+            self.connect();
+        }
+    }
+
     fn drain(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Progress(text) => self.note = text,
                 Msg::Fetched(Ok(raw)) => {
                     self.raw = Some(raw.clone());
-                    let prepared = profile::prepare(&raw, self.settings.mode).and_then(|p| profile::write(&p));
+                    let prepared =
+                        profile::prepare(&raw, self.settings.mode).and_then(|p| profile::write(&p));
                     match prepared.and_then(|()| self.core.start(self.settings.mode)) {
                         Ok(()) => {
                             self.status = Status::On;
-                            self.note = if self.settings.mode == Mode::Tun {
-                                "Подключено (TUN)".to_string()
+                            self.note = if self.settings.mode.needs_admin() {
+                                "Подключено: TUN, весь трафик ПК".to_string()
                             } else {
-                                "Подключено через системный прокси".to_string()
+                                format!("Подключено через системный прокси {}", util::PROXY_ADDR)
                             };
+                            self.restart_at = None;
                         }
                         Err(err) => self.status = Status::Failed(err),
                     }
@@ -261,8 +308,7 @@ impl App {
                 self.connect();
             }
             Action::SaveLink => {
-                let link = self.link_input.trim().to_string();
-                self.settings.sub_url = link;
+                self.settings.sub_url = self.link_input.trim().to_string();
                 self.raw = None;
                 self.persist();
                 self.note = "Ссылка сохранена".to_string();
@@ -275,7 +321,25 @@ impl App {
             }
             Action::OpenLog => util::open_path(&util::log_path()),
             Action::OpenDir => util::open_path(&util::app_dir()),
-            Action::Relaunch => util::relaunch_elevated(),
+            Action::Relaunch => {
+                self.restart_at = Some(Instant::now());
+                self.note = "Открываю запрос прав администратора…".to_string();
+                util::relaunch_elevated();
+            }
+            Action::Mode(mode) => self.choose_mode(mode),
+        }
+    }
+
+    fn status_face(&self) -> (&'static str, &'static str, egui::Color32) {
+        match &self.status {
+            Status::Off => ("Подключение выключено", "Трафик идёт напрямую", HINT),
+            Status::Busy => ("Подключаюсь…", "Загружаю профиль и запускаю ядро", WARN),
+            Status::On => ("Защищённое подключение", "Туннель K.O. Gateway активен", OK),
+            Status::Failed(_) => (
+                "Не удалось подключиться",
+                "Проверьте подписку и журнал",
+                ERR,
+            ),
         }
     }
 }
@@ -284,147 +348,86 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain(ctx);
         self.poll_pair();
+
+        if self.pending_connect {
+            self.pending_connect = false;
+            self.connect();
+        }
         if matches!(self.status, Status::On) && !self.core.running() {
-            self.status = Status::Failed("Ядро остановилось — откройте лог".to_string());
+            self.status = Status::Failed("Ядро остановилось — откройте журнал".to_string());
+        }
+        if let Some(at) = self.restart_at {
+            if at.elapsed() > Duration::from_secs(30) {
+                self.restart_at = None;
+                if self.settings.mode.needs_admin() && !self.elevated {
+                    self.settings.mode = Mode::SystemProxy;
+                    self.persist();
+                }
+                self.note = "Права администратора не выданы — режим остался прежним".to_string();
+            }
         }
 
         let mut action: Option<Action> = None;
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Красная шапка: тёмно-красная плашка на всю ширину.
-            let band = egui::Rect::from_min_size(
-                ui.cursor().min,
-                egui::vec2(ui.available_width(), 52.0),
-            );
-            ui.painter().rect_filled(band, 0.0, ACCENT_DEEP);
-            ui.painter()
-                .rect_filled(egui::Rect::from_min_size(band.min, egui::vec2(band.width(), 2.0)), 0.0, ACCENT);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("K.O. GATEWAY").color(egui::Color32::WHITE).size(21.0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (text, color) = match &self.status {
-                        Status::Off => ("отключено", WARN),
-                        Status::Busy => ("подключение…", WARN),
-                        Status::On => ("подключено", OK),
-                        Status::Failed(_) => ("ошибка", ACCENT_SOFT),
-                    };
-                    ui.colored_label(color, egui::RichText::new(text).strong());
-                    ui.add_space(6.0);
-                });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(BG))
+            .show(ctx, |ui| {
+                header(ui, &self.status);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin {
+                                left: 14,
+                                right: 14,
+                                top: 14,
+                                bottom: 14,
+                            })
+                            .show(ui, |ui| {
+                                action = self.body(ui);
+                                ui.add_space(4.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "K.O. Gateway {} · Windows",
+                                            util::APP_VERSION
+                                        ))
+                                        .size(10.5)
+                                        .color(HINT),
+                                    );
+                                });
+                            });
+                    });
             });
-            ui.add_space(16.0);
-
-            let on = matches!(self.status, Status::On);
-            let busy = matches!(self.status, Status::Busy);
-            let label = if on { "Отключить" } else { "Подключить" };
-            let button = egui::Button::new(egui::RichText::new(label).size(20.0).strong().color(egui::Color32::WHITE))
-                .fill(if on { egui::Color32::from_rgb(42, 18, 24) } else { ACCENT })
-                .stroke(egui::Stroke::new(1.5_f32, ACCENT))
-                .min_size(egui::vec2(ui.available_width(), 54.0));
-            if ui.add_enabled(!busy, button).clicked() {
-                action = Some(if on { Action::Disconnect } else { Action::Connect });
-            }
-
-            ui.add_space(10.0);
-            let mut mode = self.settings.mode;
-            ui.radio_value(&mut mode, Mode::SystemProxy, "Системный прокси (без администратора)");
-            ui.radio_value(&mut mode, Mode::Tun, "TUN — весь трафик (нужен администратор)");
-            if mode != self.settings.mode {
-                self.settings.mode = mode;
-                self.persist();
-                if on {
-                    action = Some(Action::Refresh);
-                }
-            }
-            if self.settings.mode == Mode::Tun && !self.elevated {
-                ui.horizontal(|ui| {
-                    ui.colored_label(WARN, "Нет прав администратора.");
-                    if ui.button("Перезапустить от админа").clicked() {
-                        action = Some(Action::Relaunch);
-                    }
-                });
-            }
-
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Ссылка подписки").color(ACCENT_SOFT).strong());
-            ui.add(
-                egui::TextEdit::singleline(&mut self.link_input)
-                    .hint_text("https://sub.ko-gateway.ru/s/…")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.horizontal(|ui| {
-                if ui.button("Сохранить").clicked() {
-                    action = Some(Action::SaveLink);
-                }
-                if ui.button("Обновить подписку").clicked() {
-                    action = Some(Action::Refresh);
-                }
-            });
-
-            ui.add_space(8.0);
-            let pair_button = egui::Button::new(
-                egui::RichText::new("Подключить по QR с телефона")
-                    .color(egui::Color32::WHITE)
-                    .strong(),
-            )
-            .fill(SURFACE_HI)
-            .stroke(egui::Stroke::new(1.5_f32, ACCENT));
-            if ui
-                .add_sized([ui.available_width(), 44.0], pair_button)
-                .clicked()
-            {
-                action = Some(Action::StartPair);
-            }
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(&self.note).color(TEXT));
-            ui.horizontal(|ui| {
-                if ui.link("Лог").clicked() {
-                    action = Some(Action::OpenLog);
-                }
-                if ui.link("Папка").clicked() {
-                    action = Some(Action::OpenDir);
-                }
-                if ui.checkbox(&mut self.autostart, "Автозапуск").changed() {
-                    util::set_autostart(self.autostart);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let core = if util::core_path().exists() { "ядро готово" } else { "ядро не скачано" };
-                    ui.weak(core);
-                });
-            });
-        });
 
         if self.show_pair {
             let mut open = true;
-            egui::Window::new("Подключение телевизора и ПК")
+            egui::Window::new("Подключение телефона и ТВ")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .show(ctx, |ui| {
-                    ui.label("Откройте K.O. Gateway на телефоне → «QR-код».");
-                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Откройте K.O. Gateway на телефоне → «QR-код».")
+                            .color(TEXT_2),
+                    );
+                    ui.add_space(8.0);
                     match &self.pair {
-                        Some(session) => qr(ui, &session.pair_url, 260.0),
+                        Some(session) => qr(ui, &session.pair_url, 250.0),
                         None => {
-                            ui.allocate_space(egui::vec2(260.0, 260.0));
+                            ui.allocate_space(egui::vec2(250.0, 250.0));
                             ui.centered_and_justified(|ui| ui.spinner());
                         }
                     }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(&self.pair_note).color(HINT));
                     ui.add_space(6.0);
-                    ui.label(&self.pair_note);
                     ui.horizontal(|ui| {
-                        if ui.button("Новый код").clicked() {
+                        if ghost(ui, "Новый код").clicked() {
                             action = Some(Action::StartPair);
                         }
-                        if ui.button("Закрыть").clicked() {
+                        if ghost(ui, "Закрыть").clicked() {
                             action = Some(Action::CancelPair);
                         }
                     });
@@ -438,45 +441,423 @@ impl eframe::App for App {
             self.handle(action);
             ctx.request_repaint();
         }
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
+}
+
+impl App {
+    fn body(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        let mut action: Option<Action> = None;
+
+        // ── Состояние ────────────────────────────────────────────────
+        card(ui, |ui| {
+            section(ui, "СОСТОЯНИЕ");
+            let (title, subtitle, color) = self.status_face();
+            ui.label(font(title, 19.0, color));
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new(subtitle).size(12.0).color(HINT));
+            ui.add_space(14.0);
+
+            let on = matches!(self.status, Status::On);
+            let busy = matches!(self.status, Status::Busy);
+            let label = if on {
+                "Отключить"
+            } else if busy {
+                "Подключение…"
+            } else {
+                "Подключить"
+            };
+            let fill = if on {
+                CARD_2
+            } else if busy {
+                BTN_LO
+            } else {
+                BTN
+            };
+            let stroke = if on {
+                egui::Stroke::new(1.2_f32, BTN)
+            } else {
+                egui::Stroke::new(1.2_f32, BTN_HI)
+            };
+            let button = egui::Button::new(font(label, 16.0, egui::Color32::WHITE))
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(14);
+            if ui
+                .add_sized([ui.available_width(), 50.0], button)
+                .on_hover_text(if on {
+                    "Остановить туннель"
+                } else {
+                    "Подключиться"
+                })
+                .clicked()
+                && !busy
+            {
+                action = Some(if on {
+                    Action::Disconnect
+                } else {
+                    Action::Connect
+                });
+            }
+            if let Status::Failed(err) = &self.status {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(err).size(11.5).color(ERR));
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // ── Режим ────────────────────────────────────────────────────
+        card(ui, |ui| {
+            section(ui, "РЕЖИМ РАБОТЫ");
+            if mode_row(
+                ui,
+                "mode_proxy",
+                self.settings.mode == Mode::SystemProxy,
+                Mode::SystemProxy,
+            ) {
+                action = Some(Action::Mode(Mode::SystemProxy));
+            }
+            ui.add_space(8.0);
+            if mode_row(ui, "mode_tun", self.settings.mode == Mode::Tun, Mode::Tun) {
+                action = Some(Action::Mode(Mode::Tun));
+            }
+            if self.settings.mode.needs_admin() && !self.elevated {
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Нужны права администратора.")
+                            .size(11.5)
+                            .color(WARN),
+                    );
+                    if ghost(ui, "Перезапустить").clicked() {
+                        action = Some(Action::Relaunch);
+                    }
+                });
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // ── Подписка ─────────────────────────────────────────────────
+        card(ui, |ui| {
+            section(ui, "ССЫЛКА ПОДПИСКИ");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.link_input)
+                    .hint_text("https://sub.ko-gateway.ru/s/…")
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(12, 10))
+                    .background_color(egui::Color32::from_rgb(10, 14, 24))
+                    .text_color(TEXT)
+                    .font(egui::FontId::proportional(12.5)),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ghost(ui, "Сохранить").clicked() {
+                    action = Some(Action::SaveLink);
+                }
+                if ghost(ui, "Обновить").clicked() {
+                    action = Some(Action::Refresh);
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // ── QR ───────────────────────────────────────────────────────
+        card(ui, |ui| {
+            section(ui, "ПОДКЛЮЧЕНИЕ С ТЕЛЕФОНА");
+            ui.label(
+                egui::RichText::new(
+                    "Откройте кабинет на телефоне, нажмите «QR-код» и покажите его этому окну — ссылка придёт сама.",
+                )
+                .size(12.0)
+                .color(TEXT_2),
+            );
+            ui.add_space(12.0);
+            if ghost(ui, "Показать QR-код").clicked() {
+                action = Some(Action::StartPair);
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // ── Служебное ────────────────────────────────────────────────
+        card(ui, |ui| {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                if ui
+                    .link(egui::RichText::new("Журнал").size(12.0).color(LINK))
+                    .clicked()
+                {
+                    action = Some(Action::OpenLog);
+                }
+                if ui
+                    .link(egui::RichText::new("Папка").size(12.0).color(LINK))
+                    .clicked()
+                {
+                    action = Some(Action::OpenDir);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (text, color) = if util::core_path().exists() {
+                        ("ядро готово", OK)
+                    } else {
+                        ("ядро не скачано", HINT)
+                    };
+                    ui.label(egui::RichText::new(text).size(11.0).color(color));
+                });
+            });
+            ui.add_space(8.0);
+            if ui
+                .checkbox(&mut self.autostart, "Запускать вместе с Windows")
+                .changed()
+            {
+                changed = true;
+            }
+            if changed {
+                util::set_autostart(self.autostart);
+            }
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(&self.note).size(11.0).color(HINT));
+        });
+
+        action
+    }
+}
+
+fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let frame = egui::Frame::NONE
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+        .corner_radius(18)
+        .inner_margin(egui::Margin::symmetric(16, 14));
+    frame.show(ui, add).inner
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).size(10.0).color(HINT));
+    ui.add_space(6.0);
+}
+
+fn mode_row(ui: &mut egui::Ui, id: &str, selected: bool, mode: Mode) -> bool {
+    let frame = egui::Frame::NONE
+        .fill(if selected { ROW_ON } else { CARD_2 })
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            if selected { BTN } else { BORDER },
+        ))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::symmetric(14, 12));
+    let inner = frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+            let center = rect.center();
+            ui.painter().circle_stroke(
+                center,
+                8.0,
+                egui::Stroke::new(1.6_f32, if selected { BTN_HI } else { HINT }),
+            );
+            if selected {
+                ui.painter().circle_filled(center, 4.4, BTN_HI);
+            }
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.label(font(
+                    mode.title(),
+                    14.0,
+                    if selected { TEXT } else { TEXT_2 },
+                ));
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(mode.hint()).size(11.0).color(HINT));
+            });
+        });
+    });
+    let response = ui.interact(inner.response.rect, egui::Id::new(id), egui::Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
+}
+
+fn ghost(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let button = egui::Button::new(egui::RichText::new(text).size(12.5).color(TEXT))
+        .fill(CARD_2)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_2))
+        .corner_radius(10)
+        .min_size(egui::vec2(0.0, 32.0));
+    ui.add(button)
+}
+
+fn font(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
+    egui::RichText::new(text)
+        .size(size)
+        .color(color)
+        .font(egui::FontId::new(
+            size,
+            egui::FontFamily::Name(Arc::from(SEMIBOLD)),
+        ))
+}
+
+const SEMIBOLD: &str = "semibold";
+
+fn header(ui: &mut egui::Ui, status: &Status) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 60.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, BG_SOFT);
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            rect.left_bottom() - egui::vec2(0.0, 1.0),
+            egui::vec2(width, 1.0),
+        ),
+        0.0,
+        BORDER,
+    );
+
+    // Знак: красный квадрат с «K» — тот же, что в шапке сайта.
+    let logo = egui::Rect::from_min_size(
+        rect.min + egui::vec2(16.0, (60.0 - 30.0) / 2.0),
+        egui::vec2(30.0, 30.0),
+    );
+    painter.rect_filled(logo, 9.0, BTN);
+    painter.text(
+        logo.center(),
+        egui::Align2::CENTER_CENTER,
+        "K",
+        egui::FontId::new(17.0, egui::FontFamily::Name(Arc::from(SEMIBOLD))),
+        egui::Color32::WHITE,
+    );
+
+    painter.text(
+        egui::pos2(logo.max.x + 10.0, rect.center().y - 8.0),
+        egui::Align2::LEFT_CENTER,
+        "K.O. GATEWAY",
+        egui::FontId::new(14.5, egui::FontFamily::Name(Arc::from(SEMIBOLD))),
+        TEXT,
+    );
+    painter.text(
+        egui::pos2(logo.max.x + 10.0, rect.center().y + 9.0),
+        egui::Align2::LEFT_CENTER,
+        "VPN для Windows",
+        egui::FontId::proportional(10.5),
+        HINT,
+    );
+
+    let (label, color) = match status {
+        Status::Off => ("выключено", HINT),
+        Status::Busy => ("подключение", WARN),
+        Status::On => ("подключено", OK),
+        Status::Failed(_) => ("ошибка", ERR),
+    };
+    let galley = painter.layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::new(11.0, egui::FontFamily::Name(Arc::from(SEMIBOLD))),
+        color,
+    );
+    let pad = egui::vec2(10.0, 5.0);
+    let pill = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.max.x - 16.0 - galley.size().x - pad.x * 2.0,
+            rect.center().y - galley.size().y / 2.0 - pad.y,
+        ),
+        galley.size() + pad * 2.0,
+    );
+    painter.rect_filled(
+        pill,
+        10.0,
+        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26),
+    );
+    painter.rect_stroke(
+        pill,
+        10.0,
+        egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::pos2(
+            pill.center().x - galley.size().x / 2.0,
+            pill.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let regular = r"C:\Windows\Fonts\segoeui.ttf";
+    let semibold = r"C:\Windows\Fonts\seguisb.ttf";
+    if let Ok(bytes) = std::fs::read(regular) {
+        fonts.font_data.insert(
+            "segui".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segui".to_owned());
+    }
+    if let Ok(bytes) = std::fs::read(semibold) {
+        fonts.font_data.insert(
+            SEMIBOLD.to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Name(Arc::from(SEMIBOLD)))
+            .or_default()
+            .push(SEMIBOLD.to_owned());
+    } else {
+        // Без Segoe UI SemiBold акцентные строки берут обычный шрифт.
+        fonts
+            .families
+            .entry(egui::FontFamily::Name(Arc::from(SEMIBOLD)))
+            .or_default()
+            .push("segui".to_owned());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
-    visuals.window_fill = SURFACE;
-    visuals.extreme_bg_color = egui::Color32::from_rgb(6, 4, 5);
-    visuals.faint_bg_color = SURFACE_HI;
+    visuals.window_fill = CARD;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(10, 14, 24);
+    visuals.faint_bg_color = CARD_2;
     visuals.override_text_color = Some(TEXT);
-    visuals.hyperlink_color = ACCENT_SOFT;
-    visuals.selection.bg_fill = ACCENT;
+    visuals.hyperlink_color = LINK;
+    visuals.selection.bg_fill = BTN;
     visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
-    visuals.window_stroke = egui::Stroke::new(1.0_f32, LINE);
-    visuals.window_corner_radius = egui::CornerRadius::same(8);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, BORDER);
+    visuals.window_corner_radius = egui::CornerRadius::same(16);
 
-    visuals.widgets.noninteractive.bg_fill = SURFACE;
-    visuals.widgets.noninteractive.weak_bg_fill = SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
+    visuals.widgets.noninteractive.bg_fill = CARD;
+    visuals.widgets.noninteractive.weak_bg_fill = CARD;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_2);
 
-    visuals.widgets.inactive.weak_bg_fill = SURFACE_HI;
-    visuals.widgets.inactive.bg_fill = SURFACE_HI;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
+    visuals.widgets.inactive.weak_bg_fill = CARD_2;
+    visuals.widgets.inactive.bg_fill = CARD_2;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
 
-    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(64, 20, 26);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(74, 22, 29);
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(46, 24, 32);
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 26, 34);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, BTN);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
 
-    visuals.widgets.active.weak_bg_fill = ACCENT_DEEP;
-    visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT_SOFT);
+    visuals.widgets.active.weak_bg_fill = BTN_LO;
+    visuals.widgets.active.bg_fill = BTN;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, BTN_HI);
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
 
-    visuals.widgets.open.weak_bg_fill = ACCENT_DEEP;
-    visuals.widgets.open.bg_fill = SURFACE_HI;
-    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.open.weak_bg_fill = BTN_LO;
+    visuals.widgets.open.bg_fill = CARD_2;
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, BTN);
     visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
 
     ctx.set_visuals(visuals);
@@ -484,22 +865,24 @@ fn apply_theme(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
-    style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+    style.spacing.interact_size = egui::vec2(32.0, 28.0);
+    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(10);
+    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(10);
+    style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(10);
+    style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(10);
     ctx.set_style(style);
 }
 
 fn qr(ui: &mut egui::Ui, text: &str, side: f32) {
     let Ok(code) = QrCode::new(text.as_bytes()) else {
-        ui.colored_label(ACCENT, "QR не построен");
+        ui.colored_label(ERR, "QR не построен");
         return;
     };
     let colors = code.to_colors();
     let width = code.width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 6.0, egui::Color32::WHITE);
+    painter.rect_filled(rect, 10.0, egui::Color32::WHITE);
     let cell = side / width as f32;
     for y in 0..width {
         for x in 0..width {
@@ -516,16 +899,24 @@ fn qr(ui: &mut egui::Ui, text: &str, side: f32) {
 }
 
 fn main() -> eframe::Result {
+    util::install_panic_hook();
+    // Одна панель на пользователя: новая копия гасит прежнее окно.
+    util::close_running_instances();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 640.0])
+            .with_inner_size([460.0, 700.0])
             .with_min_inner_size([400.0, 560.0])
-            .with_title("K.O. Gateway"),
+            .with_title(util::APP_TITLE),
         ..Default::default()
     };
-    eframe::run_native(
-        "K.O. Gateway",
+    let result = eframe::run_native(
+        util::APP_TITLE,
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
-    )
+    );
+    if let Err(err) = &result {
+        util::message_box(&format!("K.O. Gateway не запустился: {err}"));
+    }
+    result
 }

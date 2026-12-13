@@ -13,16 +13,36 @@
 | `src/profile.rs` | профиль sing-box: TUN или mixed + системный прокси |
 | `src/core.rs` | запуск и остановка `sing-box.exe`, лог в `core.log` |
 | `src/proxy.rs` | системный прокси Windows через реестр + `InternetSetOption` |
-| `src/util.rs` | настройки, автозапуск, проверка прав, пути |
+| `src/util.rs` | настройки, автозапуск, схема `kogateway://`, закрытие прежнего окна |
+| `build.rs` | иконка и свойства `KOGateway.exe` из `installer\kogateway.ico` |
+| `installer\` | Inno Setup: `kogateway.iss`, иконка, лицензия, `make-icon.ps1` |
 
 Данные лежат в `%LOCALAPPDATA%\KOGateway`: `settings.json`, `config.json`,
-`core\sing-box.exe`, `core.log`, `cache.db`.
+`core\sing-box.exe`, `core\sing-box.pid`, `core.log`, `cache.db`, `error.log`.
+
+## Запуск и окно
+
+- Приложение собирается как GUI-процесс: консоль не открывается ни при
+  запуске, ни при работе с `reg`/`powershell`/`sing-box`.
+- Одна панель на пользователя: новая копия (обычный запуск, ссылка
+  `kogateway://`, перезапуск от админа, смена режима на TUN) гасит прежнее
+  окно и открывается сама.
+- Осиротевшее ядро после падения окна подчищается по `core\sing-box.pid`
+  ровно один раз — чужой `sing-box` не трогается.
+- `error.log` — паники GUI-сборки, `core.log` — вывод ядра.
+
+## Установка
+
+`KOGateway-Setup.exe` (Inno Setup) ставит приложение в профиль пользователя
+(`%LOCALAPPDATA%\Programs\K.O. Gateway`), создаёт ярлыки и регистрирует схему
+`kogateway://` — права администратора для установки не нужны.
 
 ## Сборка
 
 ```powershell
 cd windows_client
 .\build.ps1            # сам подхватит vcvars64 и сложит dist\KOGateway.exe
+ISCC.exe installer\kogateway.iss   # dist\KOGateway-Setup.exe
 ```
 
 Либо вручную из «Developer PowerShell for VS»:
@@ -58,5 +78,7 @@ cargo build --release
 
 ## Выпуск
 
-Тег `windows-vX.Y.Z` собирает `.exe` в GitHub Actions
-(`.github/workflows/windows-client.yml`) и прикладывает к релизу.
+Тег `windows-vX.Y.Z` собирает `.exe` и установщик в GitHub Actions
+(`.github/workflows/windows-client.yml`) и прикладывает к релизу
+`KOGateway-Setup.exe`, `KOGateway.exe` и `KOGateway-Windows.zip`.
+Сайт отдаёт установщик по `/download/windows/exe`.
