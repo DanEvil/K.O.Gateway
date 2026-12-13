@@ -342,9 +342,9 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
                 # Без настоящего VK-хеша кнопка ведёт в «Connection Link
                 # Invalid»: такой ключ показываем только текстом-заглушкой.
                 if wdtt_link_is_ready(key_ios):
-                    ios_name = (
-                        f"K.O. Gateway {(customer.get('sub_token') or safe_token or '')[:6]}"
-                    )
+                    # Имя сервера в VK Turn Proxy — ровно «K.O. Gateway»,
+                    # без хвоста из токена.
+                    ios_name = "K.O. Gateway"
                     # Safari отвергает colon-форму как невалидный URL, поэтому
                     # кнопка несёт vkturnproxy://import?data=… (нативный payload).
                     ios_deep = wdtt_vkturnproxy_link(

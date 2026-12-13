@@ -64,3 +64,32 @@ def test_vkturn_link_keeps_fragment_name_without_argument():
     link = sg.wdtt_link_with_name(RAW, "K.O. Gateway 123abc")
     settings = _payload(sg.wdtt_vkturnproxy_link(link))["settings"]
     assert settings["serverName"] == "K.O. Gateway 123abc"
+
+
+async def test_connect_links_names_server_without_token_suffix(monkeypatch):
+    """/connect/{token}/links: сервер в приложении зовётся ровно K.O. Gateway."""
+    from aiohttp.test_utils import make_mocked_request
+    from app.web.routes import subscriptions as subscr
+
+    async def fake_customer(_token):
+        return {"wdtt_password": "pw", "sub_token": "tok"}
+
+    class FakeGen:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def resolve_wdtt_link(self, _customer, platform):
+            return {"ios": RAW, "android": "", "windows": ""}[platform]
+
+    monkeypatch.setattr(subscr, "get_customer_by_subscription_token", fake_customer)
+    monkeypatch.setattr(sg, "SubGenerator", FakeGen)
+
+    req = make_mocked_request(
+        "GET", "/connect/tok/links", match_info={"token": "tok"}
+    )
+    resp = await subscr.handle_connect_links(req)
+    assert resp.status == 200
+
+    payload = json.loads(resp.text)
+    settings = _payload(payload["wdtt_ios_deep"])["settings"]
+    assert settings["serverName"] == "K.O. Gateway"

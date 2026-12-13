@@ -2040,7 +2040,7 @@ async def handle_connect_links(request: web.Request) -> web.Response:
             )
 
             if wdtt_link_is_ready(payload["wdtt_ios"]):
-                name = f"{BRAND} {token[:6]}"
+                name = BRAND
                 # Safari не пускает по colon-форме (порт «56000:56001:…» —
                 # нечисловой), поэтому тап отдаём нативной ссылкой приложения.
                 payload["wdtt_ios_deep"] = wdtt_vkturnproxy_link(
