@@ -1,6 +1,7 @@
 use crate::util::{self, HiddenWindow, USER_AGENT};
 use serde::Deserialize;
 use serde_json::Value;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -182,6 +183,14 @@ pub fn download_core(progress: impl Fn(&str)) -> Result<String, String> {
 
     progress("Готово");
     Ok(release.tag_name)
+}
+
+/// Готовый набор правил для rule-set: маленький бинарник, кэшируется на диск.
+pub fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let mut reader = agent().get(url).call().map_err(http_error)?.into_reader();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 fn find_file(root: &Path, name: &str) -> Option<PathBuf> {

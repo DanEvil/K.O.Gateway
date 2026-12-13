@@ -53,6 +53,20 @@ impl Core {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
             .stderr(Stdio::from(log));
+        // Прокси из окружения (корпоративный, отладчик, другой клиент) не должен
+        // перехватывать загрузку rule-set: свой туннель ядро поднимает само.
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ] {
+            command.env_remove(key);
+        }
         command.creation_no_window();
         let child = command
             .spawn()

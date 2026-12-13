@@ -192,7 +192,14 @@ impl App {
                     }
                 }
             }
-            let _ = tx.send(Msg::Fetched(Ok(raw.unwrap_or_default())));
+            let _ = tx.send(Msg::Fetched(Ok({
+                if let Some(body) = raw.as_deref() {
+                    // Пока поток свободен, кладём наборы правил на диск:
+                    // ядро стартует без сетевых запросов.
+                    profile::prefetch_rule_sets(body);
+                }
+                raw.unwrap_or_default()
+            })));
         });
     }
 
@@ -267,10 +274,16 @@ impl App {
                             };
                             self.restart_at = None;
                         }
-                        Err(err) => self.status = Status::Failed(err),
+                        Err(err) => {
+                            self.note = err.clone();
+                            self.status = Status::Failed(err);
+                        }
                     }
                 }
-                Msg::Fetched(Err(err)) => self.status = Status::Failed(err),
+                Msg::Fetched(Err(err)) => {
+                    self.note = err.clone();
+                    self.status = Status::Failed(err);
+                }
                 Msg::PairStarted(Ok(session)) => {
                     self.pair = Some(session);
                     self.pair_note = "Сканируйте код на телефоне".to_string();
@@ -367,6 +380,8 @@ impl eframe::App for App {
             self.connect();
         }
         if matches!(self.status, Status::On) && !self.core.running() {
+            self.note = util::last_log_line()
+                .unwrap_or_else(|| "Ядро остановилось — откройте журнал".to_string());
             self.status = Status::Failed("Ядро остановилось — откройте журнал".to_string());
         }
         if let Some(at) = self.restart_at {
@@ -819,9 +834,10 @@ fn install_fonts(ctx: &egui::Context) {
             SEMIBOLD.to_owned(),
             Arc::new(egui::FontData::from_owned(bytes)),
         );
-        fonts
-            .families
-            .insert(egui::FontFamily::Name(Arc::from(SEMIBOLD)), vec![SEMIBOLD.to_owned()]);
+        fonts.families.insert(
+            egui::FontFamily::Name(Arc::from(SEMIBOLD)),
+            vec![SEMIBOLD.to_owned()],
+        );
     } else {
         // Без Segoe UI SemiBold акцентные строки берут первый шрифт пропорционального
         // семейства: несвязанное семейство egui не рисует.

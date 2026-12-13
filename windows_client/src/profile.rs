@@ -1,5 +1,103 @@
 use crate::util::{self, Mode, PROXY_ADDR};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Набор правил меняется редко; раз в трое суток обновляем копию.
+const RULESET_TTL: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+fn ruleset_dir() -> PathBuf {
+    let dir = util::app_dir().join("rulesets");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn ruleset_file(tag: &str) -> PathBuf {
+    let safe: String = tag
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    ruleset_dir().join(format!("{safe}.srs"))
+}
+
+fn ruleset_fresh(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .ok()
+        .filter(|meta| meta.len() > 0)
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.elapsed().ok())
+        .map(|age| age < RULESET_TTL)
+        .unwrap_or(false)
+}
+
+/// Скачивает наборы правил заранее, в фоновом потоке: ядру не придётся
+/// тянуть их через ещё не поднятый outbound (иначе старт падает за 5 секунд).
+pub fn prefetch_rule_sets(raw: &str) {
+    let Ok(profile) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    let Some(list) = profile
+        .get("route")
+        .and_then(|route| route.get("rule_set"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for item in list {
+        let Some(url) = item.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let tag = item.get("tag").and_then(Value::as_str).unwrap_or("ruleset");
+        let path = ruleset_file(tag);
+        if ruleset_fresh(&path) {
+            continue;
+        }
+        if let Ok(bytes) = crate::net::fetch_bytes(url) {
+            if !bytes.is_empty() {
+                let _ = std::fs::write(&path, bytes);
+            }
+        }
+    }
+}
+
+fn localize_rule_sets(profile: &mut Value) {
+    let Some(list) = profile
+        .get_mut("route")
+        .and_then(|route| route.get_mut("rule_set"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for item in list.iter_mut() {
+        let Some(entry) = item.as_object_mut() else {
+            continue;
+        };
+        // Явный direct вместо устаревшего «default outbound»: правила лежат
+        // на том же хосте, что и подписка, проксировать их нечем.
+        entry.insert("download_detour".to_string(), json!("direct"));
+        if entry.get("type").and_then(Value::as_str) != Some("remote") {
+            continue;
+        }
+        let Some(tag) = entry.get("tag").and_then(Value::as_str) else {
+            continue;
+        };
+        let path = ruleset_file(tag);
+        if std::fs::metadata(&path)
+            .map(|meta| meta.len() > 0)
+            .unwrap_or(false)
+        {
+            entry.remove("url");
+            entry.insert("type".to_string(), json!("local"));
+            entry.insert("path".to_string(), json!(path.to_string_lossy()));
+        }
+    }
+}
 
 /// The server profile already carries tun + mixed inbound; keep only what the chosen mode can run.
 pub fn prepare(raw: &str, mode: Mode) -> Result<Value, String> {
@@ -61,6 +159,7 @@ pub fn prepare(raw: &str, mode: Mode) -> Result<Value, String> {
     }
 
     let cache = util::app_dir().join("cache.db");
+    localize_rule_sets(&mut profile);
     profile["experimental"] = json!({
         "cache_file": { "enabled": true, "path": cache.to_string_lossy() }
     });

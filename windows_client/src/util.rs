@@ -82,6 +82,23 @@ pub fn log_path() -> PathBuf {
     app_dir().join("core.log")
 }
 
+/// Последняя строка журнала ядра: окно показывает причину, а не «откройте журнал».
+pub fn last_log_line() -> Option<String> {
+    use std::io::{Read as _, Seek, SeekFrom};
+    let mut file = std::fs::File::open(log_path()).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(8 * 1024)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(180).collect())
+}
+
 pub fn panic_log_path() -> PathBuf {
     app_dir().join("error.log")
 }
