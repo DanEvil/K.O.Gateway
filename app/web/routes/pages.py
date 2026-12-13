@@ -333,15 +333,23 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
                     + '">📋 Скопировать ключ WDTT (Windows)</button>'
                 )
             if key_ios:
-                from app.services.sub_generator import wdtt_link_is_ready, wdtt_link_with_name
+                from app.services.sub_generator import (
+                    wdtt_link_is_ready,
+                    wdtt_vkturnproxy_link,
+                    wdtt_link_with_name,
+                )
 
                 # Без настоящего VK-хеша кнопка ведёт в «Connection Link
                 # Invalid»: такой ключ показываем только текстом-заглушкой.
                 if wdtt_link_is_ready(key_ios):
-                    ios_deep = wdtt_link_with_name(
-                        key_ios,
-                        f"K.O. Gateway {(customer.get('sub_token') or safe_token or '')[:6]}",
+                    ios_name = (
+                        f"K.O. Gateway {(customer.get('sub_token') or safe_token or '')[:6]}"
                     )
+                    # Safari отвергает colon-форму как невалидный URL, поэтому
+                    # кнопка несёт vkturnproxy://import?data=… (нативный payload).
+                    ios_deep = wdtt_vkturnproxy_link(
+                        key_ios, ios_name
+                    ) or wdtt_link_with_name(key_ios, ios_name)
                     parts.append(
                         '<p style="margin:16px 0 4px">iOS — одно нажатие:</p>'
                         '<a class="btn" href="'

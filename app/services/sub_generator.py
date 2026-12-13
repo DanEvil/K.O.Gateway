@@ -184,6 +184,61 @@ def wdtt_link_with_name(link: str, name: str) -> str:
     return "wdtt://" + body + "#" + quote(clean, safe="")
 
 
+VKTURN_LINK_VERSION = 1
+VKTURN_CALL_JOIN_BASE = "https://vk.ru/call/join/"
+
+
+def wdtt_vkturnproxy_link(link: str, name: str = "") -> str:
+    """Ссылка для тапа в Safari: ``vkturnproxy://import?data=<base64url>``.
+
+    Colon-форма ``wdtt://host:56000:56001:9000:pwd:hash`` — валидная строка для
+    приложения, но НЕ валидный URL: авторитет «host:56000:56001:9000:…» содержит
+    нечисловой порт, и Safari отказывается переходить, показывая «адрес
+    недействителен» — приложение даже не запускается. Поэтому на iPhone отдаём
+    нативную ссылку приложения: хост ``import`` обычный, payload в query,
+    а разбирает его ``BackupManager.parseConnectionLinkBase64``.
+    """
+    split = _wdtt_link_body(link)
+    if split is None:
+        return ""
+    body, _sep, existing = split
+    if ":" not in body:
+        return ""
+    fields = body.split(":")
+    if len(fields) < 6:
+        return ""
+    host = fields[0].strip()
+    dtls = fields[1].strip()
+    password = fields[4]
+    hashes = _wdtt_hash_pieces(fields[-1])
+    if not host or not password or not hashes:
+        return ""
+    try:
+        if not 0 < int(dtls) < 65536:
+            return ""
+    except (TypeError, ValueError):
+        return ""
+    server_name = " ".join(
+        str(name or unquote(existing) or "").split()
+    )[:WDTT_SERVER_NAME_MAX].strip()
+    settings: dict[str, object] = {
+        "vkLink": VKTURN_CALL_JOIN_BASE + hashes[0],
+        "peerAddress": f"{host}:{dtls}",
+        "useWrapA": True,
+        "wrapAPassword": password,
+    }
+    if server_name:
+        settings["serverName"] = server_name
+    payload = {
+        "version": VKTURN_LINK_VERSION,
+        "type": "connection",
+        "settings": settings,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    data = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return "vkturnproxy://import?data=" + data
+
+
 def wdtt_obfs_mode() -> str:
     """Wire mask for the WDTT link: ``video`` (PT 96) or ``audio`` (PT 111)."""
     value = str(getattr(config, "WDTT_OBFS_MODE", "video") or "video").strip().lower()

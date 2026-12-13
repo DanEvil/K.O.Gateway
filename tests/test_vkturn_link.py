@@ -1,0 +1,66 @@
+"""vkturnproxy:// link for the iPhone tap path.
+
+Safari refuses ``wdtt://78.17.16.23:56000:56001:9000:pwd:hash`` — the authority
+carries ``56000:56001:9000`` as a port, so the URL is invalid and the app never
+launches. The page therefore hands iOS the app's own payload form.
+"""
+
+import base64
+import json
+
+from app.services import sub_generator as sg
+
+
+RAW = (
+    "wdtt://78.17.16.23:56000:56001:9000:CGCv7saXcYbSQwVW:"
+    "Zpc1JdlqSMLhcInyz9-J_zQLr748afcv0WGK4-6OPSQ,"
+    "OnRVSTub6uad6A5zaLnxCKL-YqRvkowJJWqKmU514EI"
+)
+
+
+def _payload(link: str) -> dict:
+    assert link.startswith("vkturnproxy://import?data=")
+    data = link.split("data=", 1)[1]
+    assert "=" not in data, "padding must be stripped: it is a query value"
+    raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8")
+    return json.loads(raw)
+
+
+def test_vkturn_link_carries_first_hash_and_wrap_password():
+    payload = _payload(sg.wdtt_vkturnproxy_link(RAW, "K.O. Gateway Bd9Tgr"))
+
+    assert payload["version"] == 1
+    assert payload["type"] == "connection"
+    settings = payload["settings"]
+    assert settings["peerAddress"] == "78.17.16.23:56000"
+    assert settings["useWrapA"] is True
+    assert settings["wrapAPassword"] == "CGCv7saXcYbSQwVW"
+    assert settings["vkLink"] == (
+        "https://vk.ru/call/join/Zpc1JdlqSMLhcInyz9-J_zQLr748afcv0WGK4-6OPSQ"
+    )
+    assert settings["serverName"] == "K.O. Gateway Bd9Tgr"
+
+
+def test_vkturn_link_accepts_zero_local_port():
+    link = RAW.replace(":9000:", ":0:")
+    settings = _payload(sg.wdtt_vkturnproxy_link(link))["settings"]
+    # local (SOCKS) port is not part of the iOS payload at all
+    assert "localPort" not in settings
+    assert settings["peerAddress"] == "78.17.16.23:56000"
+
+
+def test_vkturn_link_rejects_placeholder_hash():
+    link = "wdtt://78.17.16.23:56000:56001:9000:CGCv7saXcYbSQwVW:VK_HASH"
+    assert sg.wdtt_vkturnproxy_link(link) == ""
+
+
+def test_vkturn_link_rejects_garbage():
+    assert sg.wdtt_vkturnproxy_link("garbage") == ""
+    assert sg.wdtt_vkturnproxy_link("https://sub.test/s/tok") == ""
+    assert sg.wdtt_vkturnproxy_link("wdtt://1.2.3.4:56000:56001:9000:pw:") == ""
+
+
+def test_vkturn_link_keeps_fragment_name_without_argument():
+    link = sg.wdtt_link_with_name(RAW, "K.O. Gateway 123abc")
+    settings = _payload(sg.wdtt_vkturnproxy_link(link))["settings"]
+    assert settings["serverName"] == "K.O. Gateway 123abc"

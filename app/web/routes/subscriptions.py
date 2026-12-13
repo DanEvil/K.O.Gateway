@@ -1942,7 +1942,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     if (host && host.parentNode) host.parentNode.insertBefore(box, host.nextSibling);
   }}
   document.addEventListener('click', function(e) {{
-    var a = e.target.closest ? e.target.closest('a[href^="wdtt://"]') : null;
+    var a = e.target.closest ? e.target.closest('a[href^="wdtt://"],a[href^="vkturnproxy://"]') : null;
     if (!a || !isIOS) return;
     var left = false;
     function gone() {{ left = true; }}
@@ -2033,12 +2033,19 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         # Без настоящего VK-хеша кнопку не рисуем — приложение ответит
         # «Connection Link Invalid».
         try:
-            from app.services.sub_generator import wdtt_link_is_ready, wdtt_link_with_name
+            from app.services.sub_generator import (
+                wdtt_link_is_ready,
+                wdtt_vkturnproxy_link,
+                wdtt_link_with_name,
+            )
 
             if wdtt_link_is_ready(payload["wdtt_ios"]):
-                payload["wdtt_ios_deep"] = wdtt_link_with_name(
-                    payload["wdtt_ios"], f"{BRAND} {token[:6]}"
-                )
+                name = f"{BRAND} {token[:6]}"
+                # Safari не пускает по colon-форме (порт «56000:56001:…» —
+                # нечисловой), поэтому тап отдаём нативной ссылкой приложения.
+                payload["wdtt_ios_deep"] = wdtt_vkturnproxy_link(
+                    payload["wdtt_ios"], name
+                ) or wdtt_link_with_name(payload["wdtt_ios"], name)
         except Exception as exc:
             log.debug("connect links: ios deep link failed for %s: %s", token[:8], exc)
     if payload["apk"].startswith("/"):
