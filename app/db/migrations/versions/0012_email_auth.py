@@ -29,9 +29,11 @@ def upgrade() -> None:
     if inspector.has_table("customers"):
         cols = {c["name"] for c in inspector.get_columns("customers")}
         if "email" not in cols:
+            # SQLite не умеет ALTER с UNIQUE: колонку добавляем как обычную,
+            # уникальность даёт отдельный индекс ниже (на проде уже так).
             op.add_column(
                 "customers",
-                sa.Column("email", sa.String(length=255), nullable=True, unique=True),
+                sa.Column("email", sa.String(length=255), nullable=True),
             )
             op.create_index(
                 "idx_customers_email", "customers", ["email"], unique=True

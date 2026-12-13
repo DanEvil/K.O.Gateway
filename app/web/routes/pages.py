@@ -214,12 +214,7 @@ __IOS_BLOCK__</div>
 __ZIP_BUTTON__
 <p class="apk-meta">__ZIP_META__</p>
 <a class="btn ghost" href="/pair">Подключить Windows по QR с телефона</a>
-<details style="margin-top:12px">
-<summary style="cursor:pointer;font-size:13px;color:#ff7a84">Подписка через Hiddify (все протоколы)</summary>
-<p>Hiddify подхватывает подписку сам: TUN-режим с правами администратора или системный прокси без них. DNS Windows перехватывается в обоих режимах — утечек нет.</p>
-<a class="btn ghost" href="__CONNECT__">Подключить в 1 клик</a>
-<a class="btn ghost" href="/static/downloads/Hiddify-Windows-Setup.exe" download>Скачать Hiddify для Windows (.exe)</a>
-</details></div>
+</div>
 <div class="card"><h1>Linux</h1>
 <p>Импортируйте ссылку подписки в sing-box или Hiddify из менеджера пакетов.</p></div>
 </div>
@@ -234,15 +229,6 @@ document.addEventListener('click', function(e) {
 
 def _zip_button() -> str:
     """Кнопка скачивания Windows-клиента одним .exe (или честная заглушка)."""
-    try:
-        ready = _windows_artifact().stat().st_size > 0
-    except OSError:
-        ready = False
-    if not ready:
-        return (
-            '<p class="apk-meta">Сборка для Windows готовится — '
-            "кнопка появится, как только файл будет выложен.</p>"
-        )
     return (
         '<a class="btn" href="/download/windows/exe" download>'
         "Скачать установщик K.O. Gateway для Windows (.exe)</a>"

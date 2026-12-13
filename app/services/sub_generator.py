@@ -82,7 +82,14 @@ def _wdtt_link_hashes(link: str) -> list[str]:
         return []
     body, _sep, _name = split
     if ":" in body:
-        return _wdtt_hash_pieces(body.split(":")[-1])
+        fields = body.split(":")
+        # Colon-форма: ip:dtls:wg:local:pass[:hashes]. Хеши живут только в
+        # шестом поле и дальше; короткая форма (аварийная ссылка без панели)
+        # оканчивается паролем, и его нельзя принимать за хеш — иначе iOS
+        # решит, что WDTT готов, и выкинет все остальные каналы.
+        if len(fields) < 6:
+            return []
+        return _wdtt_hash_pieces(fields[-1])
     try:
         raw = base64.b64decode(body + "=" * (-len(body) % 4)).decode("utf-8")
         payload = json.loads(raw)
@@ -1628,7 +1635,7 @@ def build_smart_subscription(
 
         # ---------- Android: 1-й приоритет — CDN XHTTP (packet-up) ----------
         cdn_xhttp = _cdn_xhttp_outbound(cfg)
-        if cdn_xhttp and "cdn_xhttp" not in excluded:
+        if cdn_xhttp and not ({"cdn", "cdn_xhttp"} & excluded):
             outbounds.append(cdn_xhttp)
             primary_tags.append("0-ru-cdn-fast")
 
