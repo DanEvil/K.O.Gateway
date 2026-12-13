@@ -25,10 +25,12 @@ def apk(tmp_path, monkeypatch):
     path = tmp_path / "KOGateway-arm64-v8a.apk"
     path.write_bytes(b"PK\x03\x04release-apk" * 1024)
     monkeypatch.setattr(api_miniapp, "CLIENT_APK_PATH", str(path))
+    monkeypatch.setattr(api_miniapp, "CLIENT_VERSION_PATH", str(tmp_path / "version.json"))
     monkeypatch.setattr(api_miniapp, "CLIENT_APP_VERSION", "1.0.0")
     monkeypatch.setattr(api_miniapp, "CLIENT_APP_BUILD", 1999)
     monkeypatch.setattr(api_miniapp, "CLIENT_MIN_SUPPORTED_BUILD", 1500)
     api_miniapp._apk_meta_cache.clear()
+    api_miniapp._version_cache.clear()
     return path
 
 
@@ -170,3 +172,43 @@ async def test_version_json_apk_code_keeps_current_build_up_to_date(apk, tmp_pat
     assert data["latest_build"] == 7
     assert data["apk_version_code"] == 1999
     assert data["update_available"] is False
+
+
+async def test_32bit_tv_gets_the_v7a_build(apk, monkeypatch):
+    """Телевизор на armeabi-v7a не должен получать arm64: он его даже не разберёт."""
+    tv = apk.parent / "KOGateway-armeabi-v7a.apk"
+    tv.write_bytes(b"PK\x03\x04tv-apk" * 512)
+    api_miniapp._apk_meta_cache.clear()
+
+    async with _client() as c:
+        data = (
+            await c.get("/api/v1/client/version?platform=android&build=1&abi=armeabi-v7a")
+        ).json()
+
+    assert data["abi"] == "armeabi-v7a"
+    assert data["download_url"].endswith("/static/downloads/KOGateway-armeabi-v7a.apk")
+    assert data["sha256"] == hashlib.sha256(tv.read_bytes()).hexdigest()
+    assert data["file_size_bytes"] == tv.stat().st_size
+    assert "abi=armeabi-v7a" in data["delta_url"]
+    assert "abi=armeabi-v7a" in data["delta_range_url"]
+
+
+async def test_unknown_abi_keeps_arm64_default(apk):
+    async with _client() as c:
+        data = (
+            await c.get("/api/v1/client/version?platform=android&build=1&abi=mips")
+        ).json()
+
+    assert data["abi"] == "arm64-v8a"
+    assert data["download_url"].endswith("/static/downloads/KOGateway-arm64-v8a.apk")
+
+
+async def test_v7a_build_missing_offers_no_update(apk):
+    """Если 32-битной сборки нет на диске, лучше не предлагать обновление вовсе."""
+    async with _client() as c:
+        data = (
+            await c.get("/api/v1/client/version?platform=android&build=1&abi=armeabi-v7a")
+        ).json()
+
+    assert data["update_available"] is False
+    assert data["file_size_bytes"] == 0

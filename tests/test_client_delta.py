@@ -110,8 +110,8 @@ def test_control_round_trip_and_client_rebuild(tmp_path):
 async def test_version_payload_has_delta_endpoints(apk):
     async with _client() as c:
         data = (await c.get("/api/v1/client/version?platform=android&build=1")).json()
-    assert data["delta_url"] == "https://sub.example.test/api/v1/client/delta"
-    assert data["delta_range_url"] == "https://sub.example.test/api/v1/client/apk"
+    assert data["delta_url"] == "https://sub.example.test/api/v1/client/delta?abi=arm64-v8a"
+    assert data["delta_range_url"] == "https://sub.example.test/api/v1/client/apk?abi=arm64-v8a"
 
 
 async def test_delta_control_endpoint(apk):

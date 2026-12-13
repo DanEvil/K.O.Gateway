@@ -71,6 +71,24 @@ def _env_int(name: str, default: int) -> int:
 CLIENT_APK_NAME = "KOGateway-arm64-v8a.apk"
 CLIENT_APK_PATH = os.path.join(STATIC_DIR, "downloads", CLIENT_APK_NAME)
 CLIENT_VERSION_PATH = os.path.join(STATIC_DIR, "downloads", "version.json")
+# Телевизор и приставка — 32 бита: arm64-APK там не разбирается, и автообновление
+# падает на «Загруженное не является допустимым APK». Сборки раскладываются по ABI.
+CLIENT_APK_BY_ABI = {
+    "arm64-v8a": "KOGateway-arm64-v8a.apk",
+    "armeabi-v7a": "KOGateway-armeabi-v7a.apk",
+    "x86_64": "KOGateway-universal.apk",
+    "universal": "KOGateway-universal.apk",
+}
+
+
+def _resolve_apk(abi: str) -> tuple[str, str]:
+    """ABI и путь APK; пустой или незнакомый ABI — прежняя arm64-сборка."""
+    key = (abi or "").strip().lower()
+    if key not in CLIENT_APK_BY_ABI or key == "universal":
+        key = "arm64-v8a"
+    if key == "arm64-v8a":
+        return key, CLIENT_APK_PATH
+    return key, os.path.join(os.path.dirname(CLIENT_APK_PATH), CLIENT_APK_BY_ABI[key])
 CLIENT_APP_VERSION = (os.getenv("KOGATEWAY_APP_VERSION", "1.0.0") or "1.0.0").strip()
 CLIENT_APP_BUILD = _env_int("KOGATEWAY_APP_BUILD", 1999)
 CLIENT_MIN_SUPPORTED_BUILD = _env_int("KOGATEWAY_MIN_SUPPORTED_BUILD", 1)
@@ -174,11 +192,13 @@ async def _apk_meta(path: str) -> dict:
 async def h_client_version(request: web.Request) -> web.Response:
     """GET /api/v1/client/version — данные автообновления Android-клиента."""
     platform = (request.query.get("platform") or "android").strip().lower()
+    abi, apk_path = _resolve_apk(request.query.get("abi") or "")
+    apk_name = os.path.basename(apk_path)
     try:
         build = int(request.query.get("build", "0"))
     except (TypeError, ValueError):
         build = 0
-    meta = await _apk_meta(CLIENT_APK_PATH)
+    meta = await _apk_meta(apk_path)
     manifest = _version_manifest()
     size_bytes = int(meta["size_bytes"])
     apk_ready = size_bytes > 0 and bool(meta["sha256"])
@@ -202,13 +222,14 @@ async def h_client_version(request: web.Request) -> web.Response:
             "min_supported_build": CLIENT_MIN_SUPPORTED_BUILD,
             "update_available": update_available,
             "force_update": force_update,
-            "download_url": f"{prefix}/static/downloads/{CLIENT_APK_NAME}",
+            "abi": abi,
+            "download_url": f"{prefix}/static/downloads/{apk_name}",
             "fallback_page_url": f"{prefix}/download",
             "file_size_mb": round(size_bytes / (1024 * 1024), 1) if size_bytes else 0.0,
             "file_size_bytes": size_bytes,
             "sha256": meta["sha256"],
-            "delta_url": f"{prefix}/api/v1/client/delta" if apk_ready else "",
-            "delta_range_url": f"{prefix}/api/v1/client/apk" if apk_ready else "",
+            "delta_url": f"{prefix}/api/v1/client/delta?abi={abi}" if apk_ready else "",
+            "delta_range_url": f"{prefix}/api/v1/client/apk?abi={abi}" if apk_ready else "",
             "release_notes": notes,
         },
         headers={"Cache-Control": "no-cache, must-revalidate"},
@@ -220,7 +241,8 @@ DELTA_MAX_RANGE_BYTES = 8 * 1024 * 1024
 
 async def h_client_delta(request: web.Request) -> web.Response:
     """GET /api/v1/client/delta — список кусков опубликованного APK для дельта-обновления."""
-    meta = await _apk_meta(CLIENT_APK_PATH)
+    _, apk_path = _resolve_apk(request.query.get("abi") or "")
+    meta = await _apk_meta(apk_path)
     if not meta["size_bytes"] or not meta["sha256"]:
         raise web.HTTPNotFound(text="APK is not published")
     etag = '"%s"' % meta["sha256"][:40]
@@ -230,7 +252,7 @@ async def h_client_delta(request: web.Request) -> web.Response:
         blob = await asyncio.get_running_loop().run_in_executor(
             None,
             delta_mod.ensure_control,
-            CLIENT_APK_PATH,
+            apk_path,
             int(meta["size_bytes"]),
             str(meta["sha256"]),
         )
@@ -250,12 +272,13 @@ async def h_client_delta(request: web.Request) -> web.Response:
 
 async def h_client_apk_range(request: web.Request) -> web.Response:
     """GET /api/v1/client/apk?start=&end= — байты опубликованного APK (end не включён)."""
+    _, apk_path = _resolve_apk(request.query.get("abi") or "")
     try:
         start = int(request.query.get("start", ""))
         end = int(request.query.get("end", ""))
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(text="start/end must be integers")
-    meta = await _apk_meta(CLIENT_APK_PATH)
+    meta = await _apk_meta(apk_path)
     size = int(meta["size_bytes"])
     if not size:
         raise web.HTTPNotFound(text="APK is not published")
@@ -263,7 +286,7 @@ async def h_client_apk_range(request: web.Request) -> web.Response:
         raise web.HTTPRequestRangeNotSatisfiable(text="bad range")
     try:
         body = await asyncio.get_running_loop().run_in_executor(
-            None, delta_mod.read_range, CLIENT_APK_PATH, start, end
+            None, delta_mod.read_range, apk_path, start, end
         )
     except (OSError, ValueError) as exc:
         log.warning("client apk range: %s", exc)
