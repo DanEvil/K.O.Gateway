@@ -29,7 +29,7 @@ html.tv .wrap {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(460px, 640px));
   justify-content: center;
-  align-items: start;
+  align-items: stretch;
   gap: 1.2rem;
   max-width: min(96vw, 1500px);
   margin: 0 auto;
@@ -98,6 +98,7 @@ html.tv .card {
   margin: 1.1rem 0;
   border-radius: 24px;
 }
+html.tv .card h1 { font-size: clamp(1.45rem, 1.85vw, 2.05rem); line-height: 1.25; }
 html.tv .dev-grid,
 html.tv .plans { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.4rem; }
 html.tv .app-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
