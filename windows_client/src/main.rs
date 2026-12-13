@@ -46,6 +46,7 @@ enum Msg {
     PairStarted(Result<net::PairSession, String>),
     PairPolled(Result<net::PairState, String>),
     Elevated(bool),
+    Update(Option<net::UpdateInfo>),
 }
 
 enum Action {
@@ -59,6 +60,7 @@ enum Action {
     OpenDir,
     Relaunch,
     Mode(Mode),
+    OpenUpdate(String),
 }
 
 struct App {
@@ -80,6 +82,7 @@ struct App {
     last_poll: Instant,
     restart_at: Option<Instant>,
     pending_connect: bool,
+    update: Option<net::UpdateInfo>,
 }
 
 impl App {
@@ -105,6 +108,13 @@ impl App {
         let elevated_tx = tx.clone();
         std::thread::spawn(move || {
             let _ = elevated_tx.send(Msg::Elevated(util::is_elevated()));
+        });
+        // Проверка обновления идёт в фоне: окно открывается сразу, сеть
+        // может думать сколько угодно — плашка появится, когда ответит.
+        let update_tx = tx.clone();
+        std::thread::spawn(move || {
+            let found = net::check_update(util::DEFAULT_API);
+            let _ = update_tx.send(Msg::Update(found));
         });
         let autostart = util::autostart_enabled();
         // Перезапуск от админа продолжает работу: ссылка есть — сразу подключаемся.
@@ -132,6 +142,7 @@ impl App {
             last_poll: Instant::now(),
             restart_at: None,
             pending_connect,
+            update: None,
         }
     }
 
@@ -316,6 +327,7 @@ impl App {
                     }
                 }
                 Msg::Elevated(value) => self.elevated = value,
+                Msg::Update(found) => self.update = found,
             }
             ctx.request_repaint();
         }
@@ -353,6 +365,10 @@ impl App {
                 util::relaunch_elevated();
             }
             Action::Mode(mode) => self.choose_mode(mode),
+            Action::OpenUpdate(url) => {
+                util::open_path(std::path::Path::new(&url));
+                self.update = None;
+            }
         }
     }
 
@@ -412,7 +428,16 @@ impl eframe::App for App {
                                 bottom: 14,
                             })
                             .show(ui, |ui| {
-                                action = self.body(ui);
+                                if let Some(info) = self.update.clone() {
+                                    if update_banner(ui, &info.version) {
+                                        action = Some(Action::OpenUpdate(info.url));
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                                let body_action = self.body(ui);
+                                if action.is_none() {
+                                    action = body_action;
+                                }
                                 ui.add_space(4.0);
                                 ui.vertical_centered(|ui| {
                                     ui.label(
@@ -665,6 +690,41 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).size(10.0).color(HINT));
     ui.add_space(6.0);
+}
+
+/// Плашка «вышла новая версия»: одна строка с кнопкой, пока обновление не
+/// нажали. Возвращает true, когда пользователь просит открыть страницу загрузки.
+fn update_banner(ui: &mut egui::Ui, version: &str) -> bool {
+    let frame = egui::Frame::NONE
+        .fill(CARD_2)
+        .stroke(egui::Stroke::new(1.0_f32, WARN))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::symmetric(14, 10));
+    let mut clicked = false;
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Вышла версия {version}"))
+                    .size(12.5)
+                    .color(TEXT),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Скачать").size(12.5).color(TEXT),
+                        )
+                        .fill(BTN)
+                        .corner_radius(10),
+                    )
+                    .clicked()
+                {
+                    clicked = true;
+                }
+            });
+        });
+    });
+    clicked
 }
 
 fn mode_row(ui: &mut egui::Ui, id: &str, selected: bool, mode: Mode) -> bool {

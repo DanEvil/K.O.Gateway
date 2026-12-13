@@ -42,6 +42,16 @@ jobs:
           & $iscc "installer\kogateway.iss"
           Get-ChildItem dist | Select-Object Name, Length
 
+      # Манифест автообновления: сайт читает его рядом с установщиком и
+      # отвечает клиенту, есть ли сборка новее. build растёт на каждый релиз.
+      - name: Version manifest
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $build = (Select-String -Path src\util.rs -Pattern 'APP_BUILD:\s*u32\s*=\s*(\d+)').Matches[0].Groups[1].Value
+          $manifest = [ordered]@{ latest_version = $version; latest_build = [int]$build }
+          $manifest | ConvertTo-Json -Compress | Set-Content -Path dist\windows.json -Encoding utf8
+          Get-Content dist\windows.json
+
       - uses: actions/upload-artifact@v4
         with:
           name: KOGateway-Windows
@@ -49,6 +59,7 @@ jobs:
             windows_client/dist/KOGateway-Setup.exe
             windows_client/dist/KOGateway-Windows.zip
             windows_client/dist/KOGateway.exe
+            windows_client/dist/windows.json
 
       - name: Release asset
         if: startsWith(github.ref, 'refs/tags/windows-v')
@@ -58,3 +69,4 @@ jobs:
             windows_client/dist/KOGateway-Setup.exe
             windows_client/dist/KOGateway-Windows.zip
             windows_client/dist/KOGateway.exe
+            windows_client/dist/windows.json

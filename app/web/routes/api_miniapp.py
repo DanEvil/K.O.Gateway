@@ -236,6 +236,96 @@ async def h_client_version(request: web.Request) -> web.Response:
     )
 
 
+WINDOWS_SETUP_NAME = "KOGateway-Setup.exe"
+WINDOWS_SETUP_PATH = os.path.join(STATIC_DIR, "downloads", WINDOWS_SETUP_NAME)
+WINDOWS_VERSION_PATH = os.path.join(STATIC_DIR, "downloads", "windows.json")
+_windows_manifest_cache: dict = {}
+_windows_setup_cache: dict = {}
+
+
+def _windows_manifest() -> dict:
+    """downloads/windows.json — версия установщика, которую положил деплой.
+
+    Читается по mtime: новый файл подхватывается без перезапуска бэкенда,
+    как и манифест Android.
+    """
+    try:
+        stat = os.stat(WINDOWS_VERSION_PATH)
+    except OSError:
+        return {}
+    key = (stat.st_mtime_ns, stat.st_size)
+    if _windows_manifest_cache.get("key") == key:
+        return _windows_manifest_cache.get("data") or {}
+    try:
+        with open(WINDOWS_VERSION_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    _windows_manifest_cache["key"] = key
+    _windows_manifest_cache["data"] = data
+    return data
+
+
+def _setup_meta_sync(path: str) -> dict:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {"size_bytes": os.path.getsize(path), "sha256": digest.hexdigest()}
+
+
+async def _setup_meta() -> dict:
+    """Размер и sha256 установщика; хэш считается в пуле и кэшируется по mtime."""
+    try:
+        stat = os.stat(WINDOWS_SETUP_PATH)
+    except OSError:
+        return {"size_bytes": 0, "sha256": ""}
+    key = (stat.st_mtime_ns, stat.st_size)
+    if _windows_setup_cache.get("key") == key:
+        return _windows_setup_cache.get("data") or {"size_bytes": 0, "sha256": ""}
+    loop = asyncio.get_running_loop()
+    try:
+        meta = await loop.run_in_executor(None, _setup_meta_sync, WINDOWS_SETUP_PATH)
+    except OSError:
+        return {"size_bytes": 0, "sha256": ""}
+    _windows_setup_cache["key"] = key
+    _windows_setup_cache["data"] = meta
+    return meta
+
+
+async def h_windows_version(request: web.Request) -> web.Response:
+    """GET /api/v1/windows/version — данные автообновления Windows-клиента.
+
+    Клиент присылает свой build; ответ говорит, есть ли свежее и куда качать.
+    Пока установщик не опубликован, endpoints отвечает 200 с готовым ответом
+    «обновлений нет», чтобы клиент не считал это ошибкой сети.
+    """
+    try:
+        build = int(request.query.get("build", "0"))
+    except (TypeError, ValueError):
+        build = 0
+    manifest = _windows_manifest()
+    meta = await _setup_meta()
+    latest_version = str(manifest.get("latest_version") or "").strip()
+    latest_build = _positive_int(manifest.get("latest_build"), 0)
+    ready = bool(meta["size_bytes"]) and bool(meta["sha256"]) and bool(latest_version)
+    base = _absolute_base(request) or ""
+    return web.json_response(
+        {
+            "latest_version": latest_version,
+            "latest_build": latest_build,
+            "update_available": ready and 0 < build < latest_build,
+            "download_url": f"{base}/download/windows/exe" if ready else "",
+            "file_size_bytes": int(meta["size_bytes"]),
+            "sha256": meta["sha256"],
+            "notes_url": f"{base}/download#windows" if ready else "",
+        },
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
 DELTA_MAX_RANGE_BYTES = 8 * 1024 * 1024
 
 

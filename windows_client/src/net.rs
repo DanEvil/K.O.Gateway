@@ -21,6 +21,44 @@ pub struct PairSession {
     pub expires_in: u64,
 }
 
+/// Свежий установщик, который нашёл сервер.
+#[derive(Clone, Debug)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub url: String,
+}
+
+#[derive(Deserialize)]
+struct WindowsVersionAnswer {
+    #[serde(default)]
+    latest_version: String,
+    #[serde(default)]
+    update_available: bool,
+    #[serde(default)]
+    download_url: String,
+}
+
+/// Спросить у сайта, не вышла ли сборка новее этой.
+///
+/// Ошибки сети не всплывают в интерфейс: приложение работает и без проверки,
+/// поэтому недоступный манифест — это «обновлений нет», а не красная плашка.
+pub fn check_update(api: &str) -> Option<UpdateInfo> {
+    let url = format!(
+        "{}/api/v1/windows/version?build={}",
+        api.trim_end_matches('/'),
+        util::APP_BUILD
+    );
+    let body = agent().get(&url).call().ok()?.into_string().ok()?;
+    let answer: WindowsVersionAnswer = serde_json::from_str(&body).ok()?;
+    if !answer.update_available || answer.download_url.trim().is_empty() {
+        return None;
+    }
+    Some(UpdateInfo {
+        version: answer.latest_version,
+        url: answer.download_url,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub enum PairState {
     Pending,

@@ -1515,11 +1515,14 @@ def register_v1_routes(app: web.Application, prefix: str = "/api/v1") -> None:
         h_client_apk_range,
         h_client_delta,
         h_client_version,
+        h_windows_version,
     )
 
     app.router.add_get(f"{prefix}/client/version", h_client_version)
     app.router.add_get(f"{prefix}/client/delta", h_client_delta)
     app.router.add_get(f"{prefix}/client/apk", h_client_apk_range)
+    # Версия Windows-клиента: установщик живёт на сайте, хэш считается тут.
+    app.router.add_get(f"{prefix}/windows/version", h_windows_version)
     app.router.add_get(f"{prefix}/vless-links", h_vless_links)
     app.router.add_post(f"{prefix}/create-payment", h_create_payment)
     app.router.add_get(f"{prefix}/check-payment", h_check_payment)
