@@ -1798,7 +1798,7 @@ details.key summary::-webkit-details-marker{{display:none}}
 <h1>⚡ Подключение в 1 клик</h1>
 <p class="sub" id="suburl">{sub_esc}</p>
 <div id="btns"></div>
-<p class="note">⚠️ Вход в VK обязателен до подключения: VK отключил анонимный вход в звонки. На iOS — <b>Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…»</b> (Session должна стать Active), на Android — <b>«Лаборатория аккаунтов» → «Привязать аккаунт VK»</b>, в PWDTT на Windows — кнопка VK в левом меню («Режим: cookies»). Без этого WDTT покажет «anonymous calls are disabled» или «ссылка недействительна». После входа импортируйте ключ заново.</p>
+<p class="note">⚠️ Вход в VK обязателен до подключения: VK отключил анонимный вход в звонки. На iOS — <b>Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…»</b> (Session должна стать Active), на Android — <b>«Лаборатория аккаунтов» → «Привязать аккаунт VK»</b>, в K.O. Gateway на Windows — кнопка VK в левом меню («Режим: cookies»). Без этого WDTT покажет «anonymous calls are disabled» или «ссылка недействительна». После входа импортируйте ключ заново.</p>
 <p class="note">Открываем приложение автоматически и сразу добавляем подписку. Если браузер спросит разрешение — подтвердите. Все оплаченные дни сохраняются; ниже есть запасные кнопки.</p>
 </div>
 <script>
@@ -1811,14 +1811,12 @@ details.key summary::-webkit-details-marker{{display:none}}
   var isIOS = /iPhone|iPad|Darwin/i.test(ua);
   var isAndroid = /Android|Rawline|KOGateway/i.test(ua);
   var isWindows = /Windows NT|Win64|WOW64|v2rayN|Nekoray|Clash|Hiddify/i.test(ua);
-  var winExe = '/static/downloads/Hiddify-Windows-Setup.exe';
+  var winExe = '/download/windows/exe';
   var appDeep = {json.dumps(app_deep)};
   var iosApp = {json.dumps(ios_app_url)};
   // iOS: клиент по умолчанию — WDTT (VK Turn Proxy). Ссылку ждём из /links:
   // панель отдаёт готовый payload, и только он добавляет сервер одним тапом.
-  var deep = isWindows
-    ? 'hiddify://import/' + encodeURIComponent(subUrl) + '#WDTT_VPN'
-    : (isIOS ? '' : appDeep);
+  var deep = (isWindows || isIOS) ? '' : appDeep;
   var btns = [];
   if (isAndroid) {{
     btns.push(['Подключить на Android (K.O. Gateway)', appDeep, 'primary']);
@@ -1827,8 +1825,8 @@ details.key summary::-webkit-details-marker{{display:none}}
     if (iosApp) btns.push(['📲 K.O. Gateway для iOS', iosApp, 'secondary']);
     btns.push(['Подключение идёт через WDTT: кнопка ниже добавляет сервер в приложение одним тапом.', '', 'note']);
   }} else if (isWindows) {{
-    btns.push(['⚡ Импортировать в Hiddify', deep, 'primary']);
-    btns.push(['🪟 Скачать Hiddify для Windows (.exe)', winExe, 'secondary']);
+    btns.push(['🪟 Скачать K.O. Gateway для Windows (.exe)', winExe, 'primary']);
+    btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
   }} else {{
     btns.push(['Подключить на Android (K.O. Gateway)', appDeep, 'primary']);
   }}

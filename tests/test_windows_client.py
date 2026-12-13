@@ -99,7 +99,8 @@ def test_windows_profile_drops_android_package_rules():
 # Страницы
 # ---------------------------------------------------------------------------
 
-async def test_connect_page_offers_hiddify_import_on_windows():
+async def test_connect_page_offers_own_windows_client():
+    """На Windows страница подключения отдаёт наш KOGateway.exe, а не Hiddify."""
     from aiohttp.test_utils import make_mocked_request
     from app.web.routes import subscriptions as subscr
 
@@ -111,9 +112,10 @@ async def test_connect_page_offers_hiddify_import_on_windows():
     )
     resp = await subscr.handle_connect(req)
     assert resp.status == 200
-    assert "hiddify://import/" in resp.text
-    assert "#WDTT_VPN" in resp.text
-    assert "Hiddify-Windows-Setup.exe" in resp.text
+    assert "Скачать K.O. Gateway для Windows (.exe)" in resp.text
+    assert "/download/windows/exe" in resp.text
+    assert "hiddify://import/" not in resp.text
+    assert "Hiddify-Windows-Setup.exe" not in resp.text
     # Ключи подключения с сайта убраны: на странице нет raw-ключа WDTT.
     assert "Скопировать ключ WDTT" not in resp.text
 

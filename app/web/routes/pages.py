@@ -168,7 +168,7 @@ __KEY_LINE__
 <p>VK отключил анонимный вход в звонки. <b>Сначала войдите в VK — без этого WDTT не подключится.</b></p>
 <p><b>Android:</b> «Лаборатория аккаунтов» → «Привязать аккаунт VK» → войдите и дождитесь «Аккаунт VK привязан».</p>
 <p><b>iOS:</b> Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…» → Session должна стать Active.</p>
-<p><b>Windows:</b> в PWDTT нажмите кнопку VK в левом меню и войдите — плашка покажет «Режим: cookies».</p>
+<p><b>Windows:</b> в K.O. Gateway нажмите кнопку VK в левом меню и войдите — плашка покажет «Режим: cookies».</p>
 </div>
 <div class="card"><h1>📲 iPhone / iPad</h1>
 __IOS_BLOCK__</div>
