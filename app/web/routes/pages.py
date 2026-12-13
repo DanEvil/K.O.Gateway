@@ -156,11 +156,11 @@ border:1px solid rgba(255,255,255,.07);word-break:break-all;font-size:11.5px;lin
 </style></head><body><div class="wrap">
 <div class="brand"><i>K.O.</i>K.O. Gateway</div>
 <div class="card"><span class="tag">Доступ</span><h1>Доступ без Telegram</h1>
-<p>Ключ: <code>__TOKEN__</code></p>
-<a class="btn" href="/connect/__TOKEN__">Подключить в приложении</a>
+__KEY_LINE__
+<a class="btn" href="__CONNECT__">Подключить в приложении</a>
 <a class="btn ghost" href="/download/apk" download>Скачать K.O. Gateway (.apk)</a>
 <p class="apk-meta">__APK_META__</p>
-<a class="btn ghost" href="/sos?token=__TOKEN__">Оплатить или продлить</a>
+<a class="btn ghost" href="__SOS__">Оплатить или продлить</a>
 </div>
 <div class="card"><span class="tag">Обязательно</span><h1>🔑 Вход в VK</h1>
 <p>VK отключил анонимный вход в звонки. <b>Сначала войдите в VK — без этого WDTT не подключится.</b></p>
@@ -182,7 +182,7 @@ __ZIP_BUTTON__
 <details style="margin-top:12px">
 <summary style="cursor:pointer;font-size:13px;color:#ff7a84">Подписка через Hiddify (все протоколы)</summary>
 <p>Hiddify подхватывает подписку сам: TUN-режим с правами администратора или системный прокси без них. DNS Windows перехватывается в обоих режимах — утечек нет.</p>
-<a class="btn ghost" href="/connect/__TOKEN__">Подключить в 1 клик</a>
+<a class="btn ghost" href="__CONNECT__">Подключить в 1 клик</a>
 <a class="btn ghost" href="/static/downloads/Hiddify-Windows-Setup.exe" download>Скачать Hiddify для Windows (.exe)</a>
 </details></div>
 <div class="card"><h1>Linux</h1>
@@ -387,9 +387,23 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         + ios_install_btn
         + ios_testflight_note
         + ios_app_btn
-        + '<a class="btn ghost" href="/connect/__TOKEN__">Подключить на iPhone '
+        + '<a class="btn ghost" href="__CONNECT__">Подключить на iPhone '
         "(WDTT)</a>"
     )
+    # Без токена личных ссылок нет: /connect/ без токена отдаёт 404, поэтому
+    # кнопки ведут на вход, а вместо пустого ключа показывается подсказка.
+    if safe_token:
+        key_line = f'<p>Ключ: <code>{html.escape(safe_token)}</code></p>'
+        connect_href = html.escape(f"/connect/{safe_token}", quote=True)
+        sos_href = html.escape(f"/sos?token={safe_token}", quote=True)
+    else:
+        key_line = (
+            '<p>Персональный ключ выдаётся после входа: откройте бота в '
+            "Telegram или войдите на сайте — на своей странице доступа "
+            "кнопки ниже станут активными.</p>"
+        )
+        connect_href = "/"
+        sos_href = "/"
     body = (
         DOWNLOAD_TEMPLATE
         .replace("__APK_META__", html.escape(_apk_meta()))
@@ -398,7 +412,9 @@ async def download_page(token: str = Query(default="", max_length=128)) -> HTMLR
         .replace("__AIVPN_BLOCK__", aivpn_block)
         .replace("__WDTT_BLOCK__", wdtt_block)
         .replace("__IOS_BLOCK__", ios_block)
-        .replace("__TOKEN__", html.escape(safe_token, quote=True))
+        .replace("__KEY_LINE__", key_line)
+        .replace("__CONNECT__", connect_href)
+        .replace("__SOS__", sos_href)
     )
     return HTMLResponse(
         body,
