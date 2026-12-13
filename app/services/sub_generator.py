@@ -894,13 +894,6 @@ def _vless_ws_front(tag: str, cfg: Any, uuid: str | None = None) -> dict:
             "max_early_data": 2048,
             "early_data_header_name": "Sec-WebSocket-Protocol",
         },
-        "multiplex": {
-            "enabled": True,
-            "protocol": "h2mux",
-            "max_connections": 4,
-            "min_streams": 2,
-            "padding": True,
-        },
     }
 
 

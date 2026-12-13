@@ -53,6 +53,9 @@ def test_ws_front_outbound_shape(platform: str, tag: str) -> None:
     assert outbound["transport"]["headers"]["Host"] == "sub.ko-gateway.ru"
     assert outbound["tls"]["enabled"] is True
     assert outbound["tls"]["server_name"] == "sub.ko-gateway.ru"
+    # h2mux поверх WebSocket sing-box не поднимает — мультиплексирование
+    # этому входу не нужно и только ломает соединение.
+    assert "multiplex" not in outbound
 
 
 def test_ws_front_is_in_auto_select() -> None:
