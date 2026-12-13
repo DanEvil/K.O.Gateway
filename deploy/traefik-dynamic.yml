@@ -43,6 +43,15 @@ http:
       tls:
         certResolver: letsencrypt
       service: koauth
+    # XHTTP-канал (VLESS) проходит через этот же домен: вход на 2.56.120.156
+    # остаётся доступным там, где IP ноды заблокирован целиком.
+    kosub_xhttp:
+      rule: Host(`sub.ko-gateway.ru`) && (PathPrefix(`/xhttp`) || PathPrefix(`/xhttp-of`))
+      priority: 200
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: kosubnode
   services:
     koauth:
       loadBalancer:
@@ -52,6 +61,15 @@ http:
       loadBalancer:
         servers:
           - url: http://host.docker.internal:8080
+    kosubnode:
+      loadBalancer:
+        passHostHeader: true
+        serversTransport: node-insecure
+        servers:
+          - url: https://78.17.16.23:443
+  serversTransports:
+    node-insecure:
+      insecureSkipVerify: true
 tls:
   options:
     default:
