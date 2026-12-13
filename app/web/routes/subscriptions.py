@@ -1926,6 +1926,35 @@ details.key summary::-webkit-details-marker{{display:none}}
     var el = e.target.closest('[data-copy]');
     if (el && navigator.clipboard) navigator.clipboard.writeText(el.getAttribute('data-copy'));
   }});
+  // Если схему wdtt:// некому обработать, iOS молча ничего не делает —
+  // со стороны это выглядит как «кнопка не работает». Ловим переход по
+  // ссылке и, если страница через 1.6 с так и не ушла в фон, говорим прямо.
+  function showIosHint() {{
+    if (document.getElementById('ios-hint')) return;
+    var box = document.createElement('p');
+    box.id = 'ios-hint';
+    box.style.cssText = 'font-size:12px;color:#ffb4b9;margin:14px 0 0;text-align:center;line-height:1.5';
+    var tail = iosVkTurn
+      ? '<a href="' + iosVkTurn + '" style="color:#ff5a63;text-decoration:underline">Установите VK Turn Proxy из TestFlight</a>, откройте его один раз, затем вернитесь сюда.'
+      : 'Установите VK Turn Proxy из TestFlight, откройте его один раз, затем вернитесь сюда.';
+    box.innerHTML = 'VK Turn Proxy не открылся. ' + tail;
+    var host = document.getElementById('btns');
+    if (host && host.parentNode) host.parentNode.insertBefore(box, host.nextSibling);
+  }}
+  document.addEventListener('click', function(e) {{
+    var a = e.target.closest ? e.target.closest('a[href^="wdtt://"]') : null;
+    if (!a || !isIOS) return;
+    var left = false;
+    function gone() {{ left = true; }}
+    window.addEventListener('blur', gone);
+    document.addEventListener('visibilitychange', gone);
+    setTimeout(function() {{
+      window.removeEventListener('blur', gone);
+      document.removeEventListener('visibilitychange', gone);
+      if (left || document.hidden) return;
+      showIosHint();
+    }}, 1600);
+  }});
   // Открываем клиент сразу: на Android это K.O. Gateway (rawline://addsub),
   // на iOS — K.O. Gateway (rawline://addsub). Обе схемы добавляют подписку одним тапом.
   // Если система заблокирует переход без жеста — ниже остаются кнопки.
