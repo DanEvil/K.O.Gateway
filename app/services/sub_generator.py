@@ -365,6 +365,10 @@ def _wdtt_outbound_from_link(link: str) -> dict | None:
         "raw_port": raw_port,
         "password": password,
         "hashes": ",".join(hashes),
+        # VK отключил анонимный вход в звонки (9005/960): хеши сами по себе
+        # больше не поднимают канал. hash_source=auto заставляет приложение
+        # создавать звонки через привязанный VK-аккаунт пользователя.
+        "hash_source": "auto",
         "obfs": wdtt_obfs_mode(),
         "workers": wdtt_workers(),
         "engine": "qwdtt",
@@ -445,6 +449,7 @@ def _wdtt_qwdtt_link(link: str, obfs: str, workers: int) -> str:
         ("peer", f"{parts['ip']}:{dtls}"),
         ("pass", parts["pass"]),
         ("hashes", ",".join(hashes)),
+        ("hash_source", "auto"),
         ("mode", "raw"),
         ("raw_port", str(_wdtt_raw_port(dtls))),
         ("workers", str(max(9, min(int(workers), 108)))),

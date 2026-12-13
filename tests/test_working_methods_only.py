@@ -110,7 +110,14 @@ def test_android_has_mrtt_and_aivpn():
     """Для Android в auto-select есть MRTT и AIVPN как второй приоритет."""
     from app.services import sub_generator as sg
 
-    cfg = _Cfg(MRTT_ENABLED=True, MRTT_PUBLIC_HOST="mrtt.example.test")
+    cfg = _Cfg(
+        MRTT_ENABLED=True,
+        MRTT_PUBLIC_HOST="mrtt.example.test",
+        MRTT_PASSWORD="mrtt-test-password",
+        # Профиль MRTT отдаётся только с серверным TURN-доступом: без него
+        # клиенту нужен привязанный VK/MAX-аккаунт на устройстве.
+        MRTT_SERVER_ACCESS='{"provider":"vk","pin":"sha256/MtTlbgtOqGABdv3FzvdGfsN0kiDxi9cRFla1K7O52lY="}',
+    )
     profile = json.loads(sg.build_smart_subscription("android", "K.O.", cfg=cfg))
     tags = [o.get("tag", "") for o in profile["outbounds"] if isinstance(o, dict)]
     assert "0-mrtt" in tags, f"MRTT должен быть в подписке: {tags}"

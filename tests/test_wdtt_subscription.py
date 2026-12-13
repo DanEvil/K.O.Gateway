@@ -97,6 +97,7 @@ def test_wdtt_outbound_from_colon_link():
     assert out["wg_port"] == 56001 and out["local_port"] == 9000
     assert out["password"] == "user/pass"
     assert out["hashes"] == "h1,h2"
+    assert out["hash_source"] == "auto"
     assert out["legacy"] is True and out["engine"] == "qwdtt"
 
 

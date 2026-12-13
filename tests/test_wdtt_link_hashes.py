@@ -114,7 +114,7 @@ def test_android_link_is_qwdtt_query_with_video_obfs():
     assert "mode=raw" in out
     assert "raw_port=56003" in out
     assert "peer=94.156.114.115%3A56000" in out
-    assert "hash_source" not in out
+    assert "hash_source=auto" in out
     assert "hashes=h1%2Ch2" in out
     assert out.endswith("name=K.O.%20Gateway")
 
