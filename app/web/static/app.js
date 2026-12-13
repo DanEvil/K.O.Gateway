@@ -271,13 +271,15 @@
   async function loadMe() {
     if (!authed) return;
     try {
-      const [auth, status, ref] = await Promise.all([
+      const [auth, status, ref, deep] = await Promise.all([
         api('/api/v1/auth/me'),
         api('/api/v1/status').catch(() => null),
         api('/api/v1/referrals').catch(() => null),
+        api('/api/v1/deeplinks').catch(() => null),
       ]);
       me = mergeMe(auth, status);
       if (ref && ref.link) me.ref_link = ref.link;
+      if (deep) me.deeplinks = deep;
     } catch (e) {
       me = null;
     }
@@ -475,24 +477,29 @@
     const connectUrl = me.links && me.links.unified;
 
     // Кабинет открывают с разных устройств — кнопка одна, но своя для каждого.
+    // Отдельной вкладки подключения нет: ссылка сразу открывает приложение,
+    // которое добавляет подписку в профиль само.
     const plat = detectPlatform();
+    const deep = me.deeplinks || {};
     let connectBtn = '';
     let connectNote = '';
     if (plat === 'android') {
-      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Подключить на Android (K.O. Gateway)</a>`;
-      connectNote = 'K.O. Gateway откроется сам и добавит подписку. Если не открылся — на странице подключения есть APK.';
+      const href = deep.android || deep.sub_url || connectUrl;
+      connectBtn = `<a class="btn" href="${esc(href)}">Подключить на Android (K.O. Gateway)</a>`;
+      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если приложение ещё не установлено — сначала скачайте APK ниже.';
     } else if (plat === 'ios') {
-      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Подключить на iPhone (WDTT)</a>`;
-      connectNote = 'Клиент — WDTT, сервер добавляется одним тапом. Если приложение не открылось — обновите страницу и нажмите снова.';
+      const href = deep.ios || deep.sub_url || connectUrl;
+      connectBtn = `<a class="btn" href="${esc(href)}">Подключить на iPhone (WDTT)</a>`;
+      connectNote = 'Подписка добавится в WDTT (VK Turn Proxy) автоматически. Если WDTT не открылся — нажмите кнопку ещё раз после установки.';
     } else if (plat === 'windows') {
       connectBtn = `<a class="btn" href="${esc(winUrl)}" download>🪟 Скачать K.O. Gateway для Windows (.exe)</a>
-            <a class="btn secondary" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть страницу подключения</a>`;
-      connectNote = 'Windows: скачайте K.O. Gateway (.exe), запустите и нажмите «Добавить подписку». Запасные кнопки — на странице подключения.';
+            ${deep.sub_url ? `<button class="btn secondary" data-copy="${esc(deep.sub_url)}">Скопировать ссылку подписки</button>` : ''}`;
+      connectNote = 'Windows: запустите K.O. Gateway и вставьте ссылку подписки в поле «Добавить подписку» — клиент сохранит профиль и подключится.';
     } else if (plat === 'macos') {
-      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть страницу подключения</a>`;
+      connectBtn = `<a class="btn" href="${esc(connectUrl)}">Открыть страницу подключения</a>`;
       connectNote = 'Отдельного клиента для macOS нет — подключитесь с iPhone (WDTT) или с Windows-клиента.';
     } else {
-      connectBtn = `<a class="btn" href="${esc(connectUrl)}" target="_blank" rel="noopener">Открыть страницу подключения</a>`;
+      connectBtn = `<a class="btn" href="${esc(connectUrl)}">Открыть страницу подключения</a>`;
       connectNote = 'Android — K.O. Gateway, iPhone — WDTT, Windows — K.O. Gateway (.exe). Страница подключения сама подберёт клиент.';
     }
 

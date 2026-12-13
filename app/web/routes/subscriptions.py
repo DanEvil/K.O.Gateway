@@ -1920,21 +1920,25 @@ details.key summary::-webkit-details-marker{{display:none}}
 
 
 async def handle_connect_links(request: web.Request) -> web.Response:
-    """GET /connect/{token}/links — платформенные ссылки для страницы автоимпорта.
-
-    Токен подписки и есть секрет доступа к каналу, поэтому отдаём по нему те же
-    ссылки, что получает клиент: iOS — wdtt:// для K.O. Gateway (движок WDTT),
-    Android — мультихеш.
-    """
+    """GET /connect/{token}/links — платформенные ссылки для страницы автоимпорта."""
     token = (request.match_info.get("token") or "").strip()
     if not token or not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
         return web.json_response({"error": "not found"}, status=404)
-    customer = await get_customer_by_subscription_token(token)
     base = _public_base()
     if not base:
         base = f"{request.url.scheme}://{request.url.host}"
         if request.url.port and request.url.port not in (80, 443):
             base = f"{base}:{request.url.port}"
+    return web.json_response(await build_connect_payload(token, base))
+
+
+async def build_connect_payload(token: str, base: str) -> dict:
+    """Ссылки автоимпорта подписки — общий источник для /connect и кабинета.
+
+    Android — rawline://addsub/<base64(url#name)>, iOS — vkturnproxy://import.
+    Windows пока без схемы: клиент импортирует подписку сам.
+    """
+    customer = await get_customer_by_subscription_token(token)
     sub_url = f"{base}/s/{token}"
     profile_name = f"K.O. Gateway {token[:6]}"
     addsub = _addsub_payload(sub_url, profile_name)
@@ -1949,7 +1953,7 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         "ios_kogateway": (config.APP_IOS_KOGATEWAY_URL or "").strip(),
     }
     if not customer:
-        return web.json_response(payload)
+        return payload
     if customer.get("wdtt_password"):
         try:
             import bot as b
@@ -2004,7 +2008,7 @@ async def handle_connect_links(request: web.Request) -> web.Response:
             log.debug("connect links: ios deep link failed for %s: %s", token[:8], exc)
     if payload["apk"].startswith("/"):
         payload["apk"] = f"{base}{payload['apk']}"
-    return web.json_response(payload)
+    return payload
 
 
 async def handle_404(request: web.Request) -> web.Response:

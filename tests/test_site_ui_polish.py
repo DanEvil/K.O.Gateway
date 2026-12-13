@@ -95,6 +95,24 @@ def test_cabinet_connect_button_follows_device():
     assert "${connectBtn}" in js.split("const connectHtml", 1)[1].split("`;", 1)[0]
 
 
+def test_cabinet_connect_is_one_tap_without_extra_tab():
+    """Вкладки подключения нет: кнопка сразу отдаёт deep-link приложения."""
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "/api/v1/deeplinks" in js
+    assert "me.deeplinks" in js
+    block = js.split("const connectUrl = me.links", 1)[1].split("const connectHtml", 1)[0]
+    assert 'target="_blank"' not in block
+    assert "deep.android" in block
+    assert "deep.ios" in block
+
+
+def test_deeplinks_endpoint_registered():
+    from app.web.routes import api_client
+
+    paths = {getattr(r, "path", "") for r in api_client.router.routes}
+    assert "/api/v1/deeplinks" in paths
+
+
 def test_connect_page_defines_extra_buttons():
     """extra объявляется до push, иначе iOS-кнопка падала в ReferenceError."""
     page = (SRC / "routes" / "subscriptions.py").read_text(encoding="utf-8")

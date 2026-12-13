@@ -192,6 +192,44 @@ async def status(request: Request, uid: int = Depends(current_user)) -> dict:
     }
 
 
+@router.get("/deeplinks")
+async def deeplinks(request: Request, uid: int = Depends(current_user)) -> dict:
+    """Ссылки автоимпорта для кнопки «Подключение в 1 клик» в кабинете.
+
+    Кабинет не должен открывать отдельную страницу подключения: кнопка сразу
+    отдаёт deep-link приложения (Android — rawline://addsub, iOS — vkturnproxy://),
+    и подписка добавляется в профиль одним тапом.
+    """
+    customer = await _customer_or_404(uid)
+    token = str(customer.get("sub_token") or customer.get("sub_id") or "")
+    out = {
+        "android": "",
+        "ios": "",
+        "windows": "",
+        "sub_url": "",
+        "apk": _app_links(request).get("android", ""),
+        "exe": _app_links(request).get("windows", ""),
+    }
+    if not token:
+        return out
+    try:
+        from app.web.routes.subscriptions import build_connect_payload
+
+        payload = await build_connect_payload(token, _base_url(request))
+    except Exception:
+        return out
+    out.update(
+        {
+            "android": payload.get("addsub") or "",
+            "ios": payload.get("wdtt_ios_deep") or "",
+            "windows": "",
+            "sub_url": payload.get("sub_url") or "",
+            "apk": payload.get("apk") or out["apk"],
+        }
+    )
+    return out
+
+
 def _app_links(request: Request) -> dict:
     """Ссылки на клиенты для экрана «Скачать».
 
