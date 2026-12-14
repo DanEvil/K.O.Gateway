@@ -76,6 +76,14 @@ def check_manifest(abi: str, expected_suffix: str) -> str | None:
         return f"{abi}: update_available=false"
     if int(data.get("file_size_bytes") or 0) <= 0 or len(data.get("sha256") or "") != 64:
         return f"{abi}: нет размера/хэша"
+    apk_code = int(data.get("apk_version_code") or 0)
+    latest = int(data.get("latest_build") or 0)
+    # Клиент сверяет versionCode скачанного архива с apk_version_code.
+    # Манифест, где это число меньше схемы index*1000, отбивает установку.
+    if apk_code < 1000:
+        return f"{abi}: apk_version_code={apk_code} — не versionCode APK"
+    if latest != apk_code:
+        return f"{abi}: latest_build={latest} != apk_version_code={apk_code}"
     if f"abi={abi}" not in data.get("delta_url", ""):
         return f"{abi}: delta_url без abi"
     return None

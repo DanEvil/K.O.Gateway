@@ -174,6 +174,30 @@ async def test_version_json_apk_code_keeps_current_build_up_to_date(apk, tmp_pat
     assert data["update_available"] is False
 
 
+async def test_manifest_code_must_be_the_real_apk_version_code(apk, tmp_path, monkeypatch):
+    """versionCode у KOGateway — VERSION_CODE*1000 (1.0.10 -> 10001000).
+
+    Манифест с 10001 предлагал обновление, а проверка архива отбивала его:
+    «версия загруженного не совпадает с ожидаемой». Сравнение идёт по
+    apk_version_code, и установленная сборка должна считаться актуальной.
+    """
+    manifest = tmp_path / "version.json"
+    manifest.write_text(
+        '{"latest_build": 10001000, "latest_version": "1.0.10", "apk_version_code": 10001000}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(api_miniapp, "CLIENT_VERSION_PATH", str(manifest))
+    api_miniapp._version_cache.clear()
+
+    async with _client() as c:
+        older = (await c.get("/api/v1/client/version?platform=android&build=10000000")).json()
+        current = (await c.get("/api/v1/client/version?platform=android&build=10001000")).json()
+
+    assert older["update_available"] is True
+    assert older["apk_version_code"] == 10001000
+    assert current["update_available"] is False
+
+
 async def test_32bit_tv_gets_the_v7a_build(apk, monkeypatch):
     """Телевизор на armeabi-v7a не должен получать arm64: он его даже не разберёт."""
     tv = apk.parent / "KOGateway-armeabi-v7a.apk"

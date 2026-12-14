@@ -205,6 +205,15 @@ async def h_client_version(request: web.Request) -> web.Response:
     latest_version = str(manifest.get("latest_version") or CLIENT_APP_VERSION).strip() or CLIENT_APP_VERSION
     latest_build = _positive_int(manifest.get("latest_build"), CLIENT_APP_BUILD)
     apk_build = _positive_int(manifest.get("apk_version_code"), CLIENT_APP_BUILD)
+    if latest_build != apk_build:
+        # Клиент ставит только архив, чей versionCode равен apk_version_code.
+        # Расхождение с latest_build означает, что манифест писал человек,
+        # а не сборка: обновление будет скачано и отбито проверкой версии.
+        log.warning(
+            "client/version: latest_build=%s не совпадает с apk_version_code=%s",
+            latest_build,
+            apk_build,
+        )
     update_available = platform == "android" and apk_ready and build < apk_build
     force_update = update_available and build < CLIENT_MIN_SUPPORTED_BUILD
     base = _absolute_base(request)
