@@ -38,7 +38,7 @@ def _make_init_data(user: dict, token: str) -> str:
 
 
 class _Redis:
-    """Простая заглушка Redis с get/set/delete (async)."""
+    """Простая заглушка Redis с get/set/delete/incr (async)."""
     def __init__(self):
         self._data = {}
 
@@ -51,8 +51,19 @@ class _Redis:
     async def set(self, key, val, ex=None):
         self._data[key] = val
 
+    async def setex(self, key, ttl, val):
+        self._data[key] = val
+
     async def delete(self, key):
         self._data.pop(key, None)
+
+    async def incr(self, key):
+        value = int(self._data.get(key) or 0) + 1
+        self._data[key] = str(value)
+        return value
+
+    async def expire(self, key, ttl):
+        return bool(key in self._data)
 
 
 class _Req:
@@ -176,6 +187,49 @@ async def test_login_wrong_password():
     req = _Req(None)
     resp = await _call_route(api_site.auth_login, payload, req)
     assert resp.status_code == 401, resp.body
+
+
+async def test_login_locks_after_repeated_failures():
+    """Перебор пароля упирается в 429 после LOGIN_FAIL_LIMIT неудач."""
+    redis = _Redis()
+    email = f"lock_user_{int(time.time())}_{id(redis)}@example.com"
+    password = "lockpass123"
+    req = _Req(None, redis=redis)
+
+    reg = api_site.RegisterRequest(email=email, password=password)
+    assert (await _call_route(api_site.auth_register, reg, req)).status_code == 200
+
+    wrong = api_site.LoginRequest(email=email, password="wrongpass123")
+    for _ in range(api_site.LOGIN_FAIL_LIMIT):
+        resp = await _call_route(api_site.auth_login, wrong, req)
+        assert resp.status_code == 401, resp.body
+
+    blocked = await _call_route(api_site.auth_login, wrong, req)
+    assert blocked.status_code == 429, blocked.body
+    # Даже верный пароль не проходит, пока окно не истечёт.
+    right = api_site.LoginRequest(email=email, password=password)
+    assert (await _call_route(api_site.auth_login, right, req)).status_code == 429
+
+
+async def test_login_success_resets_failure_counter():
+    """Успешный вход обнуляет счётчик неудач."""
+    redis = _Redis()
+    email = f"reset_user_{int(time.time())}_{id(redis)}@example.com"
+    password = "resetpass123"
+    req = _Req(None, redis=redis)
+
+    reg = api_site.RegisterRequest(email=email, password=password)
+    assert (await _call_route(api_site.auth_register, reg, req)).status_code == 200
+
+    wrong = api_site.LoginRequest(email=email, password="wrongpass123")
+    for _ in range(api_site.LOGIN_FAIL_LIMIT - 1):
+        assert (await _call_route(api_site.auth_login, wrong, req)).status_code == 401
+
+    right = api_site.LoginRequest(email=email, password=password)
+    assert (await _call_route(api_site.auth_login, right, req)).status_code == 200
+
+    # После успеха счётчик пуст — ещё одна неудача не блокирует.
+    assert (await _call_route(api_site.auth_login, wrong, req)).status_code == 401
 
 
 async def test_handoff_then_set_credentials():

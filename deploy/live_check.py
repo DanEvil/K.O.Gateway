@@ -9,9 +9,11 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 SUB = "https://sub.ko-gateway.ru"
 SITE = "https://auth.ko-gateway.ru"
@@ -112,6 +114,26 @@ def check_admin_login() -> str | None:
     return None
 
 
+def check_public_app_port() -> str | None:
+    """Приложение не должно отвечать напрямую по HTTP на публичный адрес.
+
+    На хосте uvicorn слушает 8080; наружу его отдаёт только nginx по TLS.
+    Если порт виден из интернета, сессии и токены идут открытым текстом.
+    """
+    host = os.getenv("KO_PUBLIC_HOST", "").strip() or (urlparse(SUB).hostname or "")
+    if not host:
+        return None
+    try:
+        status, body, _ = get(f"http://{host}:8080/health", timeout=6)
+    except (urllib.error.URLError, OSError):
+        return None  # закрыт/отфильтрован — это и нужно
+    except Exception:  # noqa: BLE001 — любая сетевая ошибка = порт не отвечает
+        return None
+    if status == 200 and b'"status"' in body:
+        return f"{host}:8080 отвечает по открытому HTTP"
+    return None
+
+
 def main() -> int:
     checks = [
         ("health", check_health),
@@ -120,6 +142,7 @@ def main() -> int:
         ("manifest v7a", lambda: check_manifest("armeabi-v7a", "KOGateway-armeabi-v7a.apk")),
         ("delta", check_delta),
         ("admin login", check_admin_login),
+        ("public app port", check_public_app_port),
     ]
     errors = []
     for name, fn in checks:

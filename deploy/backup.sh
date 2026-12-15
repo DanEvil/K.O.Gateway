@@ -24,7 +24,7 @@ COMPOSE_DIR="${KO_COMPOSE_DIR:-/opt/wdtt-bot}"
 mkdir -p "$WORK"
 
 # 1. SQLite: .backup внутри контейнера, а не cp на живой файл.
-docker exec wdtt-bot python - <<'PY'
+docker exec -i wdtt-bot python - <<'PY'
 import sqlite3
 src = sqlite3.connect("/app/data/bot.db")
 dst = sqlite3.connect("/app/data/bot.backup.tmp")

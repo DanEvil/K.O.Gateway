@@ -190,6 +190,9 @@ METRICS_TOKEN = os.getenv("METRICS_TOKEN", "").strip()
 
 WEB_ENABLED = _as_bool("WEB_ENABLED", True)
 WEBAPP_ENABLED = _as_bool("WEBAPP_ENABLED", True)
+# /docs, /redoc, /openapi.json. В проде выключены: контракт API не должен
+# быть публичным. Включать только на локальной машине для разработки.
+API_DOCS_ENABLED = _as_bool("API_DOCS_ENABLED", False)
 SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
 WEB_COOKIE_SECURE = _as_bool("WEB_COOKIE_SECURE", True)
 MINIAPP_URL = os.getenv("MINIAPP_URL", "").strip().rstrip("/")

@@ -26,12 +26,13 @@ async def _plan(plan_id: str) -> dict:
     }
 
 
-async def _update_panel(customer: dict, expires_at: int, max_devices: int,
+async def _update_panel(customer: dict, expires_at: int, max_devices: int | None = None,
                         total_gb: int | None = None) -> None:
     """Best-effort обновление срока в панели WDTT (не блокирует выдачу).
 
     Панель пересобирает запись целиком из запроса, поэтому лимит трафика и
     VK-хеши обязательно переносим из текущей записи — иначе update обнулит их.
+    `max_devices=None` — лимит устройств не меняем (берём текущий из панели).
     Если ключ потерян в панели (панель сброшена) — создаём новый и сохраняем в БД.
     """
     try:
@@ -46,6 +47,8 @@ async def _update_panel(customer: dict, expires_at: int, max_devices: int,
         client = await get_client(int(server_id))
         try:
             info = await client.get_user_info(password)
+            # Новый ключ без явного лимита выпускаем на дефолт панели (3).
+            limit = int(max_devices) if max_devices is not None else 3
             if info is None:
                 # Ключ потерян в панели: выпускаем новый, чтобы клиент не
                 # остался без доступа после оплаты.
@@ -53,7 +56,7 @@ async def _update_panel(customer: dict, expires_at: int, max_devices: int,
                     comment=f"tg{telegram_id}",
                     expires_at=int(expires_at),
                     total_gb=int(total_gb or 0),
-                    max_devices=int(max_devices),
+                    max_devices=limit,
                 )
                 if new_password:
                     await update_customer_fields(telegram_id, wdtt_password=new_password)
@@ -64,11 +67,13 @@ async def _update_panel(customer: dict, expires_at: int, max_devices: int,
                     except Exception:
                         log.warning("fulfillment: VK-хеши не созданы для tg %s", telegram_id)
                 return
+            if max_devices is None:
+                limit = int(info.get("max_devices") or 3)
             await client.update_user(
                 old_password=password,
                 expires_at=int(expires_at),
                 total_gb=int(info.get("total_gb") or 0),
-                max_devices=int(max_devices),
+                max_devices=int(limit),
                 vk_hash=str(info.get("vk_hash") or ""),
             )
         finally:
@@ -102,7 +107,8 @@ async def _reward_referrer(telegram_id: int) -> None:
     await update_customer_fields(int(referrer_id), expires_at=new_expires)
     await mark_referral_rewarded(telegram_id)
     # Панель: продлеваем ключ пригласившего (иначе бонус виден только в БД).
-    await _update_panel(referrer, new_expires, int(referrer.get("max_devices") or 3))
+    # Лимит устройств не трогаем — панель отдаёт текущий из своей записи.
+    await _update_panel(referrer, new_expires)
 
 
 async def fulfill_payment(payment_id: str) -> dict[str, Any]:

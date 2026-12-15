@@ -46,6 +46,48 @@ def _redis(request: Request):
     return getattr(request.app.state, "redis", None)
 
 
+# Перебор пароля к аккаунту: считаем неудачи по паре IP+email.
+LOGIN_FAIL_LIMIT = 10
+LOGIN_FAIL_WINDOW_SECONDS = 600
+
+
+def _login_fail_key(request: Request, email: str) -> str:
+    client = getattr(request, "client", None)
+    ip = getattr(client, "host", None) or "unknown"
+    return f"login_fail:{ip}:{email.strip().lower()}"
+
+
+async def _counter_value(redis_client, key: str) -> int:
+    try:
+        raw = await redis_client.get(key)
+    except Exception:  # noqa: BLE001 — Redis не должен ломать вход
+        return 0
+    if not raw:
+        return 0
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "replace")
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _bump_counter(redis_client, key: str, ttl: int) -> int:
+    value = await _counter_value(redis_client, key) + 1
+    try:
+        await redis_client.set(key, str(value), ex=ttl)
+    except Exception:  # noqa: BLE001
+        return value
+    return value
+
+
+async def _clear_counter(redis_client, key: str) -> None:
+    try:
+        await redis_client.delete(key)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _set_session_cookie(response: JSONResponse, token: str) -> None:
     response.set_cookie(
         WEBSITE_SESSION_COOKIE,
@@ -347,6 +389,14 @@ async def auth_login(
     email = payload.email.strip().lower()
     password = payload.password
 
+    redis_client = _redis(request)
+    fail_key = _login_fail_key(request, email)
+    if redis_client is not None and await _counter_value(redis_client, fail_key) >= LOGIN_FAIL_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Слишком много попыток входа. Повторите через 10 минут.",
+        )
+
     user = await _get_user_by_email(email)
     ok = bool(
         user
@@ -356,10 +406,14 @@ async def auth_login(
     if not ok:
         user = await _adopt_legacy_site_user(email, password)
     if not user:
+        if redis_client is not None:
+            await _bump_counter(redis_client, fail_key, LOGIN_FAIL_WINDOW_SECONDS)
         raise HTTPException(
             status_code=401, detail="Неверный email или пароль"
         )
 
+    if redis_client is not None:
+        await _clear_counter(redis_client, fail_key)
     token = create_website_session(int(user["telegram_id"]), config.TELEGRAM_TOKEN)
     response = JSONResponse(
         {"ok": True, "user_id": int(user["telegram_id"]), "email": email}

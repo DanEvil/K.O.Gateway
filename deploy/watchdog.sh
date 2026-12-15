@@ -12,12 +12,15 @@
 # `set -a; . /etc/wdtt/watchdog.env; set +a` в cron-строке):
 #   KO_TG_TOKEN   — токен бота для алертов
 #   KO_TG_CHAT    — chat_id оператора
-#   KO_HEALTH_URL — по умолчанию http://127.0.0.1:8080/health
+#   KO_HEALTH_URL — по умолчанию https://sub.ko-gateway.ru/health
 #   KO_SITE_HOST  — домен для проверки сертификата (например, sub.ko-gateway.ru)
+#
+# Health проверяется через traefik по домену, а не по 127.0.0.1:8080:
+# uvicorn слушает только docker-мост (APP_BIND_ADDR), loopback закрыт.
 
 set -eu
 
-HEALTH_URL="${KO_HEALTH_URL:-http://127.0.0.1:8080/health}"
+HEALTH_URL="${KO_HEALTH_URL:-https://sub.ko-gateway.ru/health}"
 SITE_HOST="${KO_SITE_HOST:-sub.ko-gateway.ru}"
 STATE_DIR="${KO_STATE_DIR:-/var/lib/ko-watchdog}"
 STATE_FILE="$STATE_DIR/state"

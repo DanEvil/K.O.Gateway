@@ -611,6 +611,34 @@ async def pay_by_token(payload: PublicPayRequest, request: Request) -> dict:
 # Email OTP
 # ---------------------------------------------------------------------------
 
+OTP_MAX_ATTEMPTS = 5
+OTP_ATTEMPT_WINDOW_SECONDS = 900
+
+
+async def _otp_attempts(redis_client, email: str) -> int:
+    try:
+        raw = await redis_client.get(f"otp_try:{email}")
+    except Exception:  # noqa: BLE001 — Redis не должен ломать проверку кода
+        return 0
+    if not raw:
+        return 0
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "replace")
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _note_otp_attempt(redis_client, email: str) -> None:
+    key = f"otp_try:{email}"
+    try:
+        count = int(await redis_client.incr(key))
+        if count == 1:
+            await redis_client.expire(key, OTP_ATTEMPT_WINDOW_SECONDS)
+    except Exception:  # noqa: BLE001
+        pass
+
 async def _send_otp_email(email: str, code: str) -> bool:
     if not config.SMTP_HOST:
         log.warning("SMTP не настроен — OTP для %s не отправлен", email)
@@ -677,15 +705,26 @@ async def otp_verify(payload: OtpVerifyRequest, request: Request) -> dict:
     redis_client = _redis(request)
     if redis_client is None:
         raise HTTPException(status_code=503, detail="Redis is not available")
+    if await _otp_attempts(redis_client, email) >= OTP_MAX_ATTEMPTS:
+        # Код сгорает: подбирать шесть цифр бесконечно нельзя.
+        try:
+            await redis_client.delete(f"otp:{email}")
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=429, detail="Слишком много попыток. Запросите новый код."
+        )
     try:
         expected = await redis_client.get(f"otp:{email}")
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Redis error: {exc}") from exc
     expected_code = expected.decode() if isinstance(expected, bytes) else expected
     if not expected_code or not secrets.compare_digest(str(expected_code), payload.code.strip()):
+        await _note_otp_attempt(redis_client, email)
         raise HTTPException(status_code=401, detail="Неверный код")
     try:
         await redis_client.delete(f"otp:{email}")
+        await redis_client.delete(f"otp_try:{email}")
     except Exception:
         pass
     site_user = await db.get_site_user_by_email(email)

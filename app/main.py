@@ -187,7 +187,14 @@ async def lifespan(app: FastAPI):
         log.info("background workers stopped")
 
 
-app = FastAPI(title="WDTT Mini-App", lifespan=lifespan)
+_DOCS_ENABLED = bool(getattr(config, "API_DOCS_ENABLED", False))
+app = FastAPI(
+    title="WDTT Mini-App",
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS_ENABLED else None,
+    redoc_url="/redoc" if _DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if _DOCS_ENABLED else None,
+)
 app.add_middleware(AntiAbuseMiddleware, redis_client=redis_client)
 
 app.include_router(api_admin.router)
