@@ -7,7 +7,7 @@
 #             SERVICE (имя systemd-сервиса для fallback-режима, по умолчанию bot),
 #             BOT_DATA_VOLUME (том с bot.db, по умолчанию wdtt-bot_bot-data),
 #             BACKUP_DIR (куда класть архивы, по умолчанию ~/backups),
-#             HEALTH_URL (проверка живости, по умолчанию http://127.0.0.1:8080/health).
+#             HEALTH_URL (проверка живости, по умолчанию https://sub.ko-gateway.ru/health).
 # Новые входы (BS_ENTRY_ENABLED/RU_EXIT_ENABLED) принудительно остаются false
 # до ручной проверки на SIM-карте (G8); включать их можно только вручную.
 set -euo pipefail
@@ -21,7 +21,7 @@ REPO_URL="${REPO_URL:-}"
 SERVICE="${SERVICE:-bot}"
 VOLUME="${BOT_DATA_VOLUME:-wdtt-bot_bot-data}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8080/health}"
+HEALTH_URL="${HEALTH_URL:-https://sub.ko-gateway.ru/health}"
 
 # Новые входы не включаются обновлением: пока G8 не пройден, только false.
 ensure_flag_false() {
