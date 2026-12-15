@@ -315,42 +315,65 @@ def _apk_meta(path: Path | None = None) -> str:
 APK_NAME = "KOGateway-arm64-v8a.apk"
 TV_APK_NAME = "KOGateway-armeabi-v7a.apk"
 UNIVERSAL_APK_NAME = "KOGateway-universal.apk"
-async def _session_sub_token(request: Request | None) -> str:
-    """sub_token из cookie сессии сайта: личная ссылка работает и без ?token=.
+APK_MEDIA_TYPE = "application/vnd.android.package-archive"
+WINDOWS_ZIP_NAME = "KOGateway-Windows.zip"
 
-    Пользователь входит на сайте и открывает /download с той же cookie —
-    страница обязана показать его ключ, а не отправлять на вход.
-    """
-    if request is None:
-        return ""
-    try:
-        raw = request.cookies.get("ksid") or ""
-    except Exception:
-        return ""
-    if not raw:
-        return ""
-    try:
-        uid = verify_website_session(raw, config.TELEGRAM_TOKEN)
-    except Exception:
-        log.exception("download: сессию сайта проверить не удалось")
-        return ""
-    if not uid:
-        return ""
+
+async def _customer_sub_token(customer_id: int) -> str:
+    """sub_token строки customers по id подписки (telegram_id или псевдо-id)."""
     try:
         async with db.conn() as conn:
             cur = await conn.execute(
-                "SELECT sub_token FROM customers WHERE telegram_id = ?", (int(uid),)
+                "SELECT sub_token FROM customers WHERE telegram_id = ?", (int(customer_id),)
             )
             row = await cur.fetchone()
     except Exception:
         log.exception("download: sub_token пользователя не прочитан")
         return ""
-    token = str((row[0] if row else "") or "")
+    token = str(dict(row).get("sub_token") or "") if row else ""
     return token if _TOKEN_RE.fullmatch(token) else ""
 
 
-APK_MEDIA_TYPE = "application/vnd.android.package-archive"
-WINDOWS_ZIP_NAME = "KOGateway-Windows.zip"
+async def _session_sub_token(request: Request | None) -> str:
+    """sub_token из cookie сессии: личная ссылка работает и без ?token=.
+
+    Кабинет сайта ставит ``session_id`` (redis-сессия site_sessions), Mini App
+    и JSON-API — ``ksid`` (HMAC). Пустая или чужая cookie не даёт ничего.
+    """
+    if request is None:
+        return ""
+    try:
+        cookies = request.cookies
+    except Exception:
+        return ""
+    sid = (cookies.get("session_id") or "").strip()
+    if sid:
+        try:
+            session = await db.get_site_session(sid)
+        except Exception:
+            log.exception("download: сессию кабинета проверить не удалось")
+            session = None
+        if session:
+            # Тот же id, что и у подписки в кабинете: telegram_id либо
+            # отрицательный site_user_id, если Telegram ещё не привязан.
+            tg = session.get("telegram_id")
+            uid = int(tg) if tg else -abs(int(session.get("site_user_id") or 0))
+            if uid:
+                token = await _customer_sub_token(uid)
+                if token:
+                    return token
+    ksid = (cookies.get("ksid") or "").strip()
+    if not ksid:
+        return ""
+    try:
+        uid = verify_website_session(ksid, config.TELEGRAM_TOKEN)
+    except Exception:
+        log.exception("download: сессию Mini App проверить не удалось")
+        return ""
+    if not uid:
+        return ""
+    return await _customer_sub_token(int(uid))
+
 
 
 def _binary_response(path: Path, media_type: str, filename: str) -> FileResponse:

@@ -58,7 +58,42 @@ def test_download_page_uses_the_token_from_the_site_session(monkeypatch) -> None
     assert 'href="/sos?token=sessiontoken123"' in html
 
 
-@pytest.mark.parametrize("cookies", [{}, {"ksid": "not-a-session"}])
+def test_download_page_uses_the_token_from_the_cabinet_session(monkeypatch) -> None:
+    """Cookie кабинета (session_id) тоже даёт личные ссылки без ?token=."""
+
+    async def fake_get_session(sid):
+        assert sid == "site-sid"
+        return {"site_user_id": 7, "telegram_id": 42, "email": "u@example.test"}
+
+    async def fake_token(uid):
+        assert uid == 42
+        return "cabinetToken123"
+
+    monkeypatch.setattr(pages.db, "get_site_session", fake_get_session)
+    monkeypatch.setattr(pages, "_customer_sub_token", fake_token)
+    html = _html("", {"session_id": "site-sid"})
+
+    assert 'href="/connect/cabinetToken123"' in html
+    assert 'href="/sos?token=cabinetToken123"' in html
+
+
+def test_session_sub_token_uses_pseudo_id_without_telegram(monkeypatch) -> None:
+    """Без привязки Telegram подписка живёт на отрицательном site_user_id."""
+
+    async def fake_get_session(sid):
+        return {"site_user_id": 7, "telegram_id": None}
+
+    async def fake_token(uid):
+        assert uid == -7
+        return "negtoken123"
+
+    monkeypatch.setattr(pages.db, "get_site_session", fake_get_session)
+    monkeypatch.setattr(pages, "_customer_sub_token", fake_token)
+
+    assert asyncio.run(pages._session_sub_token(_Req({"session_id": "s"}))) == "negtoken123"
+
+
+@pytest.mark.parametrize("cookies", [{}, {"ksid": "not-a-session"}, {"session_id": "unknown"}])
 def test_session_sub_token_ignores_missing_or_foreign_session(cookies) -> None:
     assert asyncio.run(pages._session_sub_token(_Req(cookies))) == ""
 
