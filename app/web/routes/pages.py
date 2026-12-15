@@ -16,6 +16,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
 from app.core import config
+from app.core.security import verify_website_session
+from app.db import database as db
 from app.db.database import get_site_user_by_referral_code
 
 log = logging.getLogger(__name__)
@@ -313,6 +315,40 @@ def _apk_meta(path: Path | None = None) -> str:
 APK_NAME = "KOGateway-arm64-v8a.apk"
 TV_APK_NAME = "KOGateway-armeabi-v7a.apk"
 UNIVERSAL_APK_NAME = "KOGateway-universal.apk"
+async def _session_sub_token(request: Request | None) -> str:
+    """sub_token из cookie сессии сайта: личная ссылка работает и без ?token=.
+
+    Пользователь входит на сайте и открывает /download с той же cookie —
+    страница обязана показать его ключ, а не отправлять на вход.
+    """
+    if request is None:
+        return ""
+    try:
+        raw = request.cookies.get("ksid") or ""
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    try:
+        uid = verify_website_session(raw, config.TELEGRAM_TOKEN)
+    except Exception:
+        log.exception("download: сессию сайта проверить не удалось")
+        return ""
+    if not uid:
+        return ""
+    try:
+        async with db.conn() as conn:
+            cur = await conn.execute(
+                "SELECT sub_token FROM customers WHERE telegram_id = ?", (int(uid),)
+            )
+            row = await cur.fetchone()
+    except Exception:
+        log.exception("download: sub_token пользователя не прочитан")
+        return ""
+    token = str((row[0] if row else "") or "")
+    return token if _TOKEN_RE.fullmatch(token) else ""
+
+
 APK_MEDIA_TYPE = "application/vnd.android.package-archive"
 WINDOWS_ZIP_NAME = "KOGateway-Windows.zip"
 
@@ -365,9 +401,14 @@ async def download_windows_exe() -> FileResponse:
 
 
 @router.get("/download", include_in_schema=False)
-async def download_page(token: str = Query(default="", max_length=128)) -> HTMLResponse:
+async def download_page(
+    request: Request,
+    token: str = Query(default="", max_length=128),
+) -> HTMLResponse:
     """Публичная страница установки: клиенты, вход в VK, аварийная оплата."""
     safe_token = token if _TOKEN_RE.fullmatch(token or "") else ""
+    if not safe_token:
+        safe_token = await _session_sub_token(request)
     if config.APP_IOS_KOGATEWAY_URL.strip():
         ios_app_btn = (
             '<a class="btn" href="'

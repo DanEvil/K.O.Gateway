@@ -37,6 +37,24 @@ def test_connect_page_names_android_button():
     assert "Скопировать ключ WDTT" not in resp.text
 
 
+def test_connect_page_has_android_fallback():
+    """Если rawline:// не открылся, Android получает копию ссылки и APK."""
+    from aiohttp.test_utils import make_mocked_request
+
+    req = make_mocked_request(
+        "GET",
+        "/connect/tok-AND2",
+        match_info={"token": "tok-AND2"},
+        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8)"},
+    )
+    resp = asyncio.run(subscr.handle_connect(req))
+    assert resp.status == 200
+    assert "showAndroidHint" in resp.text
+    assert "Скопировать ссылку подписки" in resp.text
+    assert "Открыть приложение снова" in resp.text
+    assert "if (!isAndroid || document.hidden) return;" in resp.text
+
+
 def test_referrals_return_site_link(monkeypatch):
     """Ссылка «поделиться сайтом» — это /r/<referral_code> из site_users."""
     monkeypatch.setattr(api_client.config, "SITE_URL", "https://site.example")

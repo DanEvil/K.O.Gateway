@@ -218,7 +218,10 @@ def test_download_page_lists_vk_turn_proxy_for_iphone():
 
     from app.web.routes import pages
 
-    resp = asyncio.run(pages.download_page(token=""))
+    class _Req:
+        cookies = {}
+
+    resp = asyncio.run(pages.download_page(_Req(), token=""))
     body = resp.body.decode("utf-8")
     assert pages.config.APP_IOS_VKTURN_URL in body
     assert "Установить VK Turn Proxy (TestFlight)" in body

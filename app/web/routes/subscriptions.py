@@ -2154,6 +2154,53 @@ details.key summary::-webkit-details-marker{{display:none}}
   // Открываем клиент сразу: на Android это K.O. Gateway (rawline://addsub),
   // на iOS — K.O. Gateway (rawline://addsub). Обе схемы добавляют подписку одним тапом.
   // Если система заблокирует переход без жеста — ниже остаются кнопки.
+  // Android: rawline://addsub открывает только установленный клиент.
+  // Если после нажатия приложение не вышло на экран — показываем запасной
+  // путь: скопировать ссылку, повторить переход, скачать APK.
+  function showAndroidHint() {{
+    if (document.getElementById('android-hint')) return;
+    var box = document.createElement('div');
+    box.id = 'android-hint';
+    box.style.cssText = 'margin-top:14px';
+    box.innerHTML =
+      '<p style="font-size:12px;color:#ffb4b9;margin:0 0 8px;text-align:center;line-height:1.5">' +
+      'Приложение не добавило подписку. Скопируйте ссылку и вставьте её в K.O. Gateway → «Добавить подписку», ' +
+      'либо скачайте свежий APK и нажмите кнопку ещё раз.</p>' +
+      '<button class="btn secondary" id="hint-copy" type="button">📋 Скопировать ссылку подписки</button>' +
+      '<a class="btn secondary" href="' + apkUrl + '" download>📥 Скачать K.O. Gateway (.apk)</a>' +
+      '<button class="btn secondary" id="hint-retry" type="button">↻ Открыть приложение снова</button>';
+    var host = document.getElementById('btns');
+    if (host && host.parentNode) host.parentNode.insertBefore(box, host.nextSibling);
+    var copy = document.getElementById('hint-copy');
+    if (copy) copy.addEventListener('click', function() {{
+      copyText(subUrl);
+      copy.textContent = '✓ Ссылка скопирована';
+    }});
+    var retry = document.getElementById('hint-retry');
+    if (retry) retry.addEventListener('click', function() {{
+      try {{ window.location.href = appDeep; }} catch (e) {{}}
+    }});
+  }}
+  document.addEventListener('click', function(e) {{
+    var a = e.target.closest ? e.target.closest('a[href^="rawline://"]') : null;
+    if (!a || !isAndroid) return;
+    var left = false;
+    function gone() {{ left = true; }}
+    window.addEventListener('blur', gone);
+    document.addEventListener('visibilitychange', gone);
+    setTimeout(function() {{
+      window.removeEventListener('blur', gone);
+      document.removeEventListener('visibilitychange', gone);
+      if (left || document.hidden) return;
+      showAndroidHint();
+    }}, 2500);
+  }});
+  // Автооткрытие без жеста: Android молча игнорирует rawline://, если клиент
+  // не установлен. Подсказка появляется, только пока страница на экране.
+  setTimeout(function() {{
+    if (!isAndroid || document.hidden) return;
+    showAndroidHint();
+  }}, 3500);
   setTimeout(function() {{ try {{ if (deep) window.location.href = deep; }} catch (e) {{}} }}, 400);
 }})();
 </script>
