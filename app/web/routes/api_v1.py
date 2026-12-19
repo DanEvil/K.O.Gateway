@@ -186,9 +186,12 @@ def validate_init_data(init_data: str, bot_token: str) -> dict | None:
     except ValueError:
         return None
     try:
-        return json.loads(pairs.get("user", "{}"))
+        user = json.loads(pairs.get("user", "{}"))
     except ValueError:
         return None
+    if not isinstance(user, dict):
+        return None
+    return user
 
 
 def _log_init_failure(init_data: str, received_hash: str | None, calc: str) -> None:

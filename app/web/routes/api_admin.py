@@ -94,7 +94,6 @@ def validate_init_data(init_data: str) -> dict | None:
 async def require_admin(
     request: Request,
     x_telegram_init_data: str | None = Header(default=None, alias="X-Telegram-Init-Data"),
-    x_telegram_user_id: str | None = Header(default=None, alias="X-Telegram-User-Id"),
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> int:
     """FastAPI-зависимость: вернуть tg_id админа или 401/403."""
@@ -118,9 +117,6 @@ async def require_admin(
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid initData")
         tg_id = int(user["id"])
-    elif x_telegram_user_id and x_telegram_user_id.isdigit():
-        # Упрощённый режим для локальной разработки / доверенного reverse-proxy.
-        tg_id = int(x_telegram_user_id)
     else:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="initData required")
 
