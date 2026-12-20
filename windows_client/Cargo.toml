@@ -1,6 +1,6 @@
 [package]
 name = "kogateway-windows"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "K.O. Gateway for Windows: sing-box core, subscription import, QR pairing"
 license = "MIT"

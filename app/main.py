@@ -10,7 +10,13 @@ import base64
 import html
 import json
 import logging
+import mimetypes
 import os
+
+# Регистрируем MIME-типы для клиентских сборок, чтобы StaticFiles отдавал
+# правильный Content-Type (и Android не отвергал APK как «недопустимый»).
+mimetypes.add_type("application/vnd.android.package-archive", ".apk")
+mimetypes.add_type("application/zip", ".zip")
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
