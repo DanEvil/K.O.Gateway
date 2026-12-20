@@ -80,6 +80,34 @@ def test_mrtt_exposed_with_full_server_access():
     assert json.loads(outbound["server_access"]) == access
 
 
+def test_mrtt_outbound_has_default_workers_100():
+    access = {"provider": "vk", "pin": "sha256/" + "A" * 43}
+    outbound = sg._mrtt_outbound(_base_cfg(MRTT_SERVER_ACCESS=json.dumps(access)))
+    assert outbound is not None
+    assert outbound["workers"] == 100
+
+
+def test_mrtt_outbound_workers_respect_config_and_clamp():
+    access = {"provider": "vk", "pin": "sha256/" + "A" * 43}
+    cases = {
+        37: 37,
+        1: 1,
+        100: 100,
+        500: 100,
+        0: 1,
+        -5: 1,
+        "bad": 100,
+        None: 100,
+        "": 100,
+    }
+    for raw, expected in cases.items():
+        outbound = sg._mrtt_outbound(
+            _base_cfg(MRTT_SERVER_ACCESS=json.dumps(access), MRTT_WORKERS=raw)
+        )
+        assert outbound is not None
+        assert outbound["workers"] == expected
+
+
 def test_mrtt_disabled_by_env_flag():
     cfg = _base_cfg(MRTT_ENABLED=False, MRTT_SERVER_ACCESS=json.dumps({
         "pin": "sha256/" + "A" * 43,

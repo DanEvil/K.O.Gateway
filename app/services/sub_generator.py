@@ -1029,6 +1029,18 @@ def _hysteria2_outbound(cfg: Any) -> dict | None:
     return outbound
 
 
+MRTT_MAX_WORKERS = 100
+
+
+def mrtt_workers(cfg: Any) -> int:
+    """Параллельные TURN-воркеры MRTT в подписке (Rawline: 1..100)."""
+    try:
+        value = int(_cfg_get(cfg, "MRTT_WORKERS", MRTT_MAX_WORKERS))
+    except (TypeError, ValueError):
+        value = MRTT_MAX_WORKERS
+    return max(1, min(value, MRTT_MAX_WORKERS))
+
+
 def _mrtt_outbound(cfg: Any) -> dict | None:
     """MRTT — туннель через TURN-серверы звонков VK и MAX (github.com/ttrroyy/MRTT).
 
@@ -1099,6 +1111,7 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
         "link": link,
         "password": password,
         "provider": str((server_access_json or {}).get("provider") or "vk"),
+        "workers": mrtt_workers(cfg),
         "connect_timeout": "2s",
     }
     if server_access_json:

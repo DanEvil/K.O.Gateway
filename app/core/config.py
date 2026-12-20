@@ -339,6 +339,9 @@ MRTT_SERVER_ACCESS = os.getenv("MRTT_SERVER_ACCESS", "").strip()
 # True — отдавать профиль MRTT и без серверного доступа: клиент возьмёт
 # привязанный на устройстве аккаунт VK/MAX.
 MRTT_CLIENT_ACCOUNT = _as_bool("MRTT_CLIENT_ACCOUNT", False)
+# Число параллельных TURN-воркеров MRTT в подписке (клиент Rawline: 1..100,
+# дефолт клиента 9).
+MRTT_WORKERS = _as_int("MRTT_WORKERS", 100)
 
 def validate() -> list[str]:
     """Возвращает список ошибок конфигурации (пустой, если всё в порядке)."""
