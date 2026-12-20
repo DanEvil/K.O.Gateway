@@ -343,6 +343,26 @@ MRTT_CLIENT_ACCOUNT = _as_bool("MRTT_CLIENT_ACCOUNT", False)
 # дефолт клиента 9).
 MRTT_WORKERS = _as_int("MRTT_WORKERS", 100)
 
+# ---------------------------------------------------------------------------
+# Mieru — прокси-протокол с шифрованием XChaCha20-Poly1305 (github.com/enfein/mieru).
+# Сервер mita на узле, клиент Rawline Android понимает нативный outbound `mieru`.
+# Stock sing-box такой тип не знает — outbound вырезается в _stock_outbound_text
+# перед `sing-box check` (как mrtt/aivpn/s3bypass).
+# ---------------------------------------------------------------------------
+MIERU_ENABLED = _as_bool("MIERU_ENABLED", False)
+MIERU_PUBLIC_HOST = os.getenv("MIERU_PUBLIC_HOST", "").strip()
+MIERU_PORT = _as_int("MIERU_PORT", 29100)
+# Дополнительные диапазоны портов через запятую: "29101-29105,29107-29108".
+# Уходят в outbound как server_ports (Rawline ждёт диапазоны вида N-M).
+MIERU_PORTS = os.getenv("MIERU_PORTS", "").strip()
+MIERU_USERNAME = os.getenv("MIERU_USERNAME", "").strip()
+MIERU_PASSWORD = os.getenv("MIERU_PASSWORD", "").strip()
+MIERU_TRANSPORT = os.getenv("MIERU_TRANSPORT", "TCP").strip().upper() or "TCP"
+# "" (дефолт клиента) или MULTIPLEXING_OFF/LOW/MIDDLE/HIGH/DEFAULT.
+MIERU_MULTIPLEXING = os.getenv("MIERU_MULTIPLEXING", "").strip().upper()
+# Base64 traffic pattern из `mita export traffic-pattern` (необязательно).
+MIERU_TRAFFIC_PATTERN = os.getenv("MIERU_TRAFFIC_PATTERN", "").strip()
+
 def validate() -> list[str]:
     """Возвращает список ошибок конфигурации (пустой, если всё в порядке)."""
     errors = []
@@ -580,5 +600,18 @@ def validate() -> list[str]:
             errors.append("MRTT_ENABLED=true, но MRTT_PUBLIC_HOST не задан")
         if not MRTT_PASSWORD:
             errors.append("MRTT_ENABLED=true, но MRTT_PASSWORD не задан")
+
+    # Mieru: при включённом канале нужны публичный хост, порт, транспорт и логин/пароль.
+    if MIERU_ENABLED:
+        if not MIERU_PUBLIC_HOST:
+            errors.append("MIERU_ENABLED=true, но MIERU_PUBLIC_HOST не задан")
+        if not (1 <= MIERU_PORT <= 65535):
+            errors.append("MIERU_PORT должен быть в диапазоне 1..65535")
+        if MIERU_TRANSPORT not in ("TCP", "UDP"):
+            errors.append("MIERU_TRANSPORT должен быть TCP или UDP")
+        if not MIERU_USERNAME:
+            errors.append("MIERU_ENABLED=true, но MIERU_USERNAME не задан")
+        if not MIERU_PASSWORD:
+            errors.append("MIERU_ENABLED=true, но MIERU_PASSWORD не задан")
 
     return errors

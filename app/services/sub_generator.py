@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import ipaddress
 import json
@@ -1121,6 +1122,117 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
     return outbound
 
 
+MIERU_TRANSPORTS = ("TCP", "UDP")
+MIERU_MULTIPLEXING_VALUES = {
+    "",
+    "MULTIPLEXING_OFF",
+    "MULTIPLEXING_LOW",
+    "MULTIPLEXING_MIDDLE",
+    "MULTIPLEXING_HIGH",
+    "MULTIPLEXING_DEFAULT",
+}
+
+
+def _mieru_port_ranges(raw: str) -> list[str]:
+    """Нормализовать порты Mieru в диапазоны ``N-M`` для ``server_ports`` Rawline.
+
+    Клиент Rawline разбирает ``server_ports`` через Sscanf("%d-%d"): одиночный
+    порт обязан быть записан как ``N-N``. Некорректные элементы пропускаются
+    с предупреждением, чтобы не сломать импорт всего профиля.
+    """
+    ranges: list[str] = []
+    for part in str(raw or "").replace(";", ",").split(","):
+        item = part.strip()
+        if not item:
+            continue
+        bits = item.split("-", 1)
+        try:
+            begin = int(bits[0].strip())
+            end = int(bits[-1].strip()) if len(bits) > 1 else begin
+        except ValueError:
+            log.warning("mieru: некорректный порт/диапазон %r — пропущен", item)
+            continue
+        if begin < 1 or end > 65535 or begin > end:
+            log.warning("mieru: порт/диапазон %r вне 1..65535 — пропущен", item)
+            continue
+        normalized = f"{begin}-{end}"
+        if normalized not in ranges:
+            ranges.append(normalized)
+    return ranges
+
+
+def _mieru_traffic_pattern(raw: str) -> str:
+    """Привести ``traffic_pattern`` к padded standard base64 (как ждёт Rawline)."""
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    padded = value + "=" * (-len(value) % 4)
+    try:
+        base64.b64decode(padded, validate=True)
+    except (ValueError, binascii.Error):
+        log.warning("mieru: MIERU_TRAFFIC_PATTERN не является base64 — поле пропущено")
+        return ""
+    return padded
+
+
+def _mieru_outbound(cfg: Any) -> dict | None:
+    """Mieru — прокси через сервер mita (github.com/enfein/mieru).
+
+    Нативный outbound ``mieru`` для RawlineCore (Android). Stock sing-box не
+    знает этого типа, поэтому outbound вырезается только на этапе
+    ``sing-box check``; клиент читает его как профиль Mieru.
+
+    Поля соответствуют Mieru.kt: ``transport`` (TCP/UDP), ``username`` и
+    ``password`` обязательны, ``server_ports`` — массив диапазонов ``N-M``,
+    ``multiplexing`` и ``traffic_pattern`` (padded base64) необязательны.
+    """
+    if not _cfg_get(cfg, "MIERU_ENABLED", False):
+        return None
+    host = str(_cfg_get(cfg, "MIERU_PUBLIC_HOST", "") or "").strip()
+    if not host or any(ch.isspace() for ch in host) or host in ("0.0.0.0", "::", "[::]"):
+        log.info("mieru: MIERU_PUBLIC_HOST не задан или невалиден — профиль не отдаётся")
+        return None
+    try:
+        port = int(_cfg_get(cfg, "MIERU_PORT", 29100))
+    except (TypeError, ValueError):
+        port = 0
+    if port < 1 or port > 65535:
+        log.warning("mieru: MIERU_PORT вне 1..65535 — профиль не отдаётся")
+        return None
+    username = str(_cfg_get(cfg, "MIERU_USERNAME", "") or "").strip()
+    password = str(_cfg_get(cfg, "MIERU_PASSWORD", "") or "").strip()
+    if not username or not password:
+        log.info("mieru: MIERU_USERNAME/MIERU_PASSWORD не заданы — профиль не отдаётся")
+        return None
+    transport = str(_cfg_get(cfg, "MIERU_TRANSPORT", "TCP") or "TCP").strip().upper()
+    if transport not in MIERU_TRANSPORTS:
+        log.warning("mieru: MIERU_TRANSPORT=%r не TCP/UDP — профиль не отдаётся", transport)
+        return None
+    outbound: dict[str, Any] = {
+        "type": "mieru",
+        "tag": "0-mieru",
+        "name": "Mieru",
+        "server": host,
+        "server_port": port,
+        "transport": transport,
+        "username": username,
+        "password": password,
+    }
+    server_ports = _mieru_port_ranges(str(_cfg_get(cfg, "MIERU_PORTS", "") or ""))
+    if server_ports:
+        outbound["server_ports"] = server_ports
+    multiplexing = str(_cfg_get(cfg, "MIERU_MULTIPLEXING", "") or "").strip().upper()
+    if multiplexing not in MIERU_MULTIPLEXING_VALUES:
+        log.warning("mieru: неизвестный MIERU_MULTIPLEXING=%r — поле пропущено", multiplexing)
+        multiplexing = ""
+    if multiplexing:
+        outbound["multiplexing"] = multiplexing
+    pattern = _mieru_traffic_pattern(str(_cfg_get(cfg, "MIERU_TRAFFIC_PATTERN", "") or ""))
+    if pattern:
+        outbound["traffic_pattern"] = pattern
+    return outbound
+
+
 def _call_bridge_ios_socks_outbound(cfg: Any) -> dict | None:
     """Локальный SOCKS5-прокси для iOS-клиента whitelist-bypass-proxy.ipa.
 
@@ -1614,7 +1726,7 @@ def build_smart_subscription(
     Приоритеты для Android (KOGateway / RawlineMobile):
       1) RU_CDN_Fast — VLESS + XHTTP (mode: packet-up) на CDN_HOST:443,
          без multiplex и tls.fragment.
-      2) MRTT + AIVPN — нативные ключи RawlineCore.aar.
+      2) MRTT + AIVPN + Mieru — нативные ключи RawlineCore.aar.
       3) S3 Bypass — fedarisha native outbound (если ключ задан).
 
     Приоритеты для iOS (K.O. Gateway на движке WDTT):
@@ -1652,11 +1764,15 @@ def build_smart_subscription(
             outbounds.append(cdn_xhttp)
             primary_tags.append("0-ru-cdn-fast")
 
-        # ---------- Android: 2-й приоритет — MRTT + AIVPN ----------
+        # ---------- Android: 2-й приоритет — MRTT + Mieru + AIVPN ----------
         mrtt = _mrtt_outbound(cfg)
         if mrtt and "mrtt" not in excluded:
             outbounds.append(mrtt)
             primary_tags.append("0-mrtt")
+        mieru = _mieru_outbound(cfg)
+        if mieru and "mieru" not in excluded:
+            outbounds.append(mieru)
+            primary_tags.append("0-mieru")
         if "aivpn" not in excluded:
             for aivpn in _aivpn_outbounds(cfg, str((user or {}).get("aivpn_uri") or "")):
                 outbounds.append(aivpn)
