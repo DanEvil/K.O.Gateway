@@ -82,7 +82,11 @@
   function detectPlatform() {
     const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
     const plat = tgPlatform();
-    if (plat === 'ios' || /iPhone|iPad|iPod/i.test(ua)) return 'ios';
+    const touch = typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 1;
+    // iPadOS в режиме «как на компьютере» шлёт Macintosh без Mobile:
+    // отличаем его по тач-поинтам, иначе кабинет предложит macOS без Happ.
+    const ipadDesktop = /Macintosh|Mac OS X/i.test(ua) && touch;
+    if (plat === 'ios' || ipadDesktop || /iPhone|iPad|iPod/i.test(ua)) return 'ios';
     if (plat === 'android' || /Android/i.test(ua)) return 'android';
     if (plat === 'tdesktop' || plat === 'macos' || plat === 'web' || plat === 'webk') {
       return isWindowsClient() ? 'windows' : 'other';

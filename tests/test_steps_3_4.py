@@ -222,6 +222,47 @@ async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
     android_data = json.loads((await subscr.handle_connect_links(android_req)).text)
     assert android_data["addsub_happ"] == ""
 
+    # iOS-приложение может не содержать «iPhone» в UA — ловим маркер iOS.
+    app_req = make_mocked_request(
+        "GET",
+        "/connect/tok/links",
+        match_info={"token": "tok"},
+        headers={"User-Agent": "RawlineIOS/1.0 (iOS)"},
+    )
+    app_data = json.loads((await subscr.handle_connect_links(app_req)).text)
+    assert app_data["addsub_happ"] == "happ://crypt5/abc"
+
+    # iPadOS с десктопным UA: страница сама передаёт platform=ios.
+    ipad_req = make_mocked_request(
+        "GET",
+        "/connect/tok/links?platform=ios",
+        match_info={"token": "tok"},
+        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"},
+    )
+    ipad_data = json.loads((await subscr.handle_connect_links(ipad_req)).text)
+    assert ipad_data["addsub_happ"] == "happ://crypt5/abc"
+
+
+async def test_connect_page_embeds_happ_for_ipados_desktop_ua(monkeypatch):
+    from aiohttp.test_utils import make_mocked_request
+    from app.web.routes import subscriptions as subscr
+
+    async def fake_crypt(url, timeout=3.5):
+        return "happ://crypt5/ipad"
+
+    monkeypatch.setattr(subscr, "_happ_crypt_link", fake_crypt)
+    req = make_mocked_request(
+        "GET",
+        "/connect/tok-iPad1",
+        match_info={"token": "tok-iPad1"},
+        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"},
+    )
+    resp = await subscr.handle_connect(req)
+    assert resp.status == 200
+    assert "happ://crypt5/ipad" in resp.text
+    assert "navigator.maxTouchPoints" in resp.text
+    assert "platform=ios" in resp.text
+
 
 def test_addsub_payload_roundtrip():
     """addsub-пейлоад: base64(url#name), без /, +, = в URL приложения."""

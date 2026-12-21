@@ -216,15 +216,11 @@ async def deeplinks(request: Request, uid: int = Depends(current_user)) -> dict:
     try:
         from app.web.routes.subscriptions import build_connect_payload
 
-        is_ios_ua = bool(
-            re.search(
-                r"iPhone|iPad|Darwin|Happ|sing-box|Streisand",
-                request.headers.get("user-agent", ""),
-                re.I,
-            )
-        )
+        # Happ-ссылка не зависит от User-Agent: на iPadOS десктопный UA
+        # (Macintosh), вебвью и Telegram могут не содержать «iPhone», а
+        # ответ кешируется на 6 часов, так что лишнего внешнего вызова нет.
         payload = await build_connect_payload(
-            token, _base_url(request), include_happ=is_ios_ua
+            token, _base_url(request), include_happ=True
         )
     except Exception:
         return out

@@ -801,7 +801,7 @@ select:disabled { opacity: .5; }
 .plan-row .btn.sm.renew:active { filter: brightness(1.08); }
 
 /* Лимит устройств */
-.devices-card { margin: 0 0 14px; padding: 14px 16px; border-radius: 16px; background: var(--card, rgba(255, 255, 255, .04)); border: 1px solid var(--border, rgba(255, 255, 255, .07)); }
+.devices-card { margin: 12px 14px; padding: 14px 16px; border-radius: 16px; background: var(--card, rgba(255, 255, 255, .04)); border: 1px solid var(--border, rgba(255, 255, 255, .07)); }
 .devices-card h3 { margin: 0 0 6px; font-size: 14.5px; font-weight: 650; }
 .devices-count { font-size: 12.5px; color: var(--text-2); }
 .devices-count b { font-size: 17px; color: var(--text); }
@@ -876,6 +876,7 @@ select:disabled { opacity: .5; }
 @media (max-width: 359px) {
   .header { padding: calc(14px + var(--safe-t)) 14px 4px; font-size: 19px; }
   .card { margin: 10px 10px; padding: 15px; border-radius: 17px; }
+  .devices-card { margin: 10px 10px; }
   .plan { flex-direction: column; align-items: flex-start; gap: 12px; }
   .plan .price { text-align: left; }
   .plan .actions { flex-direction: row; width: 100%; }
@@ -888,6 +889,7 @@ select:disabled { opacity: .5; }
   #app { max-width: 620px; }
   .header { padding: calc(24px + var(--safe-t)) 22px 8px; font-size: 26px; }
   .card { margin: 14px 18px; padding: 22px; }
+  .devices-card { margin: 14px 18px; }
   .nav {
     width: 100%;
     max-width: 620px;

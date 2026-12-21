@@ -1,12 +1,12 @@
 /* Service worker: статика из кэша, API/подписки — всегда из сети. */
-const CACHE = 'ko-gateway-v24';
+const CACHE = 'ko-gateway-v26';
 const EMERGENCY_CACHE = 'ko-emergency-v1';
 const ASSETS = [
-  '/static/style.css',
-  '/static/tv.css',
-  '/static/tv.js',
-  '/static/app.js',
-  '/static/telegram-web-app.js',
+  '/static/style.css?v=20261221a',
+  '/static/tv.css?v=20261213b',
+  '/static/tv.js?v=20261213b',
+  '/static/app.js?v=20261221a',
+  '/static/telegram-web-app.js?v=20261114',
   '/static/icon.svg'
 ];
 

@@ -1983,6 +1983,21 @@ HAPP_CRYPT_FAIL_TTL = 300
 _happ_crypt_cache: dict[str, tuple[float, str]] = {}
 
 
+def _is_ios_ua(user_agent: str) -> bool:
+    """iOS/iPadOS/Happ-совместимые клиенты по User-Agent.
+
+    iPadOS в режиме «как на компьютере» представляется как Macintosh,
+    поэтому отдельно ловим iOS-маркеры приложений и telegram-web-view.
+    """
+    return bool(
+        re.search(
+            r"iPhone|iPad|iPod|Darwin|Happ|sing-box|Streisand|RawlineIOS|\biOS\b",
+            user_agent or "",
+            re.I,
+        )
+    )
+
+
 async def _happ_crypt_link(sub_url: str, timeout: float = 3.5) -> str:
     """``happ://crypt5/<...>`` для подписки — единственный рабочий deep link Happ.
 
@@ -2064,16 +2079,9 @@ async def handle_connect(request: web.Request) -> web.Response:
     app_deep = f"rawline://addsub/{addsub}"
     # Happ не знает addsub — только crypt5. При ошибке API строка пустая,
     # и на странице остаётся кнопка копирования ссылки подписки.
-    # Ссылку шифруем только для iOS-UA: Android/Windows её не показывают,
-    # а лишний внешний запрос добавлял бы задержку в рендер.
-    is_ios_ua = bool(
-        re.search(
-            r"iPhone|iPad|Darwin|Happ|sing-box|Streisand",
-            request.headers.get("User-Agent", ""),
-            re.I,
-        )
-    )
-    happ_deep = await _happ_crypt_link(happ_url) if is_ios_ua else ""
+    # Ссылку считаем всегда (ответ кешируется на 6 ч), а показываем на iOS
+    # в JS: так iPadOS с десктопным UA тоже получает кнопку Happ.
+    happ_deep = await _happ_crypt_link(happ_url)
     # iOS: основной клиент — VK Turn Proxy из TestFlight (схема wdtt://).
     # K.O. Gateway на iPhone — сборка по приглашению, ссылка из env.
     ios_app_url = (config.APP_IOS_KOGATEWAY_URL or "").strip()
@@ -2122,7 +2130,9 @@ details.key summary::-webkit-details-marker{{display:none}}
   var token = {json.dumps(token)};
   var apkUrl = {json.dumps(APP_ANDROID_URL)};
   var ua = navigator.userAgent || '';
-  var isIOS = /iPhone|iPad|Darwin/i.test(ua);
+  var isIOS = /iPhone|iPad|iPod|Darwin/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+    (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.platform === 'ios');
   var isAndroid = /Android|Rawline|KOGateway/i.test(ua);
   var isWindows = /Windows NT|Win64|WOW64|v2rayN|Nekoray|Clash|Hiddify/i.test(ua);
   var winExe = '/download/windows/exe';
@@ -2180,7 +2190,7 @@ details.key summary::-webkit-details-marker{{display:none}}
   renderBtns(btns);
   // Платформенные ссылки WDTT подтягиваем после отрисовки: панель
   // может отвечать пару секунд, а страница уже должна быть кликабельной.
-  fetch('/connect/' + encodeURIComponent(token) + '/links', {{ headers: {{ 'Accept': 'application/json' }} }})
+  fetch('/connect/' + encodeURIComponent(token) + '/links' + (isIOS ? '?platform=ios' : ''), {{ headers: {{ 'Accept': 'application/json' }} }})
     .then(function(r) {{ return r.ok ? r.json() : null; }})
     .then(function(d) {{
       if (!d) return;
@@ -2295,15 +2305,11 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         base = f"{request.url.scheme}://{request.url.host}"
         if request.url.port and request.url.port not in (80, 443):
             base = f"{base}:{request.url.port}"
-    is_ios_ua = bool(
-        re.search(
-            r"iPhone|iPad|Darwin|Happ|sing-box|Streisand",
-            request.headers.get("User-Agent", ""),
-            re.I,
-        )
-    )
+    include_happ = _is_ios_ua(request.headers.get("User-Agent", ""))
+    if (request.query.get("platform") or "").strip().lower() == "ios":
+        include_happ = True
     return web.json_response(
-        await build_connect_payload(token, base, include_happ=is_ios_ua)
+        await build_connect_payload(token, base, include_happ=include_happ)
     )
 
 

@@ -165,6 +165,56 @@ def test_deeplinks_includes_happ_for_ios(monkeypatch):
     assert out["ios"] == "vkturnproxy://import?data=x"
 
 
+def test_deeplinks_happ_does_not_depend_on_ua(monkeypatch):
+    """Happ-ссылка уходит в кабинет даже при Macintosh/Android UA.
+
+    iPadOS в десктопном режиме и часть вебвью не содержат «iPhone» в UA;
+    кабинет сам решит, показывать ли кнопку Happ.
+    """
+    from app.web.routes import api_client, subscriptions as subscr
+
+    class _DesktopReq:
+        headers = {"user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+
+    async def customer(_uid):
+        return {"sub_token": "tok"}
+
+    captured = {}
+
+    async def fake_payload(token, base, include_happ=True):
+        captured["include_happ"] = include_happ
+        return {
+            "addsub": "rawline://addsub/x",
+            "wdtt_ios_deep": "",
+            "addsub_happ": "happ://crypt5/x",
+            "wdtt_windows_deep": "",
+            "sub_url": f"{base}/s/{token}",
+            "apk": "/x.apk",
+        }
+
+    monkeypatch.setattr(api_client, "_customer_or_404", customer)
+    monkeypatch.setattr(api_client, "_base_url", lambda _r: "https://sub.example.test")
+    monkeypatch.setattr(api_client, "_app_links", lambda _r: {"android": "", "windows": ""})
+    monkeypatch.setattr(subscr, "build_connect_payload", fake_payload)
+    out = asyncio.run(api_client.deeplinks(_DesktopReq(), 42))
+    assert captured["include_happ"] is True
+    assert out["happ"] == "happ://crypt5/x"
+
+
+def test_cabinet_detects_ipados_and_cache_busts_app_js():
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "navigator.maxTouchPoints" in js
+    assert "ipadDesktop" in js
+
+    index = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert '/static/app.js?v=20261221a' in index
+    assert '/static/style.css?v=20261221a' in index
+
+    sw = (STATIC / "sw.js").read_text(encoding="utf-8")
+    assert "ko-gateway-v26" in sw
+    assert "/static/app.js?v=20261221a" in sw
+
+
 def test_connect_page_defines_extra_buttons():
     """extra объявляется до push, иначе iOS-кнопка падала в ReferenceError."""
     page = (SRC / "routes" / "subscriptions.py").read_text(encoding="utf-8")
