@@ -163,8 +163,8 @@ body{margin:0;background:radial-gradient(700px 340px at 50% -12%,rgba(224,30,43,
 .card{background:linear-gradient(180deg,#182136,#131a2a);border:1px solid rgba(255,255,255,.07);border-radius:20px;padding:20px;margin-bottom:14px;box-shadow:0 18px 40px -26px rgba(0,0,0,.95)}
 h1{font-size:19px;letter-spacing:-.02em;margin:0 0 8px}
 p{color:#8b8b95;margin:0 0 14px;font-size:13.5px}
-a.btn{display:block;text-align:center;padding:14px 18px;border:1px solid transparent;border-radius:14px;background:linear-gradient(180deg,#ef2434,#c2141f);color:#fff;text-decoration:none;font-size:14.5px;font-weight:650;margin-bottom:10px;box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}
-a.ghost{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.12);color:#f5f5f7;font-weight:600;box-shadow:none}
+a.btn,button.btn{display:block;width:100%;font:inherit;cursor:pointer;text-align:center;padding:14px 18px;border:1px solid transparent;border-radius:14px;background:linear-gradient(180deg,#ef2434,#c2141f);color:#fff;text-decoration:none;font-size:14.5px;font-weight:650;margin-bottom:10px;box-shadow:0 12px 26px -16px rgba(224,30,43,.9)}
+a.ghost,button.ghost{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.12);color:#f5f5f7;font-weight:600;box-shadow:none}
 code{color:#ff7a84;word-break:break-all;font-size:12.5px;font-family:ui-monospace,"SF Mono",Consolas,monospace}
 .mono{margin:10px 0 0;padding:12px;border-radius:12px;background:rgba(0,0,0,.32);
 border:1px solid rgba(255,255,255,.07);word-break:break-all;font-size:11.5px;line-height:1.45}
@@ -423,6 +423,23 @@ async def download_windows_exe() -> FileResponse:
     return _binary_response(path, WINDOWS_EXE_MEDIA_TYPE, path.name)
 
 
+def _qr_data_url(text: str) -> str:
+    """PNG QR как data URL; без картинки страница остаётся рабочей."""
+    if not text:
+        return ""
+    try:
+        import qrcode
+
+        buffer = io.BytesIO()
+        qrcode.make(text, box_size=8, border=3).save(buffer, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(
+            buffer.getvalue()
+        ).decode("ascii")
+    except Exception as exc:
+        log.warning("download: QR не нарисован: %s", exc)
+        return ""
+
+
 @router.get("/download", include_in_schema=False)
 async def download_page(
     request: Request,
@@ -459,12 +476,36 @@ async def download_page(
             + '" target="_blank" rel="noopener" style="color:#ff7a84">'
             "установить TestFlight</a>. Затем вернитесь и нажмите кнопку выше.</p>"
         )
+    happ_btn = ""
+    if safe_token:
+        base = _ps_base()
+        happ_url = f"{base}/happ/{safe_token}" if base else f"/happ/{safe_token}"
+        esc_url = html.escape(happ_url, quote=True)
+        qr = _qr_data_url(happ_url)
+        qr_html = (
+            '<div style="margin:12px auto 4px;width:max-content;max-width:100%;'
+            'background:#fff;border-radius:14px;padding:10px">'
+            '<img alt="QR: Happ (XDRIVE)" src="'
+            + qr
+            + '" style="display:block;width:190px;height:190px"></div>'
+            if qr
+            else ""
+        )
+        happ_btn = (
+            '<button class="btn ghost" type="button" data-copy="'
+            + esc_url
+            + '">Happ (XDRIVE) — скопировать ссылку</button>'
+            + qr_html
+            + '<p class="apk-meta">Для Happ/Xray: импортируйте ссылку или QR '
+            "как JSON-профиль XDRIVE.</p>"
+        )
     ios_block = (
         "<p>VK Turn Proxy — клиент iPhone на движке WDTT: сервер добавляется "
         "одним нажатием, вручную ключ вставлять не нужно.</p>"
         + ios_install_btn
         + ios_testflight_note
         + ios_app_btn
+        + happ_btn
         + '<a class="btn ghost" href="__CONNECT__">Подключить на iPhone '
         "(WDTT)</a>"
     )

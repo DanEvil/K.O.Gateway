@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import copy
 import hashlib
 import ipaddress
 import json
@@ -1526,6 +1527,105 @@ def build_s3_engine_config(cfg: Any = None) -> dict | None:
     }
 
 
+S3BOOST_HAPP_REMARK = "K.O. Gateway · Happ"
+
+
+def _s3boost_config(cfg: Any = None) -> dict | None:
+    """Полный клиентский Xray-конфиг s3-boost из S3BOOST_XRAY_JSON.
+
+    Принимает обычный JSON или base64url/base64 без паддинга. Битое или
+    пустое значение молча выключает слот: подписка не должна падать из-за .env.
+    """
+    cfg = cfg or config
+    raw = str(_cfg_get(cfg, "S3BOOST_XRAY_JSON", "") or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.startswith("{"):
+            data = json.loads(raw)
+        else:
+            compact = "".join(raw.split())
+            padded = compact + "=" * (-len(compact) % 4)
+            decoded = base64.b64decode(
+                padded, altchars=b"-_", validate=True
+            ).decode("utf-8")
+            data = json.loads(decoded)
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _s3boost_vless_outbound(cfg: Any = None) -> dict | None:
+    """Достать VLESS+XDRIVE outbound из полного конфига s3-boost."""
+    data = _s3boost_config(cfg)
+    if not data:
+        return None
+    outbounds = data.get("outbounds")
+    if not isinstance(outbounds, list):
+        return None
+    for item in outbounds:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("protocol") or "").strip().lower() != "vless":
+            continue
+        stream = item.get("streamSettings")
+        if not isinstance(stream, dict):
+            continue
+        if str(stream.get("network") or "").strip().lower() != "xdrive":
+            continue
+        xdrive = stream.get("xdriveSettings")
+        if not isinstance(xdrive, dict) or not xdrive:
+            continue
+        settings = item.get("settings")
+        vnext = settings.get("vnext") if isinstance(settings, dict) else None
+        if not isinstance(vnext, list) or not vnext or not isinstance(vnext[0], dict):
+            continue
+        if not str(vnext[0].get("address") or "").strip():
+            continue
+        users = vnext[0].get("users")
+        if not isinstance(users, list) or not users or not isinstance(users[0], dict):
+            continue
+        if not str(users[0].get("id") or "").strip():
+            continue
+        return item
+    return None
+
+
+def s3boost_cache_component(cfg: Any = None) -> str:
+    """Отпечаток S3BOOST_XRAY_JSON для ключа кэша подписки.
+
+    Смена XDRIVE-конфига (порт, ключи, папка) сразу даёт новый профиль,
+    не дожидаясь TTL старой записи в Redis. Сам конфиг в ключ не попадает.
+    """
+    cfg = cfg or config
+    raw = str(_cfg_get(cfg, "S3BOOST_XRAY_JSON", "") or "").strip()
+    if not raw:
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _s3boost_android_outbound(cfg: Any = None) -> dict | None:
+    """Android: нативный outbound Rawline ``xrayvless`` (VLESS + XDRIVE + S3)."""
+    source = _s3boost_vless_outbound(cfg)
+    if not source:
+        return None
+    outbound = copy.deepcopy(source)
+    outbound["type"] = "xrayvless"
+    outbound["tag"] = "0-xdrive"
+    outbound["name"] = "XDRIVE"
+    return outbound
+
+
+def build_happ_xdrive_config(cfg: Any = None) -> dict | None:
+    """Полный Xray-конфиг s3-boost для Happ: JSON-массив с remarks."""
+    data = _s3boost_config(cfg)
+    if not data or not _s3boost_vless_outbound(cfg):
+        return None
+    payload = copy.deepcopy(data)
+    payload["remarks"] = S3BOOST_HAPP_REMARK
+    return payload
+
+
 def _cloud_gateway_outbound(cfg: Any, host: str) -> dict | None:
     """VLESS+XHTTP через облачный шлюз из белых списков (Yandex/VK Cloud).
 
@@ -1778,7 +1878,12 @@ def build_smart_subscription(
                 outbounds.append(aivpn)
                 primary_tags.append(str(aivpn["tag"]))
 
-        # ---------- Android: 3-й приоритет — S3 Bypass ----------
+        # ---------- Android: 3-й приоритет — XDRIVE / S3 Bypass ----------
+        if "xdrive" not in excluded:
+            xdrive = _s3boost_android_outbound(cfg)
+            if xdrive:
+                outbounds.append(xdrive)
+                primary_tags.append("0-xdrive")
         if "s3_bypass" not in excluded:
             s3_bypass = _s3_bypass_outbound(cfg)
             if s3_bypass:
@@ -2578,6 +2683,9 @@ class SubGenerator:
             str((user or {}).get(name) or "")
             for name in ("aivpn_uri",)
         ]
+        s3boost_component = s3boost_cache_component()
+        if s3boost_component:
+            profile_parts.append(s3boost_component)
         variant = ""
         if any(profile_parts):
             variant = hashlib.sha256("|".join(profile_parts).encode("utf-8")).hexdigest()[:10]

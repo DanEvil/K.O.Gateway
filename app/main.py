@@ -504,6 +504,37 @@ async def smart_subscription(token: str, request: Request):
     )
 
 
+@app.get("/happ/{token}", include_in_schema=False)
+async def happ_subscription(token: str, request: Request):
+    """XDRIVE (s3-boost) для Happ: JSON-массив полного Xray-конфига.
+
+    Тот же токен customer, что у /s/{token}; конфиг уже содержит VLESS +
+    XDRIVE + S3, поэтому уходит как есть в массиве с remarks. Секреты
+    (ключи бакета) не логируются и не отдаются заголовками.
+    """
+    customer = await get_customer_by_subscription_token(token)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+    from app.services.sub_generator import build_happ_xdrive_config
+
+    payload = build_happ_xdrive_config(config)
+    if not payload:
+        raise HTTPException(status_code=503, detail="XDRIVE is not configured")
+
+    devices_used, devices_max = await _subscription_device_counts(request, customer)
+    announce_text = _subscription_announce(
+        config.SITE_URL, int(customer.get("expires_at") or 0), devices_used, devices_max
+    )
+    headers = _subscription_headers(
+        config.BRAND_NAME,
+        customer.get("expires_at", 0),
+        announce=announce_text,
+        site_url=config.SITE_URL,
+    )
+    body = json.dumps([payload], ensure_ascii=False, separators=(",", ":"))
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @app.get("/vless-sub", include_in_schema=False)
 async def vless_sub_legacy(request: Request):
     """Legacy base64 vless:// subscription: /vless-sub?u=<uuid>."""

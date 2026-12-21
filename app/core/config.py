@@ -423,6 +423,11 @@ S3_POLL_INTERVAL_MS = _as_int("S3_POLL_INTERVAL_MS", 150)
 # Локальный SOCKS-порт Xray-движка в iOS PacketTunnel (outbound 0-s3-bypass).
 S3_IOS_SOCKS_PORT = _as_int("S3_IOS_SOCKS_PORT", 19002)
 
+# XDRIVE / s3-boost: полный клиентский Xray-конфиг (JSON или base64 JSON).
+# Android получает из него outbound 0-xdrive (xrayvless), Happ — JSON-массив
+# на /happ/{token}. Пустое значение — слот выключен. Секреты только в .env.
+S3BOOST_XRAY_JSON = os.getenv("S3BOOST_XRAY_JSON", "").strip()
+
 # Статические IP для hosts-резолвера: домен подписки и произвольные пары JSON.
 SUBSCRIPTION_HOST_IP = os.getenv("SUBSCRIPTION_HOST_IP", "").strip()
 DNS_STATIC_HOSTS = os.getenv("DNS_STATIC_HOSTS", "").strip()
