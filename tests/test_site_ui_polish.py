@@ -133,6 +133,38 @@ def test_deeplinks_endpoint_registered():
     assert "/api/v1/deeplinks" in paths
 
 
+def test_deeplinks_includes_happ_for_ios(monkeypatch):
+    from app.web.routes import api_client, subscriptions as subscr
+
+    class _IosReq:
+        headers = {"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"}
+
+    async def customer(_uid):
+        return {"sub_token": "tok"}
+
+    captured = {}
+
+    async def fake_payload(token, base, include_happ=True):
+        captured["include_happ"] = include_happ
+        return {
+            "addsub": "rawline://addsub/x",
+            "wdtt_ios_deep": "vkturnproxy://import?data=x",
+            "addsub_happ": "happ://crypt5/x",
+            "wdtt_windows_deep": "",
+            "sub_url": f"{base}/s/{token}",
+            "apk": "/x.apk",
+        }
+
+    monkeypatch.setattr(api_client, "_customer_or_404", customer)
+    monkeypatch.setattr(api_client, "_base_url", lambda _r: "https://sub.example.test")
+    monkeypatch.setattr(api_client, "_app_links", lambda _r: {"android": "", "windows": ""})
+    monkeypatch.setattr(subscr, "build_connect_payload", fake_payload)
+    out = asyncio.run(api_client.deeplinks(_IosReq(), 42))
+    assert captured["include_happ"] is True
+    assert out["happ"] == "happ://crypt5/x"
+    assert out["ios"] == "vkturnproxy://import?data=x"
+
+
 def test_connect_page_defines_extra_buttons():
     """extra объявляется до push, иначе iOS-кнопка падала в ReferenceError."""
     page = (SRC / "routes" / "subscriptions.py").read_text(encoding="utf-8")
