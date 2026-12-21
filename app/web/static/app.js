@@ -522,8 +522,11 @@
       connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если приложение ещё не установлено — сначала скачайте APK ниже.';
     } else if (plat === 'ios') {
       const href = deep.ios || deep.sub_url || connectUrl;
-      connectBtn = `<a class="btn" href="${esc(href)}">Подключить на iPhone (WDTT)</a>`;
-      connectNote = 'Подписка добавится в WDTT (VK Turn Proxy) автоматически. Если WDTT не открылся — нажмите кнопку ещё раз после установки.';
+      const happHref = deep.happ || '';
+      connectBtn = `
+        ${happHref ? `<a class="btn secondary" href="${esc(happHref)}">⚡ Добавить подписку в Happ</a>` : ''}
+        <a class="btn${happHref ? ' secondary' : ''}" href="${esc(href)}">Подключить на iPhone (WDTT)</a>`;
+      connectNote = 'WDTT — основной клиент для iPhone. Если он не открылся — нажмите кнопку ещё раз после установки. Happ добавляет подписку по отдельной ссылке.';
     } else if (plat === 'windows') {
       const href = deep.windows || '';
       connectBtn = `

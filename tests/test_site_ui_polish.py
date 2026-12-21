@@ -122,6 +122,7 @@ def test_cabinet_connect_is_one_tap_without_extra_tab():
     assert 'target="_blank"' not in block
     assert "deep.android" in block
     assert "deep.ios" in block
+    assert "deep.happ" in block
     assert "deep.windows" in block
 
 

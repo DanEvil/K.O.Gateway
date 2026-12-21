@@ -480,6 +480,21 @@ async def download_page(
     if safe_token:
         base = _ps_base()
         happ_url = f"{base}/happ/{safe_token}" if base else f"/happ/{safe_token}"
+        # На iPhone Happ добавляет подписку только по happ://crypt5-ссылке;
+        # API шифрования может быть недоступен — тогда остаётся копирование
+        # ссылки /happ/{token} и QR как запасной путь.
+        happ_deep = ""
+        if base:
+            from app.web.routes.subscriptions import _happ_crypt_link
+
+            happ_deep = await _happ_crypt_link(happ_url)
+        deep_btn = (
+            '<a class="btn" href="'
+            + html.escape(happ_deep, quote=True)
+            + '">⚡ Открыть подписку в Happ</a>'
+            if happ_deep.startswith("happ://")
+            else ""
+        )
         esc_url = html.escape(happ_url, quote=True)
         qr = _qr_data_url(happ_url)
         qr_html = (
@@ -492,7 +507,8 @@ async def download_page(
             else ""
         )
         happ_btn = (
-            '<button class="btn ghost" type="button" data-copy="'
+            deep_btn
+            + '<button class="btn ghost" type="button" data-copy="'
             + esc_url
             + '">Happ (XDRIVE) — скопировать ссылку</button>'
             + qr_html

@@ -197,7 +197,7 @@ def test_validate_config_checks_cleaned_profile(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# /s/{token}: заголовок X-S3-Config только для iOS
+# /s/{token}: заголовок X-S3-Config отдаётся всем платформам
 # ---------------------------------------------------------------------------
 
 
@@ -265,7 +265,7 @@ async def test_s3_config_header_roundtrips_for_ios(s3_route):
     assert fedarisha["settings"]["storage"]["accessKey"] == S3_ACCESS_KEY
 
 
-async def test_s3_config_header_is_ios_only(s3_route):
+async def test_s3_config_header_is_sent_to_all_platforms(s3_route):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://t"
     ) as client:
@@ -273,9 +273,19 @@ async def test_s3_config_header_is_ios_only(s3_route):
             "/s/tok",
             headers={"User-Agent": "KOGateway/1.0 (Android)"},
         )
+        ios = await client.get(
+            "/s/tok",
+            headers={"User-Agent": "RawlineIOS/1.0 (iPhone; iOS)"},
+        )
         windows = await client.get("/s/tok?platform=windows")
 
-    assert android.status_code == 200
-    assert android.headers.get("x-s3-config") is None
-    assert windows.status_code == 200
-    assert windows.headers.get("x-s3-config") is None
+    for response in (android, ios, windows):
+        assert response.status_code == 200
+        header = response.headers.get("x-s3-config")
+        assert header, "X-S3-Config нужен на всех платформах"
+        engine = _decode_header(header)
+        assert engine["inbounds"][0]["protocol"] == "socks"
+        fedarisha = next(
+            item for item in engine["outbounds"] if item["protocol"] == "fedarisha"
+        )
+        assert fedarisha["settings"]["storage"]["bucket"] == S3_BUCKET

@@ -2711,9 +2711,9 @@ class SubGenerator:
                         log.debug("mrtt: исключён из подписки (supervisor: %s)", state.get("last_error", "не запущен"))
             except (TypeError, ValueError, Exception):
                 pass
-        # iOS-движку Xray нужен полный конфиг, а не только флаг. Заголовок
-        # собирается на каждом запросе, поэтому кэш тела его не теряет.
-        if platform == "ios" and "s3_bypass" not in excluded and meta is not None:
+        # Полный Xray-конфиг S3-движка отдаётся заголовком X-S3-Config всем
+        # платформам; собирается на каждом запросе, поэтому кэш тела его не теряет.
+        if "s3_bypass" not in excluded and meta is not None:
             engine = build_s3_engine_config(config)
             if engine:
                 meta["s3_config"] = engine

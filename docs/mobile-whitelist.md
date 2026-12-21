@@ -239,7 +239,10 @@ YC_WARMUP_ENABLED=true
   (Xray-core fedarisha) с SOCKS-инбаундом `127.0.0.1:19002`, а профиль
   отправляет туда обычный `socks`-outbound `0-s3-bypass`. Параметры едут
   заголовком `X-S3-Config` (base64url JSON).
-- Stock-клиенты и Windows маршрут не видят; перед `sing-box check` outbound
+- Полный `X-S3-Config` теперь отдаётся на `/s/{token}` всем платформам
+  (Android, Windows, iOS), если собран S3-конфиг; не-iOS клиенты его
+  игнорируют, а iOS/PacketTunnel использует для запуска S3-движка.
+- Stock-клиенты маршрут не видят; перед `sing-box check` outbound
   вырезается по `type`.
 
 `.env` на боте:

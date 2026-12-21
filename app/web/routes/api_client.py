@@ -205,6 +205,7 @@ async def deeplinks(request: Request, uid: int = Depends(current_user)) -> dict:
     out = {
         "android": "",
         "ios": "",
+        "happ": "",
         "windows": "",
         "sub_url": "",
         "apk": _app_links(request).get("android", ""),
@@ -215,13 +216,23 @@ async def deeplinks(request: Request, uid: int = Depends(current_user)) -> dict:
     try:
         from app.web.routes.subscriptions import build_connect_payload
 
-        payload = await build_connect_payload(token, _base_url(request))
+        is_ios_ua = bool(
+            re.search(
+                r"iPhone|iPad|Darwin|Happ|sing-box|Streisand",
+                request.headers.get("user-agent", ""),
+                re.I,
+            )
+        )
+        payload = await build_connect_payload(
+            token, _base_url(request), include_happ=is_ios_ua
+        )
     except Exception:
         return out
     out.update(
         {
             "android": payload.get("addsub") or "",
             "ios": payload.get("wdtt_ios_deep") or "",
+            "happ": payload.get("addsub_happ") or "",
             "windows": payload.get("wdtt_windows_deep") or "",
             "sub_url": payload.get("sub_url") or "",
             "apk": payload.get("apk") or out["apk"],

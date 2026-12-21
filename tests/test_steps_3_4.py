@@ -147,7 +147,8 @@ async def test_connect_page_safe_and_deeplinks(monkeypatch):
     assert bad.status == 404
     text = ok.text
     assert "rawline://addsub/" in text
-    assert "happ://" not in text
+    # API Happ в тесте недоступен (conftest): deep-link не рисуется.
+    assert "happ://crypt" not in text
     assert "happ://addsub/" not in text
     assert "kogateway://import?url=" not in text
     assert "/download/apk" in text
@@ -162,6 +163,64 @@ async def test_connect_page_safe_and_deeplinks(monkeypatch):
     assert "Подключить на Android (K.O. Gateway)" in text
     assert "<script>alert" not in text
     assert "/s/abc123-XYZ_" in text
+
+
+async def test_connect_page_ios_offers_happ_when_crypt_available(monkeypatch):
+    from aiohttp.test_utils import make_mocked_request
+    from app.web.routes import subscriptions as subscr
+
+    seen = {}
+
+    async def fake_crypt(url, timeout=3.5):
+        seen["url"] = url
+        return "happ://crypt5/encoded"
+
+    monkeypatch.setattr(subscr, "_happ_crypt_link", fake_crypt)
+    req = make_mocked_request(
+        "GET",
+        "/connect/tok-iOS1",
+        match_info={"token": "tok-iOS1"},
+        headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"},
+    )
+    resp = await subscr.handle_connect(req)
+    assert resp.status == 200
+    assert "happ://crypt5/encoded" in resp.text
+    assert "⚡ Добавить подписку в Happ" in resp.text
+    assert "📲 Подключить на iPhone (WDTT)" in resp.text
+    assert seen["url"].endswith("/happ/tok-iOS1")
+
+
+async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
+    from aiohttp.test_utils import make_mocked_request
+    from app.web.routes import subscriptions as subscr
+
+    async def no_customer(_token):
+        return None
+
+    async def fake_crypt(url, timeout=3.5):
+        return "happ://crypt5/abc"
+
+    monkeypatch.setattr(subscr, "get_customer_by_subscription_token", no_customer)
+    monkeypatch.setattr(subscr, "_happ_crypt_link", fake_crypt)
+    monkeypatch.setattr(subscr, "_public_base", lambda: "https://sub.example.test")
+
+    ios_req = make_mocked_request(
+        "GET",
+        "/connect/tok/links",
+        match_info={"token": "tok"},
+        headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"},
+    )
+    ios_data = json.loads((await subscr.handle_connect_links(ios_req)).text)
+    assert ios_data["addsub_happ"] == "happ://crypt5/abc"
+
+    android_req = make_mocked_request(
+        "GET",
+        "/connect/tok/links",
+        match_info={"token": "tok"},
+        headers={"User-Agent": "KOGateway/1.0 (Android)"},
+    )
+    android_data = json.loads((await subscr.handle_connect_links(android_req)).text)
+    assert android_data["addsub_happ"] == ""
 
 
 def test_addsub_payload_roundtrip():
