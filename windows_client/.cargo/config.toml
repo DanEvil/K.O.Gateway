@@ -1,0 +1,4 @@
+# Статическая линковка CRT MSVC: KOGateway.exe не требует установленного
+# Visual C++ Redistributable (VCRUNTIME140.dll) на чистой Windows.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -25,7 +25,20 @@ jobs:
           workspaces: windows_client
 
       - name: Build
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release
+
+      - name: Verify static CRT
+        run: |
+          $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe не найден" }
+          $deps = & $dumpbin.FullName /dependents target\release\KOGateway.exe | Out-String
+          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt|ucrtbase') {
+            $deps
+            throw "KOGateway.exe зависит от динамической CRT"
+          }
 
       - name: Package
         run: |

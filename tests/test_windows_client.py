@@ -1,7 +1,9 @@
 """Windows-клиент: платформа, mixed-in, страницы подключения и загрузка файлов."""
 
 import json
+import re
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -246,3 +248,39 @@ async def test_upload_rejects_wrong_extension_and_target(monkeypatch, tmp_path):
         )
     assert wrong_ext.status_code == 400
     assert bad_target.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Сборка Windows-клиента: статическая CRT и согласованность версий
+# ---------------------------------------------------------------------------
+
+WINDOWS_CLIENT_DIR = Path(__file__).resolve().parent.parent / "windows_client"
+
+
+def test_windows_client_statically_links_crt():
+    """KOGateway.exe не должен требовать VCRUNTIME140.dll на чистой Windows."""
+    cargo_cfg = (WINDOWS_CLIENT_DIR / ".cargo" / "config.toml").read_text(encoding="utf-8")
+    build_ps1 = (WINDOWS_CLIENT_DIR / "build.ps1").read_text(encoding="utf-8")
+    workflow = (
+        WINDOWS_CLIENT_DIR.parent / ".github" / "workflows" / "windows-client.yml"
+    ).read_text(encoding="utf-8")
+
+    assert "target-feature=+crt-static" in cargo_cfg
+    assert "target-feature=+crt-static" in build_ps1
+    assert "VCRUNTIME" in build_ps1
+    assert "target-feature=+crt-static" in workflow
+    assert "Verify static CRT" in workflow
+
+
+def test_windows_client_versions_are_in_sync():
+    cargo = (WINDOWS_CLIENT_DIR / "Cargo.toml").read_text(encoding="utf-8")
+    util = (WINDOWS_CLIENT_DIR / "src" / "util.rs").read_text(encoding="utf-8")
+    iss = (WINDOWS_CLIENT_DIR / "installer" / "kogateway.iss").read_text(encoding="utf-8")
+
+    version = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.M).group(1)
+    assert f'APP_VERSION: &str = "{version}"' in util
+    assert f'USER_AGENT: &str = "KOGateway/{version} (Windows)"' in util
+    assert f'AppVersion "{version}"' in iss
+
+    build = int(re.search(r"APP_BUILD:\s*u32\s*=\s*(\d+)", util).group(1))
+    assert build >= 305
