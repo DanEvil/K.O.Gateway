@@ -201,11 +201,17 @@
           <a class="app-card" href="/download/apk" download>
             <span class="app-ico">🤖</span><span>Android</span><span class="app-sub">K.O. Gateway (.apk, ARM64)</span>
           </a>
+          <a class="app-card" href="/download/tv" download>
+            <span class="app-ico">📺</span><span>Android TV</span><span class="app-sub">K.O. Gateway (.apk, 32-бит)</span>
+          </a>
+          <a class="app-card" href="/download/windows/exe" download>
+            <span class="app-ico">🪟</span><span>Windows</span><span class="app-sub">K.O. Gateway (.exe)</span>
+          </a>
           <a class="app-card" href="/download" target="_blank" rel="noopener">
             <span class="app-ico">📲</span><span>iPhone / iPad</span><span class="app-sub">Инструкции и клиенты</span>
           </a>
         </div>
-        <p class="note">Скачать приложение можно без регистрации. Аккаунт нужен для подписки и ключей подключения.</p>
+        <p class="note">Скачать приложение для Android, Android TV и Windows можно без регистрации. Аккаунт нужен для подписки и ключей подключения.</p>
       </div>` +
       `<div class="card" style="max-width:460px;margin:14px auto 2rem">
         <h3>💳 Тарифы</h3>

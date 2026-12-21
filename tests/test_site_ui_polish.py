@@ -207,12 +207,12 @@ def test_cabinet_detects_ipados_and_cache_busts_app_js():
     assert "ipadDesktop" in js
 
     index = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert '/static/app.js?v=20261221a' in index
-    assert '/static/style.css?v=20261221a' in index
+    assert '/static/app.js?v=20261221b' in index
+    assert '/static/style.css?v=20261221b' in index
 
     sw = (STATIC / "sw.js").read_text(encoding="utf-8")
-    assert "ko-gateway-v26" in sw
-    assert "/static/app.js?v=20261221a" in sw
+    assert "ko-gateway-v27" in sw
+    assert "/static/app.js?v=20261221b" in sw
 
 
 def test_connect_page_defines_extra_buttons():
@@ -295,6 +295,20 @@ def test_download_clients_section_lists_android_tv_without_extension_in_the_name
     assert "<span>Windows</span><span class=\"app-sub\">K.O. Gateway (.exe)</span>" in block
     assert 'href="/download/tv"' in block
     assert "Android (APK)" not in block
+
+
+def test_guest_site_downloads_android_tv_and_windows_without_login():
+    """Без входа на сайте доступны Android TV, Windows и обычный Android."""
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    guest = app_js.split("function loginHtml()", 1)[1].split("function showLoginForm()", 1)[0]
+
+    assert guest.count('class="app-card"') == 4
+    assert 'href="/download/tv"' in guest
+    assert 'href="/download/windows/exe"' in guest
+    assert 'href="/download/apk"' in guest
+    assert "<span>Android TV</span><span class=\"app-sub\">K.O. Gateway (.apk, 32-бит)</span>" in guest
+    assert "<span>Windows</span><span class=\"app-sub\">K.O. Gateway (.exe)</span>" in guest
+    assert "без регистрации" in guest
 
 
 def test_download_clients_grid_holds_four_cards():
