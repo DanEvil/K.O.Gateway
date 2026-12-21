@@ -151,17 +151,16 @@ def test_android_gets_xrayvless_xdrive_outbound():
     assert "0-xdrive" in _auto(profile)["outbounds"]
 
 
-def test_android_keeps_s3_bypass_next_to_xdrive():
+def test_android_xdrive_without_s3_bypass():
     profile = _profile(
         "android",
         S3_BYPASS_ENABLED=True,
     )
     assert _outbound(profile, "0-xdrive") is not None
-    s3_bypass = _outbound(profile, "0-s3-bypass")
-    assert s3_bypass is not None and s3_bypass["type"] == "s3bypass"
+    assert _outbound(profile, "0-s3-bypass") is None
     auto = _auto(profile)["outbounds"]
     assert "0-xdrive" in auto
-    assert "0-s3-bypass" in auto
+    assert "0-s3-bypass" not in auto
 
 
 def test_xdrive_is_android_only():

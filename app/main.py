@@ -417,16 +417,6 @@ def _wdtt_link_header(link: str) -> str:
     return base64.urlsafe_b64encode(link.encode("utf-8")).decode("ascii").rstrip("=")
 
 
-def _s3_config_header(payload: dict) -> str:
-    """Xray JSON for the iOS S3 engine as base64url without padding.
-
-    The config carries bucket keys, so it travels only in the HTTPS response
-    header and is never written to logs or to the public API.
-    """
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
 @app.get("/s/{token}", include_in_schema=False)
 async def smart_subscription(token: str, request: Request):
     requested = (request.query_params.get("platform") or "").lower()
@@ -494,9 +484,6 @@ async def smart_subscription(token: str, request: Request):
     wdtt_link = str(meta.get("wdtt_link") or "").strip()
     if wdtt_link.startswith("wdtt://"):
         headers["X-WDTT-Link"] = _wdtt_link_header(wdtt_link)
-    s3_config = meta.get("s3_config")
-    if isinstance(s3_config, dict) and s3_config.get("outbounds"):
-        headers["X-S3-Config"] = _s3_config_header(s3_config)
     return Response(
         body,
         media_type="application/json",

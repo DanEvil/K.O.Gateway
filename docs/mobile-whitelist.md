@@ -233,15 +233,8 @@ YC_WARMUP_ENABLED=true
 
 - `fedarisha`-сессии живут в `<S3_PREFIX><S3_USER_ID>/sessions/<id>/`;
   на приёмнике `storage.prefix = S3_PREFIX`, а `clients[].id = S3_USER_ID`.
-- Android (KOGateway/Rawline) получает нативный outbound `s3bypass` с
-  `storage` и `tuning` — его читает RawlineCore.
-- iOS не умеет `s3bypass`: PacketTunnel поднимает `S3Core.xcframework`
-  (Xray-core fedarisha) с SOCKS-инбаундом `127.0.0.1:19002`, а профиль
-  отправляет туда обычный `socks`-outbound `0-s3-bypass`. Параметры едут
-  заголовком `X-S3-Config` (base64url JSON).
-- Полный `X-S3-Config` теперь отдаётся на `/s/{token}` всем платформам
-  (Android, Windows, iOS), если собран S3-конфиг; не-iOS клиенты его
-  игнорируют, а iOS/PacketTunnel использует для запуска S3-движка.
+- S3 Bypass (`0-s3-bypass`) убран из подписки `/s/{token}`; в Android остаётся
+  только XDRIVE (`0-xdrive`), для Happ — `/happ/{token}`.
 - Stock-клиенты маршрут не видят; перед `sing-box check` outbound
   вырезается по `type`.
 

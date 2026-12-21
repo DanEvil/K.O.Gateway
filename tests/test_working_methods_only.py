@@ -124,8 +124,8 @@ def test_android_has_mrtt_and_aivpn():
     # AIVPN добавляется только если есть aivpn_uri у пользователя
 
 
-def test_android_has_s3_and_openflux():
-    """Для Android в подписке есть S3 Bypass как третий приоритет."""
+def test_android_has_no_s3_bypass_in_subscription():
+    """S3 Bypass убран из подписки Android — остаётся только XDRIVE."""
     from app.services import sub_generator as sg
 
     cfg = _Cfg(
@@ -137,7 +137,7 @@ def test_android_has_s3_and_openflux():
     )
     profile = json.loads(sg.build_smart_subscription("android", "K.O.", cfg=cfg))
     tags = [o.get("tag", "") for o in profile["outbounds"] if isinstance(o, dict)]
-    assert "0-s3-bypass" in tags, f"S3 Bypass должен быть в подписке: {tags}"
+    assert "0-s3-bypass" not in tags, f"S3 Bypass не должен быть в подписке: {tags}"
 
 
 def test_ios_no_wdtt_no_stub():

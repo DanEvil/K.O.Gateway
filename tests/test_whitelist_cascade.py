@@ -260,7 +260,7 @@ def test_xhttp_stays_out_of_auto_select():
 # ---------------------------------------------------------------------------
 
 
-def test_s3_bypass_android_fedarisha_storage():
+def test_s3_bypass_removed_from_android_subscription():
     cfg = _Cfg(
         S3_BYPASS_ENABLED=True,
         S3_ENDPOINT="https://s3.twcstorage.ru",
@@ -273,19 +273,7 @@ def test_s3_bypass_android_fedarisha_storage():
         S3_POLL_INTERVAL_MS=150,
     )
     profile = _profile("android", cfg)
-    s3 = next(o for o in profile["outbounds"] if o.get("tag") == "0-s3-bypass")
-    assert s3["type"] == "s3bypass"
-    assert s3["name"] == "S3 Bypass"
-    storage = s3["storage"]
-    assert storage["type"] == "s3"
-    assert storage["endpoint"] == "https://s3.twcstorage.ru"
-    assert storage["bucket"] == "wdtt-bucket"
-    assert storage["accessKey"] == "access-key"
-    assert storage["secretKey"] == "secret-key"
-    assert storage["region"] == "ru-1"
-    assert storage["prefix"] == "wdtt/main/"
-    assert storage["sessionsDir"] == "sessions"
-    assert s3["tuning"]["pollIntervalMs"] == 150
+    assert not any(o.get("tag") == "0-s3-bypass" for o in profile["outbounds"])
 
 
 def test_s3_bypass_disabled_no_outbound():

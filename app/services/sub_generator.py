@@ -1878,17 +1878,12 @@ def build_smart_subscription(
                 outbounds.append(aivpn)
                 primary_tags.append(str(aivpn["tag"]))
 
-        # ---------- Android: 3-й приоритет — XDRIVE / S3 Bypass ----------
+        # ---------- Android: 3-й приоритет — XDRIVE ----------
         if "xdrive" not in excluded:
             xdrive = _s3boost_android_outbound(cfg)
             if xdrive:
                 outbounds.append(xdrive)
                 primary_tags.append("0-xdrive")
-        if "s3_bypass" not in excluded:
-            s3_bypass = _s3_bypass_outbound(cfg)
-            if s3_bypass:
-                outbounds.append(s3_bypass)
-                primary_tags.append("0-s3-bypass")
 
         # BS Entry (мобильный белый список)
         bs_entry = _bs_entry_outbound(cfg, personal_uuid)
@@ -2711,13 +2706,7 @@ class SubGenerator:
                         log.debug("mrtt: исключён из подписки (supervisor: %s)", state.get("last_error", "не запущен"))
             except (TypeError, ValueError, Exception):
                 pass
-        # Полный Xray-конфиг S3-движка отдаётся заголовком X-S3-Config всем
-        # платформам; собирается на каждом запросе, поэтому кэш тела его не теряет.
-        if "s3_bypass" not in excluded and meta is not None:
-            engine = build_s3_engine_config(config)
-            if engine:
-                meta["s3_config"] = engine
-        # Последний запрос подписки — для диагностической карточки фидбэка.
+        # S3 Bypass из подписки убран: оставлен только XDRIVE (0-xdrive / /happ).
         if self.redis is not None and user and user.get("telegram_id"):
             try:
                 await self.redis.set(

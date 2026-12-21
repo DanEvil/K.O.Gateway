@@ -79,25 +79,12 @@ def _auto(profile: dict) -> dict:
     return next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
 
 
-def test_android_gets_native_s3bypass_outbound():
+def test_android_has_no_s3bypass_outbound():
+    """S3 Bypass убран из подписки; остаётся только XDRIVE."""
     android = _profile("android")
-    outbound = _outbound(android)
-    assert outbound is not None
-    assert outbound["type"] == "s3bypass"
-    assert outbound["name"] == "S3 Bypass"
-    assert outbound["tuning"] == {"pollIntervalMs": 150}
-    storage = outbound["storage"]
-    assert storage == {
-        "type": "s3",
-        "endpoint": S3_ENDPOINT,
-        "region": "ru-1",
-        "bucket": S3_BUCKET,
-        "prefix": "wdtt/main/",
-        "sessionsDir": "sessions",
-        "accessKey": S3_ACCESS_KEY,
-        "secretKey": S3_SECRET_KEY,
-    }
-    assert "0-s3-bypass" in _auto(android)["outbounds"]
+    assert _outbound(android) is None
+    assert all(item.get("type") != "s3bypass" for item in android["outbounds"])
+    assert "0-s3-bypass" not in _auto(android)["outbounds"]
 
 
 def test_ios_has_no_native_s3bypass_outbound():
@@ -136,11 +123,11 @@ def test_s3_profile_respects_switch_and_incomplete_config():
 
 
 def test_prefix_is_user_scoped_and_normalized():
-    outbound = _outbound(_profile("android", S3_PREFIX="/wdtt-nl/", S3_USER_ID="/u42/"))
-    assert outbound["storage"]["prefix"] == "wdtt-nl/u42/"
+    storage = sg._s3_storage(_Cfg(S3_PREFIX="/wdtt-nl/", S3_USER_ID="/u42/"))
+    assert storage is not None and storage["prefix"] == "wdtt-nl/u42/"
 
-    outbound = _outbound(_profile("android", S3_PREFIX="", S3_USER_ID="main"))
-    assert outbound["storage"]["prefix"] == "main/"
+    storage = sg._s3_storage(_Cfg(S3_PREFIX="", S3_USER_ID="main"))
+    assert storage is not None and storage["prefix"] == "main/"
 
 
 def test_ios_engine_config_is_a_complete_xray_profile():
@@ -246,26 +233,7 @@ def s3_route(monkeypatch):
     return redis
 
 
-async def test_s3_config_header_roundtrips_for_ios(s3_route):
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://t"
-    ) as client:
-        response = await client.get(
-            "/s/tok",
-            headers={"User-Agent": "RawlineIOS/1.0 (iPhone; iOS)"},
-        )
-
-    assert response.status_code == 200
-    header = response.headers.get("x-s3-config")
-    assert header and header.isascii() and "=" not in header
-    engine = _decode_header(header)
-    assert engine["inbounds"][0]["protocol"] == "socks"
-    fedarisha = next(item for item in engine["outbounds"] if item["protocol"] == "fedarisha")
-    assert fedarisha["settings"]["storage"]["bucket"] == S3_BUCKET
-    assert fedarisha["settings"]["storage"]["accessKey"] == S3_ACCESS_KEY
-
-
-async def test_s3_config_header_is_sent_to_all_platforms(s3_route):
+async def test_s3_config_header_is_not_sent_to_subscription(s3_route):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://t"
     ) as client:
@@ -281,11 +249,4 @@ async def test_s3_config_header_is_sent_to_all_platforms(s3_route):
 
     for response in (android, ios, windows):
         assert response.status_code == 200
-        header = response.headers.get("x-s3-config")
-        assert header, "X-S3-Config нужен на всех платформах"
-        engine = _decode_header(header)
-        assert engine["inbounds"][0]["protocol"] == "socks"
-        fedarisha = next(
-            item for item in engine["outbounds"] if item["protocol"] == "fedarisha"
-        )
-        assert fedarisha["settings"]["storage"]["bucket"] == S3_BUCKET
+        assert response.headers.get("x-s3-config") is None
