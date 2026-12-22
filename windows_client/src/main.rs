@@ -191,7 +191,8 @@ impl App {
             }
             if !util::core_path().exists() {
                 let progress_tx = tx.clone();
-                match net::download_core(move |step| {
+                let api = util::api_base(&sub);
+                match net::download_core(&api, move |step| {
                     let _ = progress_tx.send(Msg::Progress(step.to_string()));
                 }) {
                     Ok(version) => {

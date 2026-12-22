@@ -5,10 +5,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Зеркало архива ядра на своём домене: GitHub в РФ часто отдаёт таймаут.
+const CORE_MIRROR_PATH: &str = "/download/windows/core";
+const CORE_MIRROR_NAME: &str = "sing-box-windows-amd64.zip";
+
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(40))
+        .timeout_read(Duration::from_secs(60))
         .user_agent(USER_AGENT)
         .build()
 }
@@ -128,8 +132,10 @@ pub fn fetch_subscription(sub_url: &str) -> Result<String, String> {
         .get(&url)
         .set("Accept", "application/json")
         .call()
-        .map_err(http_error)?;
-    let body = response.into_string().map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Подписка не загружена: {}", http_error(e)))?;
+    let body = response
+        .into_string()
+        .map_err(|e| format!("Подписка не загружена: {e}"))?;
     if !body.trim_start().starts_with('{') {
         let hint = body
             .lines()
@@ -157,70 +163,130 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// Downloads the official sing-box build and keeps `sing-box.exe` + `wintun.dll` next to the app.
-pub fn download_core(progress: impl Fn(&str)) -> Result<String, String> {
-    progress("Ищу свежий sing-box…");
+/// Скачивает sing-box и кладёт `sing-box.exe` (+ `wintun.dll`, если есть) в каталог ядра.
+///
+/// Сначала пробуем зеркало на своём сервере (тот же домен, что и подписка):
+/// GitHub из РФ может отваливаться по таймауту, а зеркало доступно там, где
+/// уже работает подписка. GitHub остаётся запасным источником.
+pub fn download_core(api: &str, progress: impl Fn(&str)) -> Result<String, String> {
+    let mirror_url = format!("{}{}", api.trim_end_matches('/'), CORE_MIRROR_PATH);
+    progress("Скачиваю ядро с сервера K.O. Gateway…");
+    let mirror_err = match fetch_core_archive(&mirror_url, CORE_MIRROR_NAME, "mirror", &progress) {
+        Ok(()) => return Ok("с сервера K.O. Gateway".to_string()),
+        Err(err) => err,
+    };
+
+    progress("Пробую скачать ядро с GitHub…");
+    match download_core_from_github(&progress) {
+        Ok(tag) => Ok(tag),
+        Err(github_err) => Err(format!(
+            "Ядро sing-box не скачано.\nСервер: {mirror_err}\nGitHub: {github_err}"
+        )),
+    }
+}
+
+fn download_core_from_github(progress: &impl Fn(&str)) -> Result<String, String> {
+    progress("Ищу свежий sing-box на GitHub…");
     let release_url = "https://api.github.com/repos/SagerNet/sing-box/releases/latest";
-    let body = agent()
+    let response = agent()
         .get(release_url)
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(http_error)?
+        .map_err(|e| format!("GitHub недоступен: {}", http_error(e)))?;
+    let body = response
         .into_string()
-        .map_err(|e| e.to_string())?;
-    let release: Release = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Ответ GitHub не получен: {e}"))?;
+    let release: Release =
+        serde_json::from_str(&body).map_err(|e| format!("Ответ GitHub не разобран: {e}"))?;
     let asset = release
         .assets
         .iter()
         .find(|a| a.name.contains("windows-amd64") && a.name.ends_with(".zip"))
-        .ok_or_else(|| "В релизе нет сборки windows-amd64".to_string())?;
+        .ok_or_else(|| "В релизе GitHub нет сборки windows-amd64".to_string())?;
 
+    progress("Скачиваю sing-box с GitHub…");
+    fetch_core_archive(
+        &asset.browser_download_url,
+        &asset.name,
+        &release.tag_name,
+        progress,
+    )?;
+    Ok(release.tag_name)
+}
+
+fn fetch_core_archive(
+    url: &str,
+    zip_name: &str,
+    label: &str,
+    progress: &impl Fn(&str),
+) -> Result<(), String> {
     let downloads = util::app_dir().join("downloads");
-    let _ = std::fs::create_dir_all(&downloads);
-    let zip_path = downloads.join(&asset.name);
-    progress("Скачиваю sing-box…");
-    let mut reader = agent()
-        .get(&asset.browser_download_url)
-        .call()
-        .map_err(http_error)?
-        .into_reader();
-    let mut file = std::fs::File::create(&zip_path).map_err(|e| e.to_string())?;
-    std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
-    drop(file);
+    std::fs::create_dir_all(&downloads)
+        .map_err(|e| format!("Папка загрузок недоступна: {e}"))?;
+    let zip_path = downloads.join(zip_name);
+    let part_path = downloads.join(format!("{zip_name}.part"));
 
-    progress("Распаковываю…");
-    let unpack = downloads.join(format!("unpack-{}", release.tag_name));
+    let response = agent()
+        .get(url)
+        .call()
+        .map_err(|e| format!("архив не отдан: {}", http_error(e)))?;
+    let mut reader = response.into_reader();
+    let mut file = std::fs::File::create(&part_path)
+        .map_err(|e| format!("файл не создан: {e}"))?;
+    if let Err(e) = std::io::copy(&mut reader, &mut file) {
+        drop(file);
+        let _ = std::fs::remove_file(&part_path);
+        return Err(format!("загрузка прервана: {e}"));
+    }
+    drop(file);
+    if let Err(e) = std::fs::rename(&part_path, &zip_path) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(format!("архив не сохранён: {e}"));
+    }
+
+    let unpack = downloads.join(format!("unpack-{label}"));
     let _ = std::fs::remove_dir_all(&unpack);
-    std::fs::create_dir_all(&unpack).map_err(|e| e.to_string())?;
+    progress("Распаковываю…");
+    let result = unpack_and_install(&zip_path, &unpack);
+    let _ = std::fs::remove_file(&zip_path);
+    let _ = std::fs::remove_dir_all(&unpack);
+    result
+}
+
+fn unpack_and_install(zip_path: &Path, unpack: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(unpack)
+        .map_err(|e| format!("папка распаковки недоступна: {e}"))?;
+    let zip_arg = zip_path.display().to_string().replace('\'', "''");
+    let unpack_arg = unpack.display().to_string().replace('\'', "''");
     let status = std::process::Command::new("powershell")
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             &format!(
-                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                zip_path.display(),
-                unpack.display()
+                "Expand-Archive -LiteralPath '{zip_arg}' -DestinationPath '{unpack_arg}' -Force"
             ),
         ])
         .creation_no_window()
         .status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("PowerShell не запустился: {e}"))?;
     if !status.success() {
-        return Err("Не удалось распаковать архив sing-box".to_string());
+        return Err("не удалось распаковать архив".to_string());
     }
 
-    let exe = find_file(&unpack, "sing-box.exe")
-        .ok_or_else(|| "В архиве нет sing-box.exe".to_string())?;
-    std::fs::copy(&exe, util::core_path()).map_err(|e| e.to_string())?;
-    if let Some(wintun) = find_file(&unpack, "wintun.dll") {
+    let exe = find_file(unpack, "sing-box.exe")
+        .ok_or_else(|| "в архиве нет sing-box.exe".to_string())?;
+    let target = util::core_path();
+    let tmp = target.with_extension("exe.new");
+    std::fs::copy(&exe, &tmp).map_err(|e| format!("ядро не записано: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("ядро не установлено: {e}"));
+    }
+    if let Some(wintun) = find_file(unpack, "wintun.dll") {
         let _ = std::fs::copy(wintun, util::core_dir().join("wintun.dll"));
     }
-    let _ = std::fs::remove_file(&zip_path);
-    let _ = std::fs::remove_dir_all(&unpack);
-
-    progress("Готово");
-    Ok(release.tag_name)
+    Ok(())
 }
 
 /// Готовый набор правил для rule-set: маленький бинарник, кэшируется на диск.

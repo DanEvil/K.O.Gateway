@@ -3,7 +3,7 @@
 ; Сборка: ISCC.exe installer\kogateway.iss
 
 #define AppName "K.O. Gateway"
-#define AppVersion "0.3.5"
+#define AppVersion "0.3.6"
 #define AppExe "KOGateway.exe"
 #define AppUrl "https://auth.ko-gateway.ru"
 

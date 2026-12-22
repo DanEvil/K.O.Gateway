@@ -38,6 +38,7 @@ def test_download_routes_allow_head():
     assert allowed["/download/universal"] == {"GET", "HEAD"}
     assert allowed["/download/windows"] == {"GET", "HEAD"}
     assert allowed["/download/windows/exe"] == {"GET", "HEAD"}
+    assert allowed["/download/windows/core"] == {"GET", "HEAD"}
 
 
 async def test_download_tv_apk_is_armeabi_attachment():

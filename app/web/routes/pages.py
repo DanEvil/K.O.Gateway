@@ -48,6 +48,7 @@ WINDOWS_ZIP_PATH = (
 )
 WINDOWS_EXE_PATH = WINDOWS_ZIP_PATH.with_name("KOGateway.exe")
 WINDOWS_SETUP_PATH = WINDOWS_ZIP_PATH.with_name("KOGateway-Setup.exe")
+SINGBOX_CORE_PATH = WINDOWS_ZIP_PATH.with_name("sing-box-windows-amd64.zip")
 WINDOWS_EXE_MEDIA_TYPE = "application/vnd.microsoft.portable-executable"
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _REF_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
@@ -421,6 +422,12 @@ async def download_windows_exe() -> FileResponse:
     """K.O. Gateway для Windows одним исполняемым файлом: установщик из CI."""
     path = await asyncio.to_thread(_windows_artifact)
     return _binary_response(path, WINDOWS_EXE_MEDIA_TYPE, path.name)
+
+
+@router.api_route("/download/windows/core", methods=["GET", "HEAD"], include_in_schema=False)
+async def download_windows_core() -> FileResponse:
+    """Ядро sing-box для Windows-клиента: зеркало на своём домене вместо GitHub."""
+    return _binary_response(SINGBOX_CORE_PATH, "application/zip", "sing-box-windows-amd64.zip")
 
 
 def _qr_data_url(text: str) -> str:
