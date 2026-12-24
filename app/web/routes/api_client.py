@@ -41,9 +41,14 @@ async def current_user(
     if not token:
         raise HTTPException(status_code=401, detail="Authorization required")
     uid = verify_session(token, config.TELEGRAM_TOKEN)
-    if not uid:
+    if uid is None:
         raise HTTPException(status_code=401, detail="Invalid session")
-    return uid
+    from app.services.account_identity import resolve_canonical_uid
+
+    resolved = await resolve_canonical_uid(uid)
+    if resolved is None:
+        raise HTTPException(status_code=401, detail="Invalid session")
+    return resolved
 
 
 def _redis(request: Request):

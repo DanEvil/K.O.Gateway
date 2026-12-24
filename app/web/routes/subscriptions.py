@@ -51,6 +51,7 @@ from db import (
     add_payment, get_payment, list_payments, get_plan, list_plans,
     claim_trial, release_trial, list_servers, stats, get_server, server_active_counts,
     get_referrals_count, get_site_user_by_email,
+    get_site_user_by_id, get_site_user_by_telegram_id,
     generate_referral_code, add_site_referral, get_site_referrals_count,
     get_site_user_by_referral_code,
     create_login_request, confirm_login_request, get_login_request, mark_login_request_used,
@@ -148,9 +149,54 @@ async def _prune_sessions() -> None:
     await prune_site_sessions(SESSION_MAX)
 
 
+async def _session_from_ksid(request: web.Request) -> dict | None:
+    """Кабинет SPA ходит с HMAC-cookie ksid; старые страницы ждут session_id."""
+    token = request.cookies.get("ksid")
+    if not token:
+        return None
+    from app.core.security import verify_website_session
+    from app.services.account_identity import resolve_canonical_uid
+
+    uid = verify_website_session(token, config.TELEGRAM_TOKEN)
+    if uid is None:
+        return None
+    uid = await resolve_canonical_uid(int(uid))
+    if uid is None:
+        return None
+    customer = await get_customer(uid)
+    if not customer:
+        return None
+    if uid < 0:
+        site_user = await get_site_user_by_id(-uid)
+        if not site_user:
+            return None
+        return {
+            "site_user_id": int(site_user["id"]),
+            "email": site_user.get("email"),
+            "username": site_user.get("username") or customer.get("username"),
+            "telegram_id": site_user.get("telegram_id"),
+        }
+    site_user = await get_site_user_by_telegram_id(uid)
+    if not site_user:
+        email = str(customer.get("email") or "").strip().lower()
+        if not email:
+            return None
+        site_user = await _ensure_site_user_for_customer(customer, email, None)
+    return {
+        "site_user_id": int(site_user["id"]),
+        "email": site_user.get("email") or customer.get("email"),
+        "username": site_user.get("username") or customer.get("username"),
+        "telegram_id": site_user.get("telegram_id") or uid,
+    }
+
+
 async def _get_session(request: web.Request) -> dict | None:
     sid = request.cookies.get("session_id")
-    return await get_site_session(sid) if sid else None
+    if sid:
+        session = await get_site_session(sid)
+        if session:
+            return session
+    return await _session_from_ksid(request)
 
 # ---------- пароли (site_users) ----------
 
@@ -195,7 +241,7 @@ async def _customer_password_ok(email: str, password: str) -> dict | None:
 
 
 async def _ensure_site_user_for_customer(
-    customer: dict, email: str, password: str
+    customer: dict, email: str, password: str | None
 ) -> dict:
     """Завести (или обновить) запись site_users под пароль из customers.
 
@@ -203,18 +249,32 @@ async def _ensure_site_user_for_customer(
     входа через кабинет он перезаписывается тем же значением — иначе один и
     тот же email принимал бы разные пароли на разных страницах.
     """
+    from app.services.account_identity import canonical_customer_id, reconcile_legacy_customer
+
     tg = customer.get("telegram_id")
-    tg_id = int(tg) if tg else None
+    tg_id = int(tg) if tg is not None else None
+    new_hash = _hash_password(password) if password else None
     site_user = await get_site_user_by_email(email)
     if site_user:
-        async with db_conn() as db:
-            await db.execute(
-                "UPDATE site_users SET password_hash = ? WHERE id = ?",
-                (_hash_password(password), int(site_user["id"])),
-            )
+        canonical = canonical_customer_id(site_user)
+        if site_user.get("telegram_id") is None and tg_id is not None:
+            if tg_id != canonical:
+                await reconcile_legacy_customer(
+                    site_user,
+                    email=email,
+                    password_hash=customer.get("password_hash"),
+                    source_uid=tg_id,
+                )
+                site_user = await get_site_user_by_email(email) or site_user
+        if new_hash:
+            async with db_conn() as db:
+                await db.execute(
+                    "UPDATE site_users SET password_hash = ? WHERE id = ?",
+                    (new_hash, int(site_user["id"])),
+                )
         return dict(site_user)
 
-    if tg_id:
+    if tg_id is not None:
         async with db_conn() as db:
             cur = await db.execute(
                 "SELECT * FROM site_users WHERE telegram_id = ?", (tg_id,)
@@ -222,22 +282,24 @@ async def _ensure_site_user_for_customer(
             row = await cur.fetchone()
         if row:
             site_user = dict(row)
-            async with db_conn() as db:
-                await db.execute(
-                    "UPDATE site_users SET email = ?, password_hash = ? WHERE id = ?",
-                    (email, _hash_password(password), int(site_user["id"])),
-                )
-            site_user["email"] = email
+            if new_hash:
+                async with db_conn() as db:
+                    await db.execute(
+                        "UPDATE site_users SET email = ?, password_hash = ? WHERE id = ?",
+                        (email, new_hash, int(site_user["id"])),
+                    )
+                site_user["email"] = email
             return site_user
 
     referral_code = generate_referral_code()
     username = (email.split("@")[0] or email)[:64]
+    stored_hash = new_hash or _hash_password(secrets.token_urlsafe(32))
     async with db_conn() as db:
         cur = await db.execute(
             "INSERT INTO site_users (email, username, password_hash, telegram_id, "
             "referral_code, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
             (
-                email, username, _hash_password(password), tg_id,
+                email, username, stored_hash, tg_id,
                 referral_code, int(time.time()),
             ),
         )
@@ -654,6 +716,23 @@ async def handle_login_post(request: web.Request) -> web.Response:
         if not customer:
             return web.Response(text=_page("Ошибка", "<p class='err'>Неверный email или пароль.</p><a href='/login'>Попробовать снова</a>"), content_type="text/html")
         site_user = await _ensure_site_user_for_customer(customer, email, password)
+    elif site_user:
+        customer = await _customer_by_email(email)
+        if (
+            customer is not None
+            and site_user.get("telegram_id") is None
+            and int(customer.get("telegram_id") or 0)
+            != -abs(int(site_user["id"]))
+        ):
+            from app.services.account_identity import reconcile_legacy_customer
+
+            await reconcile_legacy_customer(
+                site_user,
+                email=email,
+                password_hash=customer.get("password_hash"),
+                source_uid=int(customer["telegram_id"]),
+            )
+            site_user = await get_site_user_by_email(email) or site_user
     response = web.HTTPFound("/profile")
     await set_site_session(response, site_user)
     return response
@@ -1277,6 +1356,20 @@ def _site_webhook_rate_ok(peer: str) -> bool:
     return True
 
 
+async def _run_site_fulfillment(payment_id: str) -> None:
+    try:
+        from bot import fulfill_payment
+
+        await fulfill_payment(payment_id)
+    except Exception:
+        # Ошибка выдачи не должна блокировать повторный вебхук.
+        try:
+            _site_webhook_seen.remove(payment_id)
+        except ValueError:
+            pass
+        log.exception("site webhook: fulfillment платежа %s упал", payment_id)
+
+
 async def handle_yookassa_webhook(request: web.Request) -> web.Response:
     """Вебхук ЮKassa — триггер для fulfillment (проверяем через API).
 
@@ -1310,11 +1403,14 @@ async def handle_yookassa_webhook(request: web.Request) -> web.Response:
     _site_webhook_seen.append(payment_id)
     # перепроверяем через API и выполняем fulfillment
     try:
-        from bot import fulfill_payment
-        task = asyncio.create_task(fulfill_payment(str(payment_id)))
+        task = asyncio.create_task(_run_site_fulfillment(str(payment_id)))
         _site_webhook_tasks.add(task)
         task.add_done_callback(_site_webhook_tasks.discard)
     except Exception as e:
+        try:
+            _site_webhook_seen.remove(payment_id)
+        except ValueError:
+            pass
         log.exception("webhook: не удалось запустить fulfilment: %s", e)
     return web.Response(text="ok")
 
@@ -1526,6 +1622,23 @@ async def handle_admin(request: web.Request) -> web.Response:
     s = await stats()
     servers = await list_servers()
     counts = await server_active_counts()
+    try:
+        users = await admin_ops.list_customers_admin()
+    except Exception:
+        log.warning("admin: не удалось получить список пользователей", exc_info=True)
+        users = []
+    users_rows = "".join(
+        f"<tr><td>{u['telegram_id']}</td>"
+        f"<td>{html.escape(str(u.get('plan_id') or '—'))}</td>"
+        f"<td>{datetime.fromtimestamp(int(u.get('expires_at') or 0)).strftime('%Y-%m-%d %H:%M') if int(u.get('expires_at') or 0) else '—'}</td>"
+        f"<td>{'⏸ пауза' if u.get('is_paused') else ('✅ активна' if u.get('active') else '— истекла')}</td>"
+        f"<td>{'✅' if u.get('has_wdtt') else '—'}</td></tr>"
+        for u in users
+    ) or "<tr><td colspan='5'>—</td></tr>"
+    plan_options = "".join(
+        f"<option value='{html.escape(str(p.get('id')))}'>{html.escape(str(p.get('name') or p.get('id')))}</option>"
+        for p in PLANS
+    )
     installs_rows = "".join(
         f"<tr><td>#{i['id']}</td><td>{html.escape(i['name'])}</td><td>{html.escape(i['host'])}</td>"
         f"<td>{'⏳ выполняется' if i['status'] == 'running' else ('✅ готово' if i['status'] == 'done' else '⚠️ ошибка')}</td>"
@@ -1573,6 +1686,32 @@ async def handle_admin(request: web.Request) -> web.Response:
     <h2>🛠 Админ-панель</h2>
     <p>Всего клиентов: <b>{s['customers']}</b> | Активных: <b>{s['active']}</b></p>
     <p>Оплаченных платежей: <b>{s['paid']}</b> | Выручка: <b>{fmt_price(s['revenue'])} ₽</b></p>
+
+    <h3 id="users">👥 Пользователи и подписки</h3>
+    <table>
+      <tr><th>Telegram ID</th><th>Тариф</th><th>До</th><th>Статус</th><th>WDTT</th></tr>
+      {users_rows}
+    </table>
+    <form method="post" action="/admin/users/extend" class="card">
+      <p><b>Продлить подписку</b></p>
+      <p><input name="user_id" inputmode="numeric" placeholder="Telegram ID" required>
+         <input name="days" type="number" min="1" value="30" required> дней</p>
+      <p><button class="btn" type="submit">➕ Продлить</button></p>
+    </form>
+    <form method="post" action="/admin/users/issue" class="card">
+      <p><b>Выдать подписку</b></p>
+      <p><input name="user_id" inputmode="numeric" placeholder="Telegram ID" required>
+         <select name="plan_id">{plan_options}</select>
+         <input name="days" type="number" min="1" placeholder="дней (по тарифу)"></p>
+      <p><button class="btn" type="submit">🎁 Выдать</button></p>
+    </form>
+    <form method="post" action="/admin/users/sell" class="card">
+      <p><b>Оформить продажу подписки</b></p>
+      <p><input name="user_id" inputmode="numeric" placeholder="Telegram ID" required>
+         <select name="plan_id">{plan_options}</select></p>
+      <p><button class="btn" type="submit">💳 Продать</button></p>
+    </form>
+
     <h3>Серверы:</h3>
     <table>
       <tr><th>ID</th><th>Имя</th><th>URL</th><th>Активных клиентов</th><th>Лимит</th></tr>
@@ -1777,12 +1916,94 @@ async def handle_admin_settings_windows(request: web.Request) -> web.Response:
         log.info("site-admin tg=%s сбросил ссылку PWDTT на дефолт", tg_id)
     raise web.HTTPFound("/admin#settings")
 
+async def handle_admin_extend_subscription(request: web.Request) -> web.Response:
+    """POST /admin/users/extend — продлить подписку пользователю + синхронизировать WDTT."""
+    guard = await _admin_guard(request)
+    if not guard:
+        return await _admin_forbidden()
+    _, tg_id = guard
+    data = await request.post()
+    try:
+        user_id = int(_field(data, "user_id").strip())
+        days = int(_field(data, "days").strip())
+    except ValueError:
+        return web.Response(text=_page("Ошибка", "<p class='err'>Нужны числовой Telegram ID и число дней.</p>"), status=400)
+    if user_id == 0 or days < 1 or days > 3650:
+        return web.Response(text=_page("Ошибка", "<p class='err'>Проверьте ID и срок (1–3650 дней).</p>"), status=400)
+    try:
+        result = await admin_ops.extend_subscription(user_id, days)
+    except ValueError as exc:
+        return web.Response(text=_page("Ошибка", f"<p class='err'>{html.escape(str(exc))}</p>"), status=404)
+    except Exception as exc:
+        log.exception("site-admin: продление tg %s не удалось", user_id)
+        return web.Response(text=_page("Ошибка", f"<p class='err'>{html.escape(str(exc))}</p>"), status=502)
+    log.info("site-admin tg=%s продлил подписку tg=%s на %s дн. (до %s)", tg_id, user_id, days, result.get("expires_at"))
+    raise web.HTTPFound("/admin#users")
+
+
+async def handle_admin_issue_subscription(request: web.Request) -> web.Response:
+    """POST /admin/users/issue — выдать подписку (создать клиента и ключ WDTT)."""
+    guard = await _admin_guard(request)
+    if not guard:
+        return await _admin_forbidden()
+    _, tg_id = guard
+    data = await request.post()
+    try:
+        user_id = int(_field(data, "user_id").strip())
+    except ValueError:
+        return web.Response(text=_page("Ошибка", "<p class='err'>Нужен числовой Telegram ID.</p>"), status=400)
+    plan_id = _field(data, "plan_id").strip() or "month"
+    raw_days = _field(data, "days").strip()
+    days: int | None = None
+    if raw_days:
+        try:
+            days = int(raw_days)
+        except ValueError:
+            return web.Response(text=_page("Ошибка", "<p class='err'>Число дней должно быть целым.</p>"), status=400)
+        if days < 1 or days > 3650:
+            return web.Response(text=_page("Ошибка", "<p class='err'>Срок должен быть 1–3650 дней.</p>"), status=400)
+    try:
+        result = await admin_ops.issue_subscription(user_id, plan_id, days)
+    except ValueError as exc:
+        return web.Response(text=_page("Ошибка", f"<p class='err'>{html.escape(str(exc))}</p>"), status=400)
+    except Exception as exc:
+        log.exception("site-admin: выдача подписки tg %s не удалась", user_id)
+        return web.Response(text=_page("Ошибка", f"<p class='err'>{html.escape(str(exc))}</p>"), status=502)
+    log.info("site-admin tg=%s выдал подписку tg=%s (%s, %s дн.)", tg_id, user_id, result.get("plan_id"), result.get("days"))
+    raise web.HTTPFound("/admin#users")
+
+
+async def handle_admin_sell_subscription(request: web.Request) -> web.Response:
+    """POST /admin/users/sell — оформить продажу подписки с записью платежа."""
+    guard = await _admin_guard(request)
+    if not guard:
+        return await _admin_forbidden()
+    _, tg_id = guard
+    data = await request.post()
+    try:
+        user_id = int(_field(data, "user_id").strip())
+    except ValueError:
+        return web.Response(text=_page("Ошибка", "<p class='err'>Нужен числовой Telegram ID.</p>"), status=400)
+    plan_id = _field(data, "plan_id").strip() or "month"
+    try:
+        result = await admin_ops.sell_subscription(user_id, plan_id)
+    except ValueError as exc:
+        return web.Response(text=_page("Ошибка", f"<p class='err'>{html.escape(str(exc))}</p>"), status=400)
+    except Exception as exc:
+        log.exception("site-admin: продажа подписки tg %s не удалась", user_id)
+        return web.Response(text=_page("Ошибка", f"<p class='err'>{html.escape(str(exc))}</p>"), status=502)
+    log.info("site-admin tg=%s оформил продажу tg=%s (%s, %s ₽, платёж %s)",
+             tg_id, user_id, result.get("plan_id"), result.get("amount"), result.get("payment_id"))
+    raise web.HTTPFound("/admin#users")
+
+
 async def handle_logout(request: web.Request) -> web.Response:
     sid = request.cookies.get("session_id")
     if sid:
         await delete_site_session(sid)
     response = web.HTTPFound("/")
     response.del_cookie("session_id", path="/", secure=config.WEB_COOKIE_SECURE)
+    response.del_cookie("ksid", path="/", secure=config.WEB_COOKIE_SECURE)
     return response
 
 # ---------- вспомогательные ----------
@@ -2471,6 +2692,9 @@ def make_app() -> web.Application:
     app.router.add_post("/admin/invites/create", handle_admin_create_invite)
     app.router.add_post("/admin/invites/revoke", handle_admin_revoke_invite)
     app.router.add_post("/admin/settings/windows", handle_admin_settings_windows)
+    app.router.add_post("/admin/users/extend", handle_admin_extend_subscription)
+    app.router.add_post("/admin/users/issue", handle_admin_issue_subscription)
+    app.router.add_post("/admin/users/sell", handle_admin_sell_subscription)
     app.router.add_get("/logout", handle_logout)
     app.router.add_get("/connect/{token}/links", handle_connect_links)
     app.router.add_get("/connect/{token}", handle_connect)

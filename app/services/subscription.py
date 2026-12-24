@@ -71,12 +71,15 @@ async def grant_access(*args, **kwargs):
     )
 
 
-async def ensure_customer_profiles(customer: dict) -> dict:
+async def ensure_customer_profiles(customer: dict, *, raise_on_error: bool = False,
+                                   plan: dict | None = None) -> dict:
     """Ленивый провижининг профилей клиента при первом запросе подписки / открытии Mini App.
 
     Старые клиенты имеют только аккаунт WDTT. Если профиля на VLESS
     ещё нет — создаём его сейчас, на наименее загруженном сервере, и ни в коем
     случае не меняем expires_at (срок подписки) и платёжные данные.
+    При `raise_on_error=True` ошибка создания аккаунта WDTT пробрасывается
+    (нужно выдаче после оплаты, чтобы платёж не закрылся без доступа).
     """
     from app.core import config
     from app.db.database import (
@@ -123,16 +126,35 @@ async def ensure_customer_profiles(customer: dict) -> dict:
                 server_id = await pick_least_loaded_server_id()
             if server_id:
                 client = await get_client(server_id)
+                if plan is None:
+                    try:
+                        from app.db.database import get_plan
+                        from plans import ALL_PLANS_BY_ID
+
+                        plan_id = str(customer.get("plan_id") or "")
+                        plan = (
+                            await get_plan(plan_id)
+                            or ALL_PLANS_BY_ID.get(plan_id)
+                            or {}
+                        )
+                    except Exception:
+                        plan = {}
                 pwd = await client.add_user(
                     comment=f"tg{telegram_id}",
                     expires_at=int(customer.get("expires_at") or 0),
+                    total_gb=int((plan or {}).get("traffic_gb") or 0),
+                    max_devices=int((plan or {}).get("max_devices") or 3),
                 )
+                if not pwd:
+                    raise RuntimeError("WDTT: панель не вернула пароль пользователя")
                 await upsert_customer(
                     telegram_id, pwd, int(customer.get("expires_at") or 0),
                     customer.get("plan_id"), int(server_id),
                 )
         except Exception:
             log.warning("lazy WDTT account provisioning failed for tg %s", telegram_id, exc_info=True)
+            if raise_on_error:
+                raise
 
     updated = await get_customer(telegram_id) or customer
     if config.BS_ENTRY_ENABLED or config.RU_EXIT_ENABLED:

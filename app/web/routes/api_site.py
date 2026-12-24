@@ -28,6 +28,11 @@ from app.core.security import (
     verify_website_session,
 )
 from app.db import database as db
+from app.services.account_identity import (
+    canonical_customer_id,
+    reconcile_legacy_customer,
+    resolve_canonical_uid,
+)
 
 log = logging.getLogger(__name__)
 
@@ -189,39 +194,10 @@ async def _adopt_legacy_site_user(email: str, password: str) -> dict | None:
     ):
         return None
 
-    telegram_id = site_user.get("telegram_id")
-    customer = await _get_user_by_email(email)
-    if customer is None and telegram_id:
-        customer = await _get_user_by_telegram_id(int(telegram_id))
-
-    new_hash = hash_password(password)
-    if customer is not None:
-        async with db.conn() as conn:
-            await conn.execute(
-                "UPDATE customers SET email = ?, password_hash = ?, "
-                "is_email_verified = 1 WHERE telegram_id = ?",
-                (email, new_hash, int(customer["telegram_id"])),
-            )
-        return await _get_user_by_email(email)
-
-    async with db.conn() as conn:
-        cur = await conn.execute(
-            """
-            INSERT INTO customers
-                (telegram_id, email, password_hash, is_email_verified,
-                 expires_at, plan_id, created_at, sub_token)
-            VALUES (?, ?, ?, 1, 0, NULL, ?, ?)
-            """,
-            (
-                int(telegram_id) if telegram_id else None,
-                email,
-                new_hash,
-                int(time.time()),
-                secrets.token_urlsafe(24),
-            ),
-        )
-        new_id = cur.lastrowid
-    return await _get_user_by_id(int(new_id))
+    canonical = await reconcile_legacy_customer(
+        site_user, email=email, password_hash=hash_password(password)
+    )
+    return await _get_user_by_id(canonical)
 
 
 async def _account_has_history(user_id: int) -> bool:
@@ -347,7 +323,14 @@ async def auth_register(
 
     now = int(time.time())
     async with db.conn() as conn:
-        cur = await conn.execute(
+        max_row = await (
+            await conn.execute(
+                "SELECT COALESCE(MAX(telegram_id), 0) AS max_id FROM customers"
+            )
+        ).fetchone()
+        max_id = max(int(max_row["max_id"] or 0), 0) if max_row else 0
+        new_id = max_id + 1
+        await conn.execute(
             """
             INSERT INTO customers
                 (telegram_id, email, password_hash, is_email_verified,
@@ -355,14 +338,13 @@ async def auth_register(
             VALUES (?, ?, ?, 1, 0, NULL, ?, ?)
             """,
             (
-                None,  # telegram_id неassigned пока не привяжут TG
+                new_id,
                 email,
                 password_hash,
                 now,
                 secrets.token_urlsafe(24),
             ),
         )
-        new_id = cur.lastrowid
 
     # Реферальный бонус
     if payload.ref_code:
@@ -412,6 +394,22 @@ async def auth_login(
             status_code=401, detail="Неверный email или пароль"
         )
 
+    site_user = await _legacy_site_user(email)
+    if site_user is not None:
+        canonical = canonical_customer_id(site_user)
+        current_uid = user.get("telegram_id")
+        current_uid = int(current_uid) if current_uid is not None else None
+        if current_uid != canonical:
+            canonical = await reconcile_legacy_customer(
+                site_user,
+                email=email,
+                password_hash=user.get("password_hash"),
+                source_uid=current_uid,
+            )
+            user = await _get_user_by_id(canonical)
+            if not user:
+                raise HTTPException(status_code=401, detail="Invalid session")
+
     if redis_client is not None:
         await _clear_counter(redis_client, fail_key)
     token = create_website_session(int(user["telegram_id"]), config.TELEGRAM_TOKEN)
@@ -448,7 +446,10 @@ async def auth_me(
     if not token:
         raise HTTPException(status_code=401, detail="Authorization required")
     uid = verify_website_session(token, config.TELEGRAM_TOKEN)
-    if not uid:
+    if uid is None:
+        raise HTTPException(status_code=401, detail="Invalid session")
+    uid = await resolve_canonical_uid(uid)
+    if uid is None:
         raise HTTPException(status_code=401, detail="Invalid session")
     user = await _get_user_by_id(uid)
     if not user:

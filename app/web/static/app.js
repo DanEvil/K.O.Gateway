@@ -281,13 +281,18 @@
   async function loadMe() {
     if (!authed) return;
     try {
-      const [auth, status, ref, deep] = await Promise.all([
-        api('/api/v1/auth/me'),
-        api('/api/v1/status').catch(() => null),
+      const auth = await api('/api/v1/auth/me');
+      let status = await api('/api/v1/status').catch(() => null);
+      if (!status) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        status = await api('/api/v1/status').catch(() => null);
+      }
+      const [ref, deep] = await Promise.all([
         api('/api/v1/referrals').catch(() => null),
         api('/api/v1/deeplinks').catch(() => null),
       ]);
-      me = mergeMe(auth, status);
+      const fallbackStatus = status || (me && (me.active !== undefined || me.expires_at) ? me : {});
+      me = mergeMe(auth, fallbackStatus);
       if (ref && ref.link) me.ref_link = ref.link;
       if (deep) me.deeplinks = deep;
     } catch (e) {
@@ -719,6 +724,28 @@
       toast('Не удалось отключить устройства, попробуйте ещё раз');
       el.disabled = false;
     }
+  });
+
+  let refreshing = false;
+  async function refreshCabinet() {
+    if (!authed || isTelegramWebApp() || refreshing) return;
+    refreshing = true;
+    try {
+      await loadMe();
+      if (me) render();
+    } catch (_) {
+      // тихо: следующее событие фокуса повторит попытку
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshCabinet();
+  });
+  window.addEventListener('focus', refreshCabinet);
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) refreshCabinet();
   });
 
   document.addEventListener('DOMContentLoaded', init);

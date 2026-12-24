@@ -336,7 +336,7 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
         exp = int(customer.get("expires_at") or 0)
         plan = await get_plan(str(customer.get("plan_id") or "")) or ALL_PLANS_BY_ID.get(str(customer.get("plan_id") or "")) or {}
         result.update({
-            "active": exp > now,
+            "active": exp > now and not bool(customer.get("is_paused")),
             "expires_at": exp,
             "plan": plan,
             "is_trial": customer.get("plan_id") == "trial",
@@ -960,7 +960,28 @@ async def h_check_payment(request: web.Request) -> web.Response:
     except Exception as e:
         return web.json_response({"error": str(e)}, status=502)
     status = (yk or {}).get("status") or row.get("status") or "pending"
-    return web.json_response({"payment_id": payment_id, "status": status})
+    fulfilled = status == "fulfilled" or (row.get("status") or "") == "fulfilled"
+    if status == "succeeded":
+        from app.services.payment_fulfillment import fulfill_payment
+
+        try:
+            result = await fulfill_payment(payment_id)
+        except Exception as e:
+            return web.json_response(
+                {"payment_id": payment_id, "status": status, "error": str(e), "fulfilled": False},
+                status=502,
+            )
+        if result.get("status") in ("fulfilled", "already_fulfilled", "already_applied"):
+            fulfilled = True
+            status = "fulfilled"
+        else:
+            status = str(result.get("status") or status)
+    return web.json_response({
+        "payment_id": payment_id,
+        "status": status,
+        "fulfilled": fulfilled,
+        "granted": fulfilled,
+    })
 
 
 # ---------- настройки автопродления ----------

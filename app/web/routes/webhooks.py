@@ -65,6 +65,12 @@ def make_webhook_app(path: str, on_succeeded: OnSucceeded, check_ip: bool = True
         try:
             await on_succeeded(payment_id)
         except Exception:
+            # Не держим платёж в seen: повторный вебхук ЮKassa должен
+            # запустить выдачу заново, а не получить "уже обработан".
+            try:
+                seen.remove(payment_id)
+            except ValueError:
+                pass
             log.exception("webhook: обработка платежа %s упала", payment_id)
 
     async def handler(request: web.Request) -> web.Response:

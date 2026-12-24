@@ -2110,7 +2110,8 @@ async def stats() -> dict:
     async with conn() as db:
         customers = (await (await db.execute("SELECT COUNT(*) c FROM customers")).fetchone())["c"]
         active = (await (await db.execute(
-            "SELECT COUNT(*) c FROM customers WHERE wdtt_password IS NOT NULL AND expires_at > ?",
+            "SELECT COUNT(*) c FROM customers WHERE wdtt_password IS NOT NULL "
+            "AND expires_at > ? AND COALESCE(is_paused, 0) = 0",
             (now,),
         )).fetchone())["c"]
         paid = (await (await db.execute(

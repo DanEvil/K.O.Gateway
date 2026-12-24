@@ -78,6 +78,14 @@ async def lifespan(app: FastAPI):
     yookassa_service.configure_circuit_breaker(redis_client)
 
     await init_db()
+    # Восстановление выдач: сбросить зависшие processing и повторить
+    # оплаченные, но не выданные платежи после рестарта.
+    try:
+        from app.services.payment_fulfillment import recover_payments
+
+        await recover_payments()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("payment recovery при старте не удался: %s", exc)
     await health_checker.start()
     # MRTT-сервер (обход белых списков через TURN звонков VK/MAX).
     # Супервайзер с авторестартом: при падении процесса перезапускает с
@@ -105,6 +113,11 @@ async def lifespan(app: FastAPI):
         from app.services.ru_node_sync import sync_all
 
         return await sync_all()
+
+    async def _payment_recovery_job() -> dict:
+        from app.services.payment_fulfillment import recover_payments
+
+        return await recover_payments()
 
     scheduler = AsyncIOScheduler(timezone="UTC")
     scheduler.add_job(
@@ -177,6 +190,13 @@ async def lifespan(app: FastAPI):
         id="ru_node_sync",
         replace_existing=True,
         next_run_time=datetime.now(timezone.utc),
+    )
+    scheduler.add_job(
+        _payment_recovery_job,
+        "interval",
+        minutes=10,
+        id="payment_recovery",
+        replace_existing=True,
     )
     scheduler.start()
     app.state.scheduler = scheduler

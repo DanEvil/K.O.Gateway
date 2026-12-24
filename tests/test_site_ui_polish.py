@@ -207,12 +207,12 @@ def test_cabinet_detects_ipados_and_cache_busts_app_js():
     assert "ipadDesktop" in js
 
     index = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert '/static/app.js?v=20261221b' in index
+    assert '/static/app.js?v=20261224a' in index
     assert '/static/style.css?v=20261221b' in index
 
     sw = (STATIC / "sw.js").read_text(encoding="utf-8")
-    assert "ko-gateway-v27" in sw
-    assert "/static/app.js?v=20261221b" in sw
+    assert "ko-gateway-v28" in sw
+    assert "/static/app.js?v=20261224a" in sw
 
 
 def test_connect_page_defines_extra_buttons():

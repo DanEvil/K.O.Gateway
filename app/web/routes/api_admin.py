@@ -102,7 +102,9 @@ async def require_admin(
 
         session_uid = verify_session(authorization[7:].strip(), config.TELEGRAM_TOKEN)
         if session_uid:
-            if session_uid not in config.ADMIN_IDS:
+            from app.db.database import is_admin_cached
+
+            if session_uid not in config.ADMIN_IDS and not is_admin_cached(session_uid):
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not an admin")
             return int(session_uid)
 
@@ -120,7 +122,9 @@ async def require_admin(
     else:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="initData required")
 
-    if tg_id not in config.ADMIN_IDS:
+    from app.db.database import is_admin_cached
+
+    if tg_id not in config.ADMIN_IDS and not is_admin_cached(tg_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not an admin")
     return tg_id
 
@@ -152,6 +156,15 @@ class ProtocolToggleRequest(BaseModel):
 class ExtendRequest(BaseModel):
     days: int = Field(default=30, ge=1, le=3650)
     reset_devices: bool = True
+
+
+class IssueRequest(BaseModel):
+    plan_id: str = Field(default="month", min_length=1, max_length=64)
+    days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class SellRequest(BaseModel):
+    plan_id: str = Field(default="month", min_length=1, max_length=64)
 
 
 class NodeProvisionRequest(BaseModel):
@@ -313,29 +326,34 @@ async def get_stats(request: Request, admin_id: int = Depends(require_admin)) ->
     now = int(time.time())
     async with conn() as db:
         revenue_row = await (await db.execute(
-            "SELECT COALESCE(SUM(CAST(amount AS REAL)), 0) AS revenue FROM payments WHERE status = 'paid'"
+            "SELECT COALESCE(SUM(CAST(amount AS REAL)), 0) AS revenue FROM payments "
+            "WHERE status IN ('paid', 'fulfilled')"
         )).fetchone()
         payments_row = await (await db.execute(
             "SELECT COUNT(*) AS total, "
-            "COALESCE(SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END), 0) AS paid "
+            "COALESCE(SUM(CASE WHEN status IN ('paid', 'fulfilled') THEN 1 ELSE 0 END), 0) AS paid "
             "FROM payments"
         )).fetchone()
         trial_row = await (await db.execute(
             "SELECT COUNT(*) AS total, "
             "COALESCE(SUM(CASE WHEN EXISTS ("
-            "  SELECT 1 FROM payments p WHERE p.telegram_id = trials.telegram_id AND p.status = 'paid'"
+            "  SELECT 1 FROM payments p WHERE p.telegram_id = trials.telegram_id "
+            "  AND p.status IN ('paid', 'fulfilled')"
             ") THEN 1 ELSE 0 END), 0) AS converted "
             "FROM trials"
         )).fetchone()
         active_row = await (await db.execute(
-            "SELECT COUNT(*) AS active FROM customers WHERE expires_at > ?", (now,)
+            "SELECT COUNT(*) AS active FROM customers "
+            "WHERE expires_at > ? AND COALESCE(is_paused, 0) = 0",
+            (now,),
         )).fetchone()
         total_row = await (await db.execute("SELECT COUNT(*) AS total FROM customers")).fetchone()
         utm_rows = await (await db.execute(
             "SELECT COALESCE(NULLIF(utm_source, ''), 'direct') AS source, "
             "COUNT(*) AS users, "
             "COALESCE(SUM((SELECT SUM(CAST(p.amount AS REAL)) FROM payments p "
-            "WHERE p.telegram_id = customers.telegram_id AND p.status = 'paid')), 0) AS revenue "
+            "WHERE p.telegram_id = customers.telegram_id "
+            "AND p.status IN ('paid', 'fulfilled'))), 0) AS revenue "
             "FROM customers GROUP BY source ORDER BY revenue DESC"
         )).fetchall()
         expenses_row = await (await db.execute(
@@ -506,20 +524,17 @@ async def toggle_protocol(
 # ---------------------------------------------------------------------------
 
 async def _extend_user(user_id: int, days: int) -> dict:
-    now = int(time.time())
-    async with conn() as db:
-        row = await (await db.execute(
-            "SELECT telegram_id, expires_at FROM customers WHERE telegram_id = ?", (user_id,)
-        )).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="User not found")
-        current = int(row["expires_at"] or 0)
-        base = max(current, now)
-        new_expires = base + days * 24 * 60 * 60
-        await db.execute(
-            "UPDATE customers SET expires_at = ? WHERE telegram_id = ?", (new_expires, user_id)
-        )
-    return {"user_id": user_id, "expires_at": new_expires, "days": days}
+    import admin_ops
+
+    return await admin_ops.extend_subscription(user_id, days)
+
+
+@router.get("/users")
+async def list_users(admin_id: int = Depends(require_admin)) -> dict:
+    import admin_ops
+
+    users = await admin_ops.list_customers_admin()
+    return {"users": users, "total": len(users)}
 
 
 @router.post("/users/{user_id}/extend")
@@ -529,10 +544,51 @@ async def extend_user(
     request: Request,
     admin_id: int = Depends(require_admin),
 ) -> dict:
-    result = await _extend_user(user_id, payload.days)
+    try:
+        result = await _extend_user(user_id, payload.days)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     if payload.reset_devices:
         await _limiter(request).reset_devices(user_id)
         result["devices_reset"] = True
+    return result
+
+
+@router.post("/users/{user_id}/issue")
+async def issue_user(
+    user_id: int,
+    payload: IssueRequest,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    import admin_ops
+
+    try:
+        result = await admin_ops.issue_subscription(user_id, payload.plan_id, payload.days)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    result.pop("wdtt_password", None)
+    return result
+
+
+@router.post("/users/{user_id}/sell")
+async def sell_user(
+    user_id: int,
+    payload: SellRequest,
+    admin_id: int = Depends(require_admin),
+) -> dict:
+    import admin_ops
+
+    try:
+        result = await admin_ops.sell_subscription(user_id, payload.plan_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    result.pop("wdtt_password", None)
     return result
 
 

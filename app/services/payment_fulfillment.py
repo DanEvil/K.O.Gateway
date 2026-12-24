@@ -28,60 +28,56 @@ async def _plan(plan_id: str) -> dict:
 
 async def _update_panel(customer: dict, expires_at: int, max_devices: int | None = None,
                         total_gb: int | None = None) -> None:
-    """Best-effort обновление срока в панели WDTT (не блокирует выдачу).
+    """Синхронизирует срок и лимиты в панели WDTT; ошибки пробрасывает.
 
-    Панель пересобирает запись целиком из запроса, поэтому лимит трафика и
-    VK-хеши обязательно переносим из текущей записи — иначе update обнулит их.
-    `max_devices=None` — лимит устройств не меняем (берём текущий из панели).
-    Если ключ потерян в панели (панель сброшена) — создаём новый и сохраняем в БД.
+    Панель пересобирает запись целиком из запроса, поэтому VK-хеши переносим
+    из текущей записи. `max_devices=None` / `total_gb=None` — соответствующее
+    значение берём из панели; если лимит передан явно — заменяем устаревшее.
+    Если ключ потерян в панели — создаём новый и сохраняем в БД.
     """
+    from app.db.database import update_customer_fields
+    from bot import get_client
+
+    telegram_id = int(customer.get("telegram_id") or 0)
+    server_id = customer.get("server_id")
+    password = (customer.get("wdtt_password") or "").strip()
+    if not server_id or not password:
+        raise RuntimeError(f"WDTT: у tg {telegram_id} не настроены сервер или ключ")
+    client = await get_client(int(server_id))
     try:
-        from app.db.database import update_customer_fields
-        from bot import get_client
-
-        telegram_id = int(customer.get("telegram_id") or 0)
-        server_id = customer.get("server_id")
-        password = (customer.get("wdtt_password") or "").strip()
-        if not server_id or not password:
-            return
-        client = await get_client(int(server_id))
-        try:
-            info = await client.get_user_info(password)
-            # Новый ключ без явного лимита выпускаем на дефолт панели (3).
+        info = await client.get_user_info(password)
+        if info is None:
+            # Ключ потерян в панели: выпускаем новый, чтобы клиент не остался без доступа.
             limit = int(max_devices) if max_devices is not None else 3
-            if info is None:
-                # Ключ потерян в панели: выпускаем новый, чтобы клиент не
-                # остался без доступа после оплаты.
-                new_password = await client.add_user(
-                    comment=f"tg{telegram_id}",
-                    expires_at=int(expires_at),
-                    total_gb=int(total_gb or 0),
-                    max_devices=limit,
-                )
-                if new_password:
-                    await update_customer_fields(telegram_id, wdtt_password=new_password)
-                    try:
-                        from bot import _ensure_vk_hash
-
-                        await _ensure_vk_hash(client, new_password, server_id=int(server_id))
-                    except Exception:
-                        log.warning("fulfillment: VK-хеши не созданы для tg %s", telegram_id)
-                return
-            if max_devices is None:
-                limit = int(info.get("max_devices") or 3)
-            await client.update_user(
-                old_password=password,
+            new_password = await client.add_user(
+                comment=f"tg{telegram_id}",
                 expires_at=int(expires_at),
-                total_gb=int(info.get("total_gb") or 0),
-                max_devices=int(limit),
-                vk_hash=str(info.get("vk_hash") or ""),
+                total_gb=int(total_gb) if total_gb is not None else 0,
+                max_devices=limit,
             )
-        finally:
-            close = getattr(client, "close", None)
-            if close:
-                await close()
-    except Exception as exc:
-        log.warning("fulfillment: панель не обновлена для tg %s: %s", customer.get("telegram_id"), exc)
+            if not new_password:
+                raise RuntimeError("WDTT: панель не вернула пароль нового пользователя")
+            await update_customer_fields(telegram_id, wdtt_password=new_password)
+            try:
+                from bot import _ensure_vk_hash
+
+                await _ensure_vk_hash(client, new_password, server_id=int(server_id))
+            except Exception:
+                log.warning("fulfillment: VK-хеши не созданы для tg %s", telegram_id)
+            return
+        limit = int(max_devices) if max_devices is not None else int(info.get("max_devices") or 3)
+        traffic = int(total_gb) if total_gb is not None else int(info.get("total_gb") or 0)
+        await client.update_user(
+            old_password=password,
+            expires_at=int(expires_at),
+            total_gb=traffic,
+            max_devices=limit,
+            vk_hash=str(info.get("vk_hash") or ""),
+        )
+    finally:
+        close = getattr(client, "close", None)
+        if close:
+            await close()
 
 
 async def _reward_referrer(telegram_id: int) -> None:
@@ -108,7 +104,10 @@ async def _reward_referrer(telegram_id: int) -> None:
     await mark_referral_rewarded(telegram_id)
     # Панель: продлеваем ключ пригласившего (иначе бонус виден только в БД).
     # Лимит устройств не трогаем — панель отдаёт текущий из своей записи.
-    await _update_panel(referrer, new_expires)
+    try:
+        await _update_panel(referrer, new_expires)
+    except Exception as exc:
+        log.warning("fulfillment: реферальный бонус tg %s не синхронизирован: %s", referrer_id, exc)
 
 
 async def fulfill_payment(payment_id: str) -> dict[str, Any]:
@@ -135,6 +134,11 @@ async def fulfill_payment(payment_id: str) -> dict[str, Any]:
         await set_payment_status(payment_id, str(remote.get("status") or "pending"))
         return {"payment_id": payment_id, "status": remote.get("status")}
 
+    # Деньги получены: фиксируем 'paid' до синхронизации панели, чтобы при
+    # сбое WDTT платёж остался в очереди восстановления (paid -> fulfilled).
+    await set_payment_status(
+        payment_id, "paid", paid_at=int(remote.get("paid_at") or time.time())
+    )
     metadata = remote.get("metadata") or {}
     telegram_id = int(metadata.get("telegram_id") or (payment or {}).get("telegram_id") or 0)
     if not telegram_id:
@@ -180,10 +184,24 @@ async def fulfill_payment(payment_id: str) -> dict[str, Any]:
     )
     # Ленивый провижининг панели: если у клиента ещё нет аккаунта WDTT
     # (первая покупка), ensure_customer_profiles создаст его с target-сроком.
+    # При ошибке панели платёж НЕ помечается fulfilled — повтор подхватит выдачу.
     from app.services.subscription import ensure_customer_profiles
 
-    customer = await ensure_customer_profiles(await get_customer(telegram_id) or customer)
-    await _update_panel(customer, target, int(plan.get("max_devices") or 3))
+    try:
+        customer = await ensure_customer_profiles(
+            await get_customer(telegram_id) or customer,
+            raise_on_error=True,
+            plan=plan,
+        )
+        await _update_panel(
+            customer,
+            target,
+            int(plan.get("max_devices") or 3),
+            int(plan.get("traffic_gb") or 0),
+        )
+    except Exception:
+        await finish_fulfillment(payment_id, False)
+        raise
     await finish_fulfillment(payment_id, True)
     await set_payment_status(
         payment_id, "fulfilled", paid_at=int(remote.get("paid_at") or now)
@@ -191,3 +209,35 @@ async def fulfill_payment(payment_id: str) -> dict[str, Any]:
     await _reward_referrer(telegram_id)
     log.info("fulfillment: tg %s, план %s, до %s", telegram_id, plan_id, target)
     return {"payment_id": payment_id, "status": "fulfilled", "expires_at": target}
+
+
+async def recover_payments(max_age_days: int = 7) -> dict[str, Any]:
+    """Старт/периодическое восстановление: сбросить зависшие processing и
+    повторить выдачу по оплаченным, но не выданным платежам."""
+    from app.db.database import get_pending_payments, reset_stale_fulfillments
+
+    reset = await reset_stale_fulfillments()
+    fulfilled: list[str] = []
+    failed: list[str] = []
+    checked = 0
+    for row in await get_pending_payments(max_age_days=max_age_days):
+        status = str(row.get("status") or "")
+        if status not in ("paid", "pending"):
+            continue
+        payment_id = str(row.get("payment_id") or "")
+        if not payment_id:
+            continue
+        checked += 1
+        try:
+            result = await fulfill_payment(payment_id)
+            if result.get("status") in ("fulfilled", "already_fulfilled", "already_applied"):
+                fulfilled.append(payment_id)
+        except Exception as exc:
+            log.warning("fulfillment recovery: платёж %s не выдан: %s", payment_id, exc)
+            failed.append(payment_id)
+    if reset or fulfilled or failed:
+        log.info(
+            "fulfillment recovery: reset=%s checked=%s fulfilled=%s failed=%s",
+            reset, checked, fulfilled, failed,
+        )
+    return {"reset": reset, "checked": checked, "fulfilled": fulfilled, "failed": failed}

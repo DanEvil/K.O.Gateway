@@ -371,9 +371,14 @@ async def _session_sub_token(request: Request | None) -> str:
     except Exception:
         log.exception("download: сессию Mini App проверить не удалось")
         return ""
-    if not uid:
+    if uid is None:
         return ""
-    return await _customer_sub_token(int(uid))
+    from app.services.account_identity import resolve_canonical_uid
+
+    resolved = await resolve_canonical_uid(int(uid))
+    if resolved is None:
+        return ""
+    return await _customer_sub_token(int(resolved))
 
 
 
