@@ -344,18 +344,21 @@ class HealthChecker:
         egress_ms = 0
         error = ""
         port_ok = False
-        configured = True
 
         try:
             if protocol == "mrtt":
                 # MRTT — DTLS/UDP процесс, управляемый супервайзером.
                 # Простая проверка UDP-порта не говорит о работоспособности,
-                # поэтому читаем статус супервайзера из Redis.
+                # поэтому читаем статус супервайзера из Redis. Отсутствие
+                # статуса, битый JSON или running=false — это провал проверки,
+                # который должен копить failures и отключать протокол.
                 if self.redis is not None:
                     try:
                         raw = await self.redis.get("health:mrtt:supervisor")
                         if raw:
                             state = json.loads(raw)
+                            if not isinstance(state, dict):
+                                raise ValueError("статус не является объектом")
                             running = bool(state.get("running"))
                             port_ok = running
                             error = state.get("last_error", "") if not running else ""
@@ -363,12 +366,10 @@ class HealthChecker:
                             if state.get("pid"):
                                 latency = 1  # процесс жив, не замеряем UDP RTT
                         else:
-                            configured = False
                             error = "супервайзер MRTT не предоставил статус"
                     except (TypeError, ValueError) as exc:
                         error = f"некорректный статус супервайзера: {exc}"
                 else:
-                    configured = False
                     error = "Redis недоступен"
             elif kind == "tcp":
                 latency = await self._tcp_probe(host, port)
@@ -380,7 +381,9 @@ class HealthChecker:
             error = f"{host}:{port}: {exc}"
 
         egress_ok = False
-        if configured:
+        # Для MRTT без живого супервайзера egress-проба не имеет смысла:
+        # статус уже down, а failures должны копиться для отключения.
+        if protocol != "mrtt" or port_ok:
             try:
                 if self.session is None:
                     await self.start()
@@ -396,9 +399,7 @@ class HealthChecker:
             except Exception as exc:
                 error = error or f"gstatic: {exc}"
 
-        if not configured:
-            status = "down"
-        elif port_ok and egress_ok:
+        if port_ok and egress_ok:
             status = "online" if max(latency, egress_ms) < 500 else "degraded"
         elif port_ok:
             status = "degraded"
@@ -418,8 +419,6 @@ class HealthChecker:
         await self.redis.set(
             f"proto_health:{node_id}:{protocol}", json.dumps(result), ex=300
         )
-        if not configured:
-            return result
 
         failure_key = f"proto_failures:{node_id}:{protocol}"
         if status == "down":

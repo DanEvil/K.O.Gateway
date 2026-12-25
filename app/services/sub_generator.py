@@ -2478,6 +2478,28 @@ class SubGenerator:
             return ""
         return raw.decode() if isinstance(raw, bytes) else str(raw)
 
+    async def mrtt_supervisor_unavailable(self) -> bool:
+        """True, если MRTT включён, но живой супервайзер не подтверждён."""
+        if not bool(getattr(config, "MRTT_ENABLED", False)):
+            return False
+        if self.redis is None:
+            return True
+        try:
+            raw = await self.redis.get("health:mrtt:supervisor")
+        except Exception:
+            return True
+        if not raw:
+            return True
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        try:
+            state = json.loads(raw)
+        except (TypeError, ValueError):
+            return True
+        if not isinstance(state, dict):
+            return True
+        return not bool(state.get("running"))
+
     async def disabled_protocols(self) -> set[str]:
         """Протоколы: отключённые health-checker'ом или вручную админом."""
         if self.redis is None:
@@ -2694,18 +2716,15 @@ class SubGenerator:
         excluded = await self.disabled_protocols()
         # МРТТ сломан — не отдаём канал, который не подключится.
         # Супервайзер пишет статус в health:mrtt:supervisor и добавляет "mrtt"
-        # в protocols:disabled после 3 неудач, но мы проверяем здесь же, чтобы
-        # не ждать трёх циклов health-check (3 минуты).
-        if self.redis is not None and config.MRTT_ENABLED:
-            try:
-                raw = await self.redis.get("health:mrtt:supervisor")
-                if raw:
-                    state = json.loads(raw)
-                    if not state.get("running"):
-                        excluded.add("mrtt")
-                        log.debug("mrtt: исключён из подписки (supervisor: %s)", state.get("last_error", "не запущен"))
-            except (TypeError, ValueError, Exception):
-                pass
+        # в protocols:disabled после 3 неудач, но исключаем сразу, не дожидаясь
+        # трёх циклов health-check (3 минуты). Нет статуса / битый JSON /
+        # running=false — канал мёртв.
+        if await self.mrtt_supervisor_unavailable():
+            excluded.add("mrtt")
+            log.debug("mrtt: исключён из подписки — супервайзер не подтвердил запуск")
+        # Кэш не должен отдавать профиль с уже исключённым MRTT.
+        if "mrtt" in excluded:
+            cache_key += ":mrtt-off"
         # S3 Bypass из подписки убран: оставлен только XDRIVE (0-xdrive / /happ).
         if self.redis is not None and user and user.get("telegram_id"):
             try:
