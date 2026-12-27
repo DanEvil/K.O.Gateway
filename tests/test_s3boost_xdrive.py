@@ -369,35 +369,35 @@ def _download_html(token: str) -> str:
     return response.body.decode("utf-8")
 
 
-def test_download_ios_block_has_happ_button_qr_and_copy():
+def test_download_ios_block_has_no_happ_qr_or_copy():
     html = _download_html("abc123def456")
-    assert "Happ (XDRIVE)" in html
-    assert "/happ/abc123def456" in html
-    assert "data-copy=" in html
-    assert "data:image/png;base64," in html
+    assert "Happ" not in html
+    assert "/happ/abc123def456" not in html
     assert "happ://" not in html
-    # Старые iOS-кнопки WDTT остаются на месте.
+    assert "data-copy=" not in html
+    assert "data:image/png;base64," not in html
+    # VK Turn Proxy / кнопка подключения остаются на месте.
+    assert "VK Turn Proxy" in html
     assert 'href="/connect/abc123def456"' in html
 
 
-def test_download_ios_block_opens_happ_crypt_link_when_available(monkeypatch):
+def test_download_ios_block_never_calls_happ_crypt(monkeypatch):
     from app.web.routes import subscriptions as subscr
 
-    seen = {}
+    seen = []
 
     async def fake_crypt(url, timeout=3.5):
-        seen["url"] = url
+        seen.append(url)
         return "happ://crypt5/abc"
 
     monkeypatch.setattr(subscr, "_happ_crypt_link", fake_crypt)
     monkeypatch.setattr(pages, "_ps_base", lambda: "https://app.ko-gateway.ru")
     html = _download_html("abc123def456")
-    assert 'href="happ://crypt5/abc"' in html
-    assert "Открыть подписку в Happ" in html
-    assert "/happ/abc123def456" in html
-    assert "data-copy=" in html
-    assert "data:image/png;base64," in html
-    assert seen["url"] == "https://app.ko-gateway.ru/happ/abc123def456"
+    assert seen == []
+    assert "Happ" not in html
+    assert "happ://" not in html
+    assert "/happ/" not in html
+    assert 'href="/connect/abc123def456"' in html
 
 
 def test_download_without_token_has_no_happ_link():

@@ -122,8 +122,16 @@ def test_cabinet_connect_is_one_tap_without_extra_tab():
     assert 'target="_blank"' not in block
     assert "deep.android" in block
     assert "deep.ios" in block
-    assert "deep.happ" in block
+    assert "deep.happ" not in block
     assert "deep.windows" in block
+    ios_block = block.split("} else if (plat === 'ios') {", 1)[1].split(
+        "} else if (plat === 'windows')", 1
+    )[0]
+    assert "Happ" not in ios_block
+    assert "happ" not in ios_block.lower()
+    assert "deep.ios" in ios_block
+    assert "deep.sub_url" not in ios_block
+    assert "connectUrl" in ios_block
 
 
 def test_deeplinks_endpoint_registered():
@@ -207,12 +215,12 @@ def test_cabinet_detects_ipados_and_cache_busts_app_js():
     assert "ipadDesktop" in js
 
     index = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert '/static/app.js?v=20261224a' in index
+    assert '/static/app.js?v=20261227a' in index
     assert '/static/style.css?v=20261221b' in index
 
     sw = (STATIC / "sw.js").read_text(encoding="utf-8")
-    assert "ko-gateway-v28" in sw
-    assert "/static/app.js?v=20261224a" in sw
+    assert "ko-gateway-v29" in sw
+    assert "/static/app.js?v=20261227a" in sw
 
 
 def test_connect_page_defines_extra_buttons():

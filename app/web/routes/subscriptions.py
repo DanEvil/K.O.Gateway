@@ -2275,7 +2275,7 @@ async def handle_connect(request: web.Request) -> web.Response:
     Определяет устройство по User-Agent на клиенте и делает авторедирект
     в deep-link, который добавляет подписку одним тапом:
     Android -> rawline://addsub/<base64(url#name)> (K.O. Gateway),
-    iPhone/iPad -> Happ (happ://crypt5) и WDTT (K.O. Gateway / VK Turn Proxy).
+    iPhone/iPad -> vkturnproxy://import (VK Turn Proxy / WDTT).
     Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
     """
     from urllib.parse import quote
@@ -2291,18 +2291,12 @@ async def handle_connect(request: web.Request) -> web.Response:
         if request.url.port and request.url.port not in (80, 443):
             base = f"{base}:{request.url.port}"
     sub_url = f"{base}/s/{token_q}"
-    happ_url = f"{base}/happ/{token_q}"
     connect_url = f"{base}/connect/{token_q}"
     brand = html.escape(BRAND or "K.O. Gateway")
     sub_esc = html.escape(sub_url)
     profile_name = f"K.O. Gateway {token[:6]}"
     addsub = _addsub_payload(sub_url, profile_name)
     app_deep = f"rawline://addsub/{addsub}"
-    # Happ не знает addsub — только crypt5. При ошибке API строка пустая,
-    # и на странице остаётся кнопка копирования ссылки подписки.
-    # Ссылку считаем всегда (ответ кешируется на 6 ч), а показываем на iOS
-    # в JS: так iPadOS с десктопным UA тоже получает кнопку Happ.
-    happ_deep = await _happ_crypt_link(happ_url)
     # iOS: основной клиент — VK Turn Proxy из TestFlight (схема wdtt://).
     # K.O. Gateway на iPhone — сборка по приглашению, ссылка из env.
     ios_app_url = (config.APP_IOS_KOGATEWAY_URL or "").strip()
@@ -2339,7 +2333,7 @@ details.key summary::-webkit-details-marker{{display:none}}
 </style></head><body>
 <div class="card">
 <h1>⚡ Подключение в 1 клик</h1>
-<p class="sub" id="suburl">{sub_esc}</p>
+<p class="sub" id="suburl" style="display:none">{sub_esc}</p>
 <div id="btns"></div>
 <p class="note">⚠️ Вход в VK обязателен до подключения: VK отключил анонимный вход в звонки. На iOS — <b>Settings → VK Account Auth → «Use VK account (cookie) auth» → «Log in to VK…»</b> (Session должна стать Active), на Android — <b>«Лаборатория аккаунтов» → «Привязать аккаунт VK»</b>, в K.O. Gateway на Windows — кнопка VK в левом меню («Режим: cookies»). Без этого WDTT покажет «anonymous calls are disabled» или «ссылка недействительна». После входа импортируйте ключ заново.</p>
 <p class="note">Открываем приложение автоматически и сразу добавляем подписку. Если браузер спросит разрешение — подтвердите. Все оплаченные дни сохраняются; ниже есть запасные кнопки.</p>
@@ -2358,21 +2352,21 @@ details.key summary::-webkit-details-marker{{display:none}}
   var isWindows = /Windows NT|Win64|WOW64|v2rayN|Nekoray|Clash|Hiddify/i.test(ua);
   var winExe = '/download/windows/exe';
   var appDeep = {json.dumps(app_deep)};
-  var happDeep = {json.dumps(happ_deep)};
   var iosApp = {json.dumps(ios_app_url)};
-  // iOS: клиент по умолчанию — WDTT (VK Turn Proxy). Ссылку ждём из /links:
+  // iOS: клиент по умолчанию — VK Turn Proxy. Ссылку ждём из /links:
   // панель отдаёт готовый payload, и только он добавляет сервер одним тапом.
   var deep = (isWindows || isIOS) ? '' : appDeep;
-  var hasHapp = happDeep.indexOf('happ://') === 0;
+  if (!isIOS) {{
+    var subEl = document.getElementById('suburl');
+    if (subEl) subEl.style.display = 'block';
+  }}
   var btns = [];
   if (isAndroid) {{
     btns.push(['Подключить на Android (K.O. Gateway)', appDeep, 'primary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
   }} else if (isIOS) {{
-    if (hasHapp) btns.push(['⚡ Добавить подписку в Happ', happDeep, 'secondary']);
     if (iosApp) btns.push(['📲 K.O. Gateway для iOS', iosApp, 'secondary']);
-    btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
-    btns.push(['Подключение идёт через WDTT: кнопка ниже добавляет сервер в приложение одним тапом.', '', 'note']);
+    btns.push(['Подключение через VK Turn Proxy: сервер добавится одним нажатием. Если приложение не открылось — установите его из TestFlight и повторите.', '', 'note']);
   }} else if (isWindows) {{
     btns.push(['🪟 Скачать K.O. Gateway для Windows (.exe)', winExe, 'primary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
@@ -2421,7 +2415,6 @@ details.key summary::-webkit-details-marker{{display:none}}
         // одним тапом, ключ вручную не копируют.
         if (d.wdtt_ios_deep) extra.push(['📲 Подключить на iPhone (WDTT)', d.wdtt_ios_deep, 'primary']);
         else extra.push(['Сервер ещё готовится: обновите страницу через минуту.', '', 'note']);
-        if (d.addsub_happ && !hasHapp) extra.push(['⚡ Добавить подписку в Happ', d.addsub_happ, 'secondary']);
         if (d.ios_kogateway) extra.push(['📲 K.O. Gateway для iOS', d.ios_kogateway, 'secondary']);
       }}
       if (extra.length) renderBtns(isIOS ? extra.concat(btns) : btns.concat(extra));
@@ -2441,7 +2434,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     var box = document.createElement('p');
     box.id = 'ios-hint';
     box.style.cssText = 'font-size:12px;color:#ffb4b9;margin:14px 0 0;text-align:center;line-height:1.5';
-    box.textContent = 'WDTT не открылся. Обновите страницу и нажмите кнопку ещё раз.';
+    box.textContent = 'VK Turn Proxy не открылся. Установите приложение из TestFlight и нажмите кнопку ещё раз.';
     var host = document.getElementById('btns');
     if (host && host.parentNode) host.parentNode.insertBefore(box, host.nextSibling);
   }}
@@ -2526,11 +2519,10 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         base = f"{request.url.scheme}://{request.url.host}"
         if request.url.port and request.url.port not in (80, 443):
             base = f"{base}:{request.url.port}"
-    include_happ = _is_ios_ua(request.headers.get("User-Agent", ""))
-    if (request.query.get("platform") or "").strip().lower() == "ios":
-        include_happ = True
+    # Страница подключения больше не показывает Happ: ссылку на iOS-клиент
+    # отдаём только через wdtt_ios_deep, без внешнего вызова crypt-API.
     return web.json_response(
-        await build_connect_payload(token, base, include_happ=include_happ)
+        await build_connect_payload(token, base, include_happ=False)
     )
 
 

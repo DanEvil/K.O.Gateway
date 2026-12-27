@@ -147,15 +147,27 @@ async def test_connect_page_safe_and_deeplinks(monkeypatch):
     assert bad.status == 404
     text = ok.text
     assert "rawline://addsub/" in text
-    # API Happ в тесте недоступен (conftest): deep-link не рисуется.
-    assert "happ://crypt" not in text
-    assert "happ://addsub/" not in text
+    # Happ на страницах подключения не предлагаем.
+    assert "Happ" not in text
+    assert "happ://" not in text
     assert "kogateway://import?url=" not in text
     assert "/download/apk" in text
     assert "/connect/' + encodeURIComponent(token) + '/links" in text
     assert "setTimeout" in text and "400" in text
     assert "📲 Подключить на iPhone (WDTT)" in text
     assert "d.wdtt_ios_deep" in text
+    assert "d.addsub_happ" not in text
+    # Ссылка подписки скрыта для iOS и показана только остальным платформам.
+    assert '<p class="sub" id="suburl" style="display:none">' in text
+    assert "if (!isIOS)" in text
+    ios_branch = text.split("} else if (isIOS) {", 1)[1].split(
+        "} else if (isWindows) {", 1
+    )[0]
+    assert "copy:" not in ios_branch
+    assert "subUrl" not in ios_branch
+    assert "Happ" not in ios_branch
+    assert "VK Turn Proxy" in ios_branch
+    assert "VK Turn Proxy не открылся" in text
     # Ключей подключения на сайте больше нет: только кнопки-импорты.
     assert "Скопировать ключ WDTT" not in text
     assert "Ключ WDTT — вставить вручную" not in text
@@ -165,14 +177,14 @@ async def test_connect_page_safe_and_deeplinks(monkeypatch):
     assert "/s/abc123-XYZ_" in text
 
 
-async def test_connect_page_ios_offers_happ_when_crypt_available(monkeypatch):
+async def test_connect_page_ios_never_calls_happ_and_keeps_vkturn_cta(monkeypatch):
     from aiohttp.test_utils import make_mocked_request
     from app.web.routes import subscriptions as subscr
 
-    seen = {}
+    seen = []
 
     async def fake_crypt(url, timeout=3.5):
-        seen["url"] = url
+        seen.append(url)
         return "happ://crypt5/encoded"
 
     monkeypatch.setattr(subscr, "_happ_crypt_link", fake_crypt)
@@ -184,20 +196,24 @@ async def test_connect_page_ios_offers_happ_when_crypt_available(monkeypatch):
     )
     resp = await subscr.handle_connect(req)
     assert resp.status == 200
-    assert "happ://crypt5/encoded" in resp.text
-    assert "⚡ Добавить подписку в Happ" in resp.text
+    assert seen == []
+    assert "happ" not in resp.text.lower()
     assert "📲 Подключить на iPhone (WDTT)" in resp.text
-    assert seen["url"].endswith("/happ/tok-iOS1")
+    assert "d.wdtt_ios_deep" in resp.text
+    assert "platform=ios" in resp.text
 
 
-async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
+async def test_connect_links_never_deliver_happ(monkeypatch):
     from aiohttp.test_utils import make_mocked_request
     from app.web.routes import subscriptions as subscr
 
     async def no_customer(_token):
         return None
 
+    seen = []
+
     async def fake_crypt(url, timeout=3.5):
+        seen.append(url)
         return "happ://crypt5/abc"
 
     monkeypatch.setattr(subscr, "get_customer_by_subscription_token", no_customer)
@@ -211,7 +227,7 @@ async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
         headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"},
     )
     ios_data = json.loads((await subscr.handle_connect_links(ios_req)).text)
-    assert ios_data["addsub_happ"] == "happ://crypt5/abc"
+    assert ios_data["addsub_happ"] == ""
 
     android_req = make_mocked_request(
         "GET",
@@ -222,16 +238,6 @@ async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
     android_data = json.loads((await subscr.handle_connect_links(android_req)).text)
     assert android_data["addsub_happ"] == ""
 
-    # iOS-приложение может не содержать «iPhone» в UA — ловим маркер iOS.
-    app_req = make_mocked_request(
-        "GET",
-        "/connect/tok/links",
-        match_info={"token": "tok"},
-        headers={"User-Agent": "RawlineIOS/1.0 (iOS)"},
-    )
-    app_data = json.loads((await subscr.handle_connect_links(app_req)).text)
-    assert app_data["addsub_happ"] == "happ://crypt5/abc"
-
     # iPadOS с десктопным UA: страница сама передаёт platform=ios.
     ipad_req = make_mocked_request(
         "GET",
@@ -240,14 +246,18 @@ async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
         headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"},
     )
     ipad_data = json.loads((await subscr.handle_connect_links(ipad_req)).text)
-    assert ipad_data["addsub_happ"] == "happ://crypt5/abc"
+    assert ipad_data["addsub_happ"] == ""
+    assert seen == []
 
 
-async def test_connect_page_embeds_happ_for_ipados_desktop_ua(monkeypatch):
+async def test_connect_page_ipados_desktop_ua_never_embeds_happ(monkeypatch):
     from aiohttp.test_utils import make_mocked_request
     from app.web.routes import subscriptions as subscr
 
+    seen = []
+
     async def fake_crypt(url, timeout=3.5):
+        seen.append(url)
         return "happ://crypt5/ipad"
 
     monkeypatch.setattr(subscr, "_happ_crypt_link", fake_crypt)
@@ -259,9 +269,11 @@ async def test_connect_page_embeds_happ_for_ipados_desktop_ua(monkeypatch):
     )
     resp = await subscr.handle_connect(req)
     assert resp.status == 200
-    assert "happ://crypt5/ipad" in resp.text
+    assert seen == []
+    assert "happ" not in resp.text.lower()
     assert "navigator.maxTouchPoints" in resp.text
     assert "platform=ios" in resp.text
+    assert "d.wdtt_ios_deep" in resp.text
 
 
 def test_addsub_payload_roundtrip():

@@ -38,9 +38,10 @@ def test_client_cards_have_plain_labels():
     assert '<span>Android</span><span class="app-sub">K.O. Gateway (.apk)</span>' in js
     assert '<span>Android TV</span><span class="app-sub">K.O. Gateway (.apk, 32-бит)</span>' in js
     assert '<span>Windows</span><span class="app-sub">K.O. Gateway (.exe)</span>' in js
-    # На iOS Happ — вторая кнопка рядом с основным WDTT.
-    assert "Добавить подписку в Happ" in js
-    assert "deep.happ" in js
+    # На iOS только WDTT/VK Turn Proxy — Happ из кабинета убран.
+    assert "Happ" not in js
+    assert "deep.happ" not in js
+    assert "deep.ios" in js
 
 
 def test_referral_api_returns_site_link():

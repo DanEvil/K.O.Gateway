@@ -84,7 +84,7 @@
     const plat = tgPlatform();
     const touch = typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 1;
     // iPadOS в режиме «как на компьютере» шлёт Macintosh без Mobile:
-    // отличаем его по тач-поинтам, иначе кабинет предложит macOS без Happ.
+    // отличаем его по тач-поинтам, иначе кабинет предложит macOS без WDTT.
     const ipadDesktop = /Macintosh|Mac OS X/i.test(ua) && touch;
     if (plat === 'ios' || ipadDesktop || /iPhone|iPad|iPod/i.test(ua)) return 'ios';
     if (plat === 'android' || /Android/i.test(ua)) return 'android';
@@ -536,12 +536,9 @@
       connectBtn = `<a class="btn" href="${esc(href)}">Подключить на Android (K.O. Gateway)</a>`;
       connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если приложение ещё не установлено — сначала скачайте APK ниже.';
     } else if (plat === 'ios') {
-      const href = deep.ios || deep.sub_url || connectUrl;
-      const happHref = deep.happ || '';
-      connectBtn = `
-        ${happHref ? `<a class="btn secondary" href="${esc(happHref)}">⚡ Добавить подписку в Happ</a>` : ''}
-        <a class="btn${happHref ? ' secondary' : ''}" href="${esc(href)}">Подключить на iPhone (WDTT)</a>`;
-      connectNote = 'WDTT — основной клиент для iPhone. Если он не открылся — нажмите кнопку ещё раз после установки. Happ добавляет подписку по отдельной ссылке.';
+      const href = deep.ios || connectUrl;
+      connectBtn = `<a class="btn" href="${esc(href)}">Подключить на iPhone (WDTT)</a>`;
+      connectNote = 'VK Turn Proxy — клиент для iPhone на движке WDTT. Сервер добавится одним нажатием; если приложение не открылось — установите его из TestFlight и повторите.';
     } else if (plat === 'windows') {
       const href = deep.windows || '';
       connectBtn = `
