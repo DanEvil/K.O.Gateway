@@ -356,8 +356,11 @@ async def test_site_admin_lists_and_manages_users_with_wdtt(tmp_db, panel, monke
         r = await client.post("/admin/users/extend", cookies=cookies,
                               data={"user_id": "830001", "days": "5"})
         assert r.status in (200, 302)
-        assert int((await db.get_customer(830001))["expires_at"]) == now + 5 * 86400
-        assert panel.updated[-1]["expires_at"] == now + 5 * 86400
+        extended = int((await db.get_customer(830001))["expires_at"])
+        # Продление считается от текущего времени на сервере — допускаем
+        # расхождение с замером `now` на пару секунд.
+        assert now + 5 * 86400 <= extended <= now + 5 * 86400 + 10
+        assert panel.updated[-1]["expires_at"] == extended
 
         r = await client.post("/admin/users/issue", cookies=cookies,
                               data={"user_id": "830002", "plan_id": "month", "days": "30"})
