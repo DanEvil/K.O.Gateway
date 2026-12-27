@@ -333,6 +333,11 @@ MRTT_MAX_KEY_FILE = os.getenv("MRTT_MAX_KEY_FILE", "").strip()
 MRTT_BIN = os.getenv("MRTT_BIN", "/usr/local/bin/mrtt-server").strip()
 MRTT_LINK_PREFIX = os.getenv("MRTT_LINK_PREFIX", "mrtt://").strip()
 MRTT_PUBLIC_HOST = os.getenv("MRTT_PUBLIC_HOST", "").strip()
+# Удалённый mrtt-server на ноде (системный сервис): супервайзер не запускает
+# локальный процесс, а проверяет TCP-порт admin/health на ноде и пишет статус.
+MRTT_REMOTE_HOST = os.getenv("MRTT_REMOTE_HOST", "").strip()
+MRTT_REMOTE_PORT = _as_int("MRTT_REMOTE_PORT", 56002)
+MRTT_REMOTE_CHECK_INTERVAL = _as_int("MRTT_REMOTE_CHECK_INTERVAL", 30)
 # JSON серверного TURN-доступа (pin/dns/dk) от mrtt-server -turn-bindings.
 # Без него профиль MRTT не отдаётся: клиент без аккаунта VK/MAX не поднимется.
 MRTT_SERVER_ACCESS = os.getenv("MRTT_SERVER_ACCESS", "").strip()
@@ -618,10 +623,13 @@ def validate() -> list[str]:
 
     # MRTT: при включённом канале требуются бинарник, публичный хост и пароль.
     if MRTT_ENABLED:
-        if not MRTT_BIN:
-            errors.append("MRTT_ENABLED=true, но MRTT_BIN не задан")
-        elif not Path(MRTT_BIN).is_file():
-            errors.append(f"MRTT бинарник не найден: {MRTT_BIN}")
+        if not MRTT_REMOTE_HOST:
+            if not MRTT_BIN:
+                errors.append("MRTT_ENABLED=true, но MRTT_BIN не задан")
+            elif not Path(MRTT_BIN).is_file():
+                errors.append(f"MRTT бинарник не найден: {MRTT_BIN}")
+        elif not (1 <= MRTT_REMOTE_PORT <= 65535):
+            errors.append("MRTT_REMOTE_PORT должен быть в диапазоне 1..65535")
         if not MRTT_PUBLIC_HOST:
             errors.append("MRTT_ENABLED=true, но MRTT_PUBLIC_HOST не задан")
         if not MRTT_PASSWORD:

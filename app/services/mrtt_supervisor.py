@@ -48,14 +48,34 @@ class MRTTSupervisor:
         self._started_at: float = 0.0
         self._last_error = ""
         self._pid_file = Path(config.MRTT_CONFIG_DIR) / "mrtt.pid"
+        self._remote_host = str(getattr(config, "MRTT_REMOTE_HOST", "") or "").strip()
+        self._remote_port = int(getattr(config, "MRTT_REMOTE_PORT", 56002) or 56002)
+        interval = int(getattr(config, "MRTT_REMOTE_CHECK_INTERVAL", 30) or 30)
+        self._remote_interval = max(5, interval)
+        self._remote_ok = False
 
     # ---------- публичное API ----------
+
+    @property
+    def is_remote(self) -> bool:
+        return bool(self._remote_host)
 
     async def start(self) -> bool:
         """Запустить супервайзер. Возвращает True, если процесс успешно стартовал."""
         if not config.MRTT_ENABLED:
             await self._emit_event("skipped", "MRTT_ENABLED=false")
             return False
+        if self.is_remote:
+            self._stopping = False
+            self._restart_index = 0
+            self._started_at = time.time()
+            payload = await self._refresh_remote_status()
+            self._restart_task = asyncio.create_task(self._remote_watchdog())
+            await self._emit_event(
+                "remote_started" if payload.get("running") else "remote_unavailable",
+                str(payload.get("error") or f"{self._remote_host}:{self._remote_port}"),
+            )
+            return bool(payload.get("running"))
         if not await self._preflight_checks():
             await self._emit_event("preflight_failed", self._last_error)
             return False
@@ -87,10 +107,13 @@ class MRTTSupervisor:
                 except (ProcessLookupError, OSError):
                     pass
             self._proc = None
+        self._remote_ok = False
         self._pid_file.unlink(missing_ok=True)
         await self._emit_event("stopped", "")
 
     def is_running(self) -> bool:
+        if self.is_remote:
+            return self._remote_ok
         if self._proc is None:
             return False
         return self._proc.returncode is None
@@ -107,6 +130,9 @@ class MRTTSupervisor:
             "uptime_s": int(time.time() - self._started_at) if self._started_at else 0,
             "checked_at": int(time.time()),
         }
+        if self.is_remote:
+            result["mode"] = "remote"
+            result["remote"] = f"{self._remote_host}:{self._remote_port}"
         if self._proc is not None:
             result["pid"] = self._proc.pid
         if self.redis is not None:
@@ -120,6 +146,8 @@ class MRTTSupervisor:
 
     async def health(self) -> dict[str, Any]:
         """Проверка здоровья: процесс жив + порт слушает (UDP-эхо)."""
+        if self.is_remote:
+            return await self._refresh_remote_status()
         now = int(time.time())
         running = self.is_running()
         port_ok = False
@@ -170,6 +198,71 @@ class MRTTSupervisor:
         return payload
 
     # ---------- внутреннее ----------
+
+    async def _remote_reachable(self) -> tuple[bool, str]:
+        """TCP-проверка admin-порта mrtt-server на удалённой ноде."""
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self._remote_host, self._remote_port),
+                timeout=3.0,
+            )
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+            except (asyncio.TimeoutError, OSError):
+                pass
+            return True, ""
+        except Exception as exc:  # noqa: BLE001
+            return False, f"{self._remote_host}:{self._remote_port}: {exc or 'недоступен'}"
+
+    async def _refresh_remote_status(self) -> dict[str, Any]:
+        ok, error = await self._remote_reachable()
+        self._remote_ok = ok
+        self._last_error = "" if ok else error
+        payload: dict[str, Any] = {
+            "enabled": config.MRTT_ENABLED,
+            "running": ok,
+            "status": "online" if ok else "down",
+            "mode": "remote",
+            "listen": config.MRTT_LISTEN,
+            "remote": f"{self._remote_host}:{self._remote_port}",
+            "error": error,
+            "last_error": error,
+            "restart_index": self._restart_index,
+            "checked_at": int(time.time()),
+        }
+        if self.redis is not None:
+            try:
+                ttl = max(90, self._remote_interval * 3)
+                await self.redis.set(MRTT_SUPERVISOR_KEY, json.dumps(payload), ex=ttl)
+                if ok:
+                    await self.redis.delete("health:mrtt:fails")
+                    await self.redis.srem("protocols:disabled", "mrtt")
+                else:
+                    fails = int(await self.redis.incr("health:mrtt:fails"))
+                    await self.redis.expire("health:mrtt:fails", 900)
+                    payload["fails"] = fails
+                    if fails >= 3:
+                        await self.redis.sadd("protocols:disabled", "mrtt")
+            except Exception:
+                pass
+        return payload
+
+    async def _remote_watchdog(self) -> None:
+        """Периодически проверяет удалённый mrtt-server и обновляет статус."""
+        while not self._stopping:
+            try:
+                await asyncio.sleep(self._remote_interval)
+            except asyncio.CancelledError:
+                return
+            if self._stopping:
+                break
+            try:
+                await self._refresh_remote_status()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001
+                log.debug("mrtt: ошибка проверки удалённой ноды: %s", exc)
 
     async def _preflight_checks(self) -> bool:
         """Проверка окружения перед запуском. При ошибке — False, не падаем."""

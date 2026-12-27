@@ -75,6 +75,8 @@ def _setup_mrtt(monkeypatch):
     monkeypatch.setattr(config, "MRTT_ENABLED", True)
     monkeypatch.setattr(config, "MRTT_PUBLIC_HOST", "mrtt.example.test")
     monkeypatch.setattr(config, "MRTT_PASSWORD", "mrtt-secret")
+    monkeypatch.setattr(config, "MRTT_REMOTE_HOST", "")
+    monkeypatch.setattr(config, "MRTT_REMOTE_PORT", 56002)
     monkeypatch.setattr(
         config,
         "MRTT_SERVER_ACCESS",
@@ -186,3 +188,80 @@ async def test_health_checker_healthy_mrtt_clears_failures(monkeypatch):
     assert result["status"] == "online"
     assert "mrtt" not in redis.sets["protocols:disabled"]
     assert "proto_failures:1:mrtt" not in redis.values
+
+
+async def test_remote_mrtt_probe_keeps_outbound(monkeypatch):
+    from app.services.mrtt_supervisor import MRTTSupervisor
+
+    _setup_mrtt(monkeypatch)
+    monkeypatch.setattr(config, "MRTT_REMOTE_HOST", "78.17.16.23")
+    redis = _Redis()
+    redis.sets["protocols:disabled"] = {"mrtt"}
+    supervisor = MRTTSupervisor(redis)
+
+    async def reachable():
+        return True, ""
+
+    monkeypatch.setattr(supervisor, "_remote_reachable", reachable)
+    payload = await supervisor._refresh_remote_status()
+    assert payload["running"] is True
+    state = json.loads(redis.values["health:mrtt:supervisor"])
+    assert state["running"] is True
+    assert state["mode"] == "remote"
+    assert "mrtt" not in redis.sets["protocols:disabled"]
+
+    generator = sg.SubGenerator(redis)
+    body = await generator.generate(
+        "tok", "Android Rawline", {"custom_direct_domains": []}, platform_override="android"
+    )
+    assert "0-mrtt" in _tags(body)
+    assert "0-mrtt" in _auto_tags(body)
+
+
+async def test_remote_mrtt_probe_down_excludes_outbound_and_marks_health(monkeypatch):
+    from app.services.mrtt_supervisor import MRTTSupervisor
+
+    _setup_mrtt(monkeypatch)
+    monkeypatch.setattr(config, "MRTT_REMOTE_HOST", "78.17.16.23")
+    redis = _Redis()
+    supervisor = MRTTSupervisor(redis)
+
+    async def unreachable():
+        return False, "78.17.16.23:56002: connection refused"
+
+    monkeypatch.setattr(supervisor, "_remote_reachable", unreachable)
+    for _ in range(3):
+        payload = await supervisor._refresh_remote_status()
+    assert payload["running"] is False
+    assert int(redis.values["health:mrtt:fails"]) == 3
+    assert "mrtt" in redis.sets["protocols:disabled"]
+
+    generator = sg.SubGenerator(redis)
+    body = await generator.generate(
+        "tok", "Android Rawline", {"custom_direct_domains": []}, platform_override="android"
+    )
+    assert "0-mrtt" not in _tags(body)
+    checker = hc.HealthChecker(redis, _Notifier())
+    checker.session = _Session()
+    result = await checker.check_protocol("1", "mrtt")
+    assert result["status"] == "down"
+
+
+async def test_remote_mrtt_start_and_stop_supervisor(monkeypatch):
+    from app.services.mrtt_supervisor import MRTTSupervisor
+
+    _setup_mrtt(monkeypatch)
+    monkeypatch.setattr(config, "MRTT_REMOTE_HOST", "78.17.16.23")
+    redis = _Redis()
+    supervisor = MRTTSupervisor(redis)
+
+    async def reachable():
+        return True, ""
+
+    monkeypatch.setattr(supervisor, "_remote_reachable", reachable)
+    assert await supervisor.start() is True
+    status = await supervisor.status()
+    assert status["running"] is True
+    assert status["mode"] == "remote"
+    await supervisor.stop()
+    assert supervisor.is_running() is False
