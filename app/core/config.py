@@ -400,6 +400,27 @@ CDN_HOST = (
     .rstrip("/")
 )
 CDN_WS_PATH = os.getenv("CDN_WS_PATH", "/cdn-stream-v1").strip() or "/cdn-stream-v1"
+# VLESS XHTTP через CDN (TurboFlare и т.п.): уникальный путь и параметры
+# session/seq/padding должны совпадать у клиента и Xray-инбаунда на ноде.
+# CDN_XHTTP_HOST задаёт домен XHTTP-маршрута отдельно от legacy CDN_HOST (WS);
+# пустое значение использует CDN_HOST для обратной совместимости.
+CDN_XHTTP_ENABLED = _as_bool("CDN_XHTTP_ENABLED", False)
+CDN_XHTTP_HOST = (
+    os.getenv("CDN_XHTTP_HOST", "")
+    .strip()
+    .removeprefix("https://")
+    .removeprefix("http://")
+    .rstrip("/")
+)
+CDN_XHTTP_PATH = os.getenv("CDN_XHTTP_PATH", "/cdn-xhttp-v1.json").strip() or "/cdn-xhttp-v1.json"
+CDN_XHTTP_SESSION_KEY = os.getenv("CDN_XHTTP_SESSION_KEY", "sk").strip() or "sk"
+CDN_XHTTP_SEQ_KEY = os.getenv("CDN_XHTTP_SEQ_KEY", "sq").strip() or "sq"
+CDN_XHTTP_PAD_KEY = os.getenv("CDN_XHTTP_PAD_KEY", "pk").strip() or "pk"
+CDN_XHTTP_PAD_HEADER = os.getenv("CDN_XHTTP_PAD_HEADER", "X-Client-Pad").strip() or "X-Client-Pad"
+CDN_XHTTP_COOKIE = os.getenv("CDN_XHTTP_COOKIE", "").strip()
+CDN_XHTTP_MAX_CONCURRENCY = (
+    os.getenv("CDN_XHTTP_MAX_CONCURRENCY", "8-16").strip() or "8-16"
+)
 
 # S3 Bypass (Xray-fedarisha): клиент складывает сессии в объектное хранилище
 # Timeweb Cloud, приёмник на NL-ноде вычитывает бакет. Android-клиент

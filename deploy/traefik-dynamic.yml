@@ -23,6 +23,13 @@ http:
       service: koauth
       middlewares:
         - redirect-to-https
+    # Корневой домен за TurboFlare: сайт и уникальный путь CDN XHTTP.
+    koroot_http:
+      rule: Host(`ko-gateway.ru`)
+      entryPoints: [web]
+      service: koapp
+      middlewares:
+        - redirect-to-https
     koauth:
       rule: Host(`auth.ko-gateway.ru`)
       entryPoints: [websecure]
@@ -41,6 +48,20 @@ http:
       tls:
         certResolver: letsencrypt
       service: koauth
+    koroot:
+      rule: Host(`ko-gateway.ru`)
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: koapp
+    # Уникальный путь XHTTP за CDN (TurboFlare -> origin ko-gateway.ru:443).
+    koroot_xhttp:
+      rule: Host(`ko-gateway.ru`) && PathPrefix(`/cdn-bjitd7uqe9.json`)
+      priority: 250
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: kosubnode
     # XHTTP-канал (VLESS) проходит через этот же домен: вход на 2.56.120.156
     # остаётся доступным там, где IP ноды заблокирован целиком.
     kosub_xhttp:

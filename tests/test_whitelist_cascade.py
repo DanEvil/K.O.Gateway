@@ -137,12 +137,17 @@ def test_cdn_outbound_no_multiplex_no_fragment():
     )
     profile = _profile("android", cfg)
     cdn = next(o for o in profile["outbounds"] if o.get("tag") == "0-ru-cdn-fast")
-    assert cdn["type"] == "vless"
-    assert cdn["transport"]["type"] == "xhttp"
-    assert cdn["transport"]["mode"] == "packet-up"
-    assert "multiplex" not in cdn, "CDN не должен иметь multiplex"
-    assert "fragment" not in cdn.get("tls", {}), "CDN не должен иметь tls.fragment"
-    assert cdn["server"] == "cdn.example.test"
+    assert cdn["type"] == "custom"
+    assert cdn["subtype"] == "xrayoutbound"
+    out = json.loads(cdn["config"])
+    assert out["protocol"] == "vless"
+    stream = out["streamSettings"]
+    assert stream["network"] == "xhttp"
+    assert stream["xhttpSettings"]["mode"] == "packet-up"
+    assert "extra" in stream["xhttpSettings"]
+    assert "multiplex" not in out, "CDN не должен иметь multiplex"
+    assert "fragment" not in stream.get("tlsSettings", {}), "CDN не должен иметь tls.fragment"
+    assert out["settings"]["vnext"][0]["address"] == "cdn.example.test"
 
 
 def test_cdn_outbound_first_in_auto_select():

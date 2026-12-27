@@ -99,11 +99,17 @@ def test_android_autoselect_has_cdn_xhttp_first():
         f"Ожидался 0-ru-cdn-fast первым, получено: {auto['outbounds']}"
     )
     cdn = next(o for o in profile["outbounds"] if o.get("tag") == "0-ru-cdn-fast")
-    assert cdn["type"] == "vless"
-    assert cdn["transport"]["type"] == "xhttp"
-    assert cdn["transport"]["mode"] == "packet-up"
-    assert "multiplex" not in cdn, "CDN XHTTP не должен иметь multiplex"
-    assert "fragment" not in cdn.get("tls", {}), "CDN XHTTP не должен иметь tls.fragment"
+    assert cdn["type"] == "custom"
+    assert cdn["name"] == "0-ru-cdn-fast"
+    assert cdn["subtype"] == "xrayoutbound"
+    out = json.loads(cdn["config"])
+    assert out["protocol"] == "vless"
+    with_xhttp = out["streamSettings"]
+    assert with_xhttp["network"] == "xhttp"
+    assert with_xhttp["xhttpSettings"]["mode"] == "packet-up"
+    assert "extra" in with_xhttp["xhttpSettings"]
+    assert "multiplex" not in out, "CDN XHTTP не должен иметь multiplex"
+    assert "fragment" not in with_xhttp.get("tlsSettings", {}), "CDN XHTTP не должен иметь tls.fragment"
 
 
 def test_android_has_mrtt_and_aivpn():

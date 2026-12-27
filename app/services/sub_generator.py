@@ -1306,6 +1306,57 @@ def _cdn_outbound(cfg: Any) -> dict | None:
     }
 
 
+def _cdn_xhttp_extra(cfg: Any, host: str, path: str) -> dict:
+    """XHTTP extra shared by the client outbound and the node Xray inbound."""
+    session_key = str(_cfg_get(cfg, "CDN_XHTTP_SESSION_KEY", "") or "sk").strip() or "sk"
+    seq_key = str(_cfg_get(cfg, "CDN_XHTTP_SEQ_KEY", "") or "sq").strip() or "sq"
+    pad_key = str(_cfg_get(cfg, "CDN_XHTTP_PAD_KEY", "") or "pk").strip() or "pk"
+    pad_header = (
+        str(_cfg_get(cfg, "CDN_XHTTP_PAD_HEADER", "") or "X-Client-Pad").strip()
+        or "X-Client-Pad"
+    )
+    cookie = str(_cfg_get(cfg, "CDN_XHTTP_COOKIE", "") or "").strip()
+    max_concurrency = (
+        str(_cfg_get(cfg, "CDN_XHTTP_MAX_CONCURRENCY", "") or "8-16").strip() or "8-16"
+    )
+    headers = {
+        "Origin": f"https://{host}",
+        "Referer": f"https://{host}/",
+        "User-Agent": "Mozilla/5.0",
+    }
+    if cookie:
+        headers["Cookie"] = cookie
+    return {
+        "mode": "packet-up",
+        "path": path,
+        "xmux": {"maxConcurrency": max_concurrency, "maxConnections": 0},
+        "seqKey": seq_key,
+        "seqPlacement": "query",
+        "sessionKey": session_key,
+        "sessionPlacement": "query",
+        "sessionIDKey": session_key,
+        "sessionIDPlacement": "query",
+        "sessionIDLength": "16-32",
+        "sessionIDTable": "Base62",
+        "xPaddingKey": pad_key,
+        "xPaddingHeader": pad_header,
+        "xPaddingMethod": "tokenish",
+        "xPaddingPlacement": "header",
+        "xPaddingBytes": "50-150",
+        "xPaddingObfsMode": True,
+        "uplinkHTTPMethod": "POST",
+        "uplinkDataPlacement": "body",
+        "downloadHTTPMethod": "GET",
+        "noSSEHeader": True,
+        "noGRPCHeader": True,
+        "scMaxBufferedPosts": 100,
+        "scMaxEachPostBytes": 3000000,
+        "scMinPostsIntervalMs": "5-10",
+        "serverMaxHeaderBytes": 32768,
+        "headers": headers,
+    }
+
+
 def _cdn_xhttp_outbound(cfg: Any) -> dict | None:
     """VLESS + XHTTP (mode: packet-up) через российский CDN для Android.
 
@@ -1316,32 +1367,62 @@ def _cdn_xhttp_outbound(cfg: Any) -> dict | None:
     """
     if not _cfg_get(cfg, "CDN_XHTTP_ENABLED", False):
         return None
-    host = str(_cfg_get(cfg, "CDN_HOST", "")).strip()
+    host = (
+        str(_cfg_get(cfg, "CDN_XHTTP_HOST", "") or "").strip()
+        or str(_cfg_get(cfg, "CDN_HOST", "") or "").strip()
+    )
     if host.startswith(("http://", "https://")):
         host = urlsplit(host).hostname or ""
     host = host.rstrip("/")
     uuid_value = str(_cfg_get(cfg, "VLESS_UUID", "")).strip()
     if not host or not uuid_value:
         return None
-    path = str(_cfg_get(cfg, "CDN_XHTTP_PATH", "/xhttp")).strip() or "/xhttp"
+    path = (
+        str(_cfg_get(cfg, "CDN_XHTTP_PATH", "/cdn-xhttp-v1.json")).strip()
+        or "/cdn-xhttp-v1.json"
+    )
+    xray_outbound = {
+        "protocol": "vless",
+        "settings": {
+            "vnext": [
+                {
+                    "address": host,
+                    "port": 443,
+                    "users": [
+                        {
+                            "id": uuid_value,
+                            "encryption": "none",
+                            "flow": "",
+                        }
+                    ],
+                }
+            ]
+        },
+        "streamSettings": {
+            "network": "xhttp",
+            "security": "tls",
+            "tlsSettings": {
+                "serverName": host,
+                "alpn": ["h2", "http/1.1"],
+                "fingerprint": "chrome",
+            },
+            "xhttpSettings": {
+                "path": path,
+                "host": host,
+                "mode": "packet-up",
+                "extra": _cdn_xhttp_extra(cfg, host, path),
+            },
+        },
+    }
+    # Android-клиент хранит Xray-исходящие как custom/xrayoutbound: stock
+    # sing-box не умеет XHTTP и extra, а Xray-ядро клиента поднимает outbound
+    # как есть. Имя профиля совпадает с тегом в auto-select.
     return {
-        "type": "vless",
+        "type": "custom",
         "tag": "0-ru-cdn-fast",
-        "server": host,
-        "server_port": 443,
-        "uuid": uuid_value,
-        "connect_timeout": "2s",
-        "tls": {
-            "enabled": True,
-            "server_name": host,
-            "utls": {"enabled": True, "fingerprint": "chrome"},
-        },
-        "transport": {
-            "type": "xhttp",
-            "path": path,
-            "mode": "packet-up",
-            "host": [host],
-        },
+        "name": "0-ru-cdn-fast",
+        "subtype": "xrayoutbound",
+        "config": json.dumps(xray_outbound, ensure_ascii=False, separators=(",", ":")),
     }
 
 

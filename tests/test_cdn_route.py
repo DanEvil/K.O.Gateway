@@ -33,6 +33,12 @@ class _Cfg:
             "CDN_XHTTP_ENABLED": True,
             "CDN_HOST": CDN_HOST,
             "CDN_XHTTP_PATH": CDN_PATH,
+            "CDN_XHTTP_SESSION_KEY": "sess4k",
+            "CDN_XHTTP_SEQ_KEY": "seq4k",
+            "CDN_XHTTP_PAD_KEY": "pad4k",
+            "CDN_XHTTP_PAD_HEADER": "X-Test-Pad",
+            "CDN_XHTTP_COOKIE": "session_id=deadbeef",
+            "CDN_XHTTP_MAX_CONCURRENCY": "8-16",
         }
         self.values.update(values)
 
@@ -58,29 +64,56 @@ def _cdn(profile: dict) -> dict:
     )
 
 
+def _xray_outbound(profile: dict) -> dict:
+    cdn = _cdn(profile)
+    return json.loads(cdn["config"])
+
+
 def test_android_gets_cdn_first_priority():
     profile = _profile("android")
     assert _auto(profile)[0] == "0-ru-cdn-fast"
 
     cdn = _cdn(profile)
-    assert cdn["type"] == "vless"
-    assert cdn["server"] == CDN_HOST
-    assert cdn["server_port"] == 443
-    assert cdn["uuid"] == CDN_UUID
-    assert cdn["tls"] == {
-        "enabled": True,
-        "server_name": CDN_HOST,
-        "utls": {"enabled": True, "fingerprint": "chrome"},
-    }
-    assert "fragment" not in cdn["tls"], "CDN отклоняет фрагментированный ClientHello"
-    assert "reality" not in cdn["tls"]
-    assert "multiplex" not in cdn
-    assert cdn["transport"] == {
-        "type": "xhttp",
-        "path": CDN_PATH,
-        "mode": "packet-up",
-        "host": [CDN_HOST],
-    }
+    assert cdn["type"] == "custom"
+    assert cdn["name"] == "0-ru-cdn-fast"
+    assert cdn["subtype"] == "xrayoutbound"
+
+    out = _xray_outbound(profile)
+    assert out["protocol"] == "vless"
+    vnext = out["settings"]["vnext"][0]
+    assert vnext["address"] == CDN_HOST
+    assert vnext["port"] == 443
+    assert vnext["users"][0]["id"] == CDN_UUID
+    assert vnext["users"][0]["encryption"] == "none"
+
+    stream = out["streamSettings"]
+    assert stream["network"] == "xhttp"
+    assert stream["security"] == "tls"
+    assert stream["tlsSettings"]["serverName"] == CDN_HOST
+    assert stream["tlsSettings"]["fingerprint"] == "chrome"
+    assert "fragment" not in stream["tlsSettings"]
+    assert "reality" not in stream["tlsSettings"]
+    assert "multiplex" not in out
+
+    xhttp = stream["xhttpSettings"]
+    assert xhttp["path"] == CDN_PATH
+    assert xhttp["host"] == CDN_HOST
+    assert xhttp["mode"] == "packet-up"
+
+    extra = xhttp["extra"]
+    assert extra["mode"] == "packet-up"
+    assert extra["path"] == CDN_PATH
+    assert extra["xmux"] == {"maxConcurrency": "8-16", "maxConnections": 0}
+    assert extra["sessionKey"] == "sess4k"
+    assert extra["sessionPlacement"] == "query"
+    assert extra["seqKey"] == "seq4k"
+    assert extra["seqPlacement"] == "query"
+    assert extra["xPaddingKey"] == "pad4k"
+    assert extra["xPaddingHeader"] == "X-Test-Pad"
+    assert extra["xPaddingPlacement"] == "header"
+    assert extra["xPaddingBytes"] == "50-150"
+    assert extra["headers"]["Cookie"] == "session_id=deadbeef"
+    assert extra["headers"]["Origin"] == f"https://{CDN_HOST}"
 
 
 def test_cdn_is_android_only():
@@ -95,7 +128,25 @@ def test_cdn_is_android_only():
 
 def test_cdn_host_with_scheme_is_normalized():
     profile = _profile("android", CDN_HOST=f"https://{CDN_HOST}/")
-    assert _cdn(profile)["server"] == CDN_HOST
+    out = _xray_outbound(profile)
+    assert out["settings"]["vnext"][0]["address"] == CDN_HOST
+    assert out["streamSettings"]["tlsSettings"]["serverName"] == CDN_HOST
+    assert out["streamSettings"]["xhttpSettings"]["host"] == CDN_HOST
+
+
+def test_cdn_xhttp_host_overrides_legacy_cdn_host():
+    profile = _profile(
+        "android",
+        CDN_HOST="legacy-ws.example.test",
+        CDN_XHTTP_HOST=f"https://{CDN_HOST}/",
+    )
+    out = _xray_outbound(profile)
+    assert out["settings"]["vnext"][0]["address"] == CDN_HOST
+    assert out["streamSettings"]["tlsSettings"]["serverName"] == CDN_HOST
+    assert out["streamSettings"]["xhttpSettings"]["host"] == CDN_HOST
+    extra = out["streamSettings"]["xhttpSettings"]["extra"]
+    assert extra["headers"]["Origin"] == f"https://{CDN_HOST}"
+    assert extra["headers"]["Referer"] == f"https://{CDN_HOST}/"
 
 
 def test_cdn_absent_keeps_previous_order():
