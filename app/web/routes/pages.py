@@ -488,12 +488,52 @@ async def download_page(
             + '" target="_blank" rel="noopener" style="color:#ff7a84">'
             "установить TestFlight</a>. Затем вернитесь и нажмите кнопку выше.</p>"
         )
+    happ_btn = ""
+    if safe_token:
+        base = _ps_base()
+        happ_url = f"{base}/happ/{safe_token}" if base else f"/happ/{safe_token}"
+        # На iPhone Happ добавляет подписку только по happ://crypt5-ссылке;
+        # API шифрования может быть недоступен — тогда остаётся копирование
+        # ссылки /happ/{token} и QR как запасной путь.
+        happ_deep = ""
+        if base:
+            from app.web.routes.subscriptions import _happ_crypt_link
+
+            happ_deep = await _happ_crypt_link(happ_url)
+        deep_btn = (
+            '<a class="btn" href="'
+            + html.escape(happ_deep, quote=True)
+            + '">⚡ Открыть подписку в Happ</a>'
+            if happ_deep.startswith("happ://")
+            else ""
+        )
+        esc_url = html.escape(happ_url, quote=True)
+        qr = _qr_data_url(happ_url)
+        qr_html = (
+            '<div style="margin:12px auto 4px;width:max-content;max-width:100%;'
+            'background:#fff;border-radius:14px;padding:10px">'
+            '<img alt="QR: Happ (XDRIVE)" src="'
+            + qr
+            + '" style="display:block;width:190px;height:190px"></div>'
+            if qr
+            else ""
+        )
+        happ_btn = (
+            deep_btn
+            + '<button class="btn ghost" type="button" data-copy="'
+            + esc_url
+            + '">Happ (XDRIVE) — скопировать ссылку</button>'
+            + qr_html
+            + '<p class="apk-meta">Для Happ/Xray: импортируйте ссылку или QR '
+            "как JSON-профиль XDRIVE.</p>"
+        )
     ios_block = (
         "<p>VK Turn Proxy — клиент iPhone на движке WDTT: сервер добавляется "
         "одним нажатием, вручную ключ вставлять не нужно.</p>"
         + ios_install_btn
         + ios_testflight_note
         + ios_app_btn
+        + happ_btn
         + '<a class="btn ghost" href="__CONNECT__">Подключить на iPhone '
         "(WDTT)</a>"
     )
