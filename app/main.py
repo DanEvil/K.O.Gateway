@@ -513,18 +513,30 @@ async def smart_subscription(token: str, request: Request):
 
 @app.get("/happ/{token}", include_in_schema=False)
 async def happ_subscription(token: str, request: Request):
-    """XDRIVE (s3-boost) для Happ: JSON-массив полного Xray-конфига.
+    """Happ: JSON-массив Xray-профилей (XDRIVE первым + включённые VLESS).
 
-    Тот же токен customer, что у /s/{token}; конфиг уже содержит VLESS +
-    XDRIVE + S3, поэтому уходит как есть в массиве с remarks. Секреты
-    (ключи бакета) не логируются и не отдаются заголовками.
+    Тот же токен customer, что у /s/{token}. Первый элемент — полный
+    Xray-конфиг XDRIVE (VLESS + S3) без изменений; далее идут остальные
+    включённые VLESS-профили с личным UUID и своими remarks. Секреты
+    (ключи бакета) есть только в XDRIVE и не логируются/не отдаются
+    заголовками.
     """
     customer = await get_customer_by_subscription_token(token)
     if not customer:
         raise HTTPException(status_code=404, detail="Subscription not found")
-    from app.services.sub_generator import build_happ_xdrive_config
+    customer = await ensure_customer_profiles(customer)
+    personal_uuid = str(customer.get("vless_uuid") or "").strip()
+    if not personal_uuid:
+        try:
+            personal_uuid = (
+                await vless_links.ensure_user_uuid(int(customer.get("telegram_id") or 0))
+                or ""
+            ).strip()
+        except Exception:  # noqa: BLE001 - DB/node hiccup must not break Happ
+            log.warning("cannot resolve personal UUID for Happ subscription", exc_info=True)
+    from app.services.happ_subscription import build_happ_subscription
 
-    payload = build_happ_xdrive_config(config)
+    payload = build_happ_subscription(config, personal_uuid=personal_uuid)
     if not payload:
         raise HTTPException(status_code=503, detail="XDRIVE is not configured")
 
@@ -538,7 +550,7 @@ async def happ_subscription(token: str, request: Request):
         announce=announce_text,
         site_url=config.SITE_URL,
     )
-    body = json.dumps([payload], ensure_ascii=False, separators=(",", ":"))
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return Response(body, media_type="application/json", headers=headers)
 
 

@@ -512,7 +512,7 @@ async def download_page(
         qr_html = (
             '<div style="margin:12px auto 4px;width:max-content;max-width:100%;'
             'background:#fff;border-radius:14px;padding:10px">'
-            '<img alt="QR: Happ (XDRIVE)" src="'
+            '<img alt="QR: Happ (XDRIVE + VLESS)" src="'
             + qr
             + '" style="display:block;width:190px;height:190px"></div>'
             if qr
@@ -522,10 +522,10 @@ async def download_page(
             deep_btn
             + '<button class="btn ghost" type="button" data-copy="'
             + esc_url
-            + '">Happ (XDRIVE) — скопировать ссылку</button>'
+            + '">Happ (XDRIVE + VLESS) — скопировать ссылку</button>'
             + qr_html
             + '<p class="apk-meta">Для Happ/Xray: импортируйте ссылку или QR '
-            "как JSON-профиль XDRIVE.</p>"
+            "как JSON-профили XDRIVE и VLESS.</p>"
         )
     ios_block = (
         "<p>VK Turn Proxy — клиент iPhone на движке WDTT: сервер добавляется "

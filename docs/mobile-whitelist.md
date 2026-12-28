@@ -235,6 +235,12 @@ YC_WARMUP_ENABLED=true
   на приёмнике `storage.prefix = S3_PREFIX`, а `clients[].id = S3_USER_ID`.
 - S3 Bypass (`0-s3-bypass`) убран из подписки `/s/{token}`; в Android остаётся
   только XDRIVE (`0-xdrive`), для Happ — `/happ/{token}`.
+- `/happ/{token}` отдаёт JSON-массив Xray-профилей: первым неизменный
+  XDRIVE (`K.O. Gateway · Happ`), затем все включённые VLESS-профили
+  (CDN WS, YC Serverless, BS entry, XHTTP `/xhttp` и `/xhttp-of`,
+  Reality+XHTTP, Cloud Gateway, Reality, RU exit, WS front, WS, CDN XHTTP).
+  Профили с персональным UUID используют `customers.vless_uuid`; XDRIVE
+  остаётся единственным, кто содержит S3-секреты.
 - Stock-клиенты маршрут не видят; перед `sing-box check` outbound
   вырезается по `type`.
 

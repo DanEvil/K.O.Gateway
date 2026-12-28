@@ -371,7 +371,7 @@ def _download_html(token: str) -> str:
 
 def test_download_ios_block_has_happ_button_qr_and_copy():
     html = _download_html("abc123def456")
-    assert "Happ (XDRIVE)" in html
+    assert "Happ (XDRIVE + VLESS)" in html
     assert "/happ/abc123def456" in html
     assert "data-copy=" in html
     assert "data:image/png;base64," in html
