@@ -118,9 +118,10 @@ async def test_connect_payload_ensures_vk_hash_and_drops_stale_cache(monkeypatch
         return FakeClient()
 
     async def fake_ensure(client, pwd, server_id=None, target=None):
-        calls.append(("ensure", pwd, server_id))
+        calls.append(("ensure", pwd, server_id, target))
 
     redis = FakeRedis()
+    subscr._connect_vk_attempts.clear()
     monkeypatch.setattr(botmod, "get_client", fake_get_client)
     monkeypatch.setattr(botmod, "_ensure_vk_hash", fake_ensure)
     monkeypatch.setattr(botmod, "redis_client", redis, raising=False)
@@ -134,24 +135,29 @@ async def test_connect_payload_ensures_vk_hash_and_drops_stale_cache(monkeypatch
     }
     ok = await subscr._ensure_connect_vk_hash(customer)
     assert ok is True
-    assert calls == [("client", 7), ("ensure", "pw", 7)]
+    assert calls == [("client", 7), ("ensure", "pw", 7, 1)]
     assert set(redis.deleted) == {
         "wdtt:link:ios:pw",
         "wdtt:link:android:pw",
         "wdtt:link:windows:pw",
     }
+    # Повторный запрос в окне cooldown не дёргает панель/VK.
+    assert await subscr._ensure_connect_vk_hash(customer) is False
+    assert len(calls) == 2
 
 
 async def test_build_connect_payload_ensures_hash_before_ios_deep(monkeypatch):
     from app.web.routes import subscriptions as subscr
 
     ensured = []
+    state = {"ready": False}
 
     async def fake_customer(_token):
         return {"telegram_id": 42, "wdtt_password": "pw", "server_id": 7, "sub_token": "tok"}
 
     async def fake_ensure(customer):
         ensured.append(customer["telegram_id"])
+        state["ready"] = True
         return True
 
     class FakeGen:
@@ -159,6 +165,8 @@ async def test_build_connect_payload_ensures_hash_before_ios_deep(monkeypatch):
             pass
 
         async def resolve_wdtt_link(self, _customer, platform):
+            if not state["ready"]:
+                return {"ios": "wdtt://h:56000:56001:9000:pw:VK_HASH", "android": "", "windows": ""}[platform]
             return {"ios": RAW, "android": "", "windows": ""}[platform]
 
     monkeypatch.setattr(subscr, "get_customer_by_subscription_token", fake_customer)

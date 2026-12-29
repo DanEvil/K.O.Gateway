@@ -2542,13 +2542,18 @@ async def handle_connect_links(request: web.Request) -> web.Response:
     )
 
 
+_CONNECT_VK_RETRY_TTL = 60.0
+_connect_vk_attempts: dict[str, float] = {}
+
+
 async def _ensure_connect_vk_hash(customer: dict | None) -> bool:
-    """Довыпускает VK-хеши перед сборкой deep-link для iOS/Windows.
+    """Довыпускает один VK-хеш, если его нет ни в панели, ни в журнале.
 
     Без настоящего VK-хеша кнопка WDTT на сайте не может открыть приложение:
     vkturnproxy://import не собирается, и кабинет молча открывал /s/ в
-    браузере. ``bot._ensure_vk_hash`` идемпотентен и добивает только
-    недостающие хеши через пул vk_tokens.
+    браузере. Для deep-link достаточно одного хеша: не ждём выпуск полного
+    запаса (4 звонка VK по ~6 секунд). Повторные попытки — не чаще раза в
+    минуту, чтобы недоступный VK не тормозил каждую загрузку кабинета.
     """
     if not isinstance(customer, dict) or not customer.get("wdtt_password"):
         return False
@@ -2560,14 +2565,18 @@ async def _ensure_connect_vk_hash(customer: dict | None) -> bool:
     pwd = str(customer.get("wdtt_password") or "").strip()
     if not pwd:
         return False
+    now = time.monotonic()
+    if now - _connect_vk_attempts.get(pwd, 0.0) < _CONNECT_VK_RETRY_TTL:
+        return False
+    _connect_vk_attempts[pwd] = now
     client = None
     try:
         import bot as b
 
         client = await b.get_client(int(sid))
         await asyncio.wait_for(
-            b._ensure_vk_hash(client, pwd, server_id=int(sid)),
-            timeout=12,
+            b._ensure_vk_hash(client, pwd, server_id=int(sid), target=1),
+            timeout=15,
         )
         redis = getattr(b, "redis_client", None)
         if redis is not None:
@@ -2588,6 +2597,31 @@ async def _ensure_connect_vk_hash(customer: dict | None) -> bool:
                 await close()
             except Exception:
                 pass
+
+
+async def _resolve_connect_forms(customer: dict) -> tuple[str, str, str]:
+    import bot as b
+    from app.services import sub_generator as sg_mod
+
+    generator = sg_mod.SubGenerator(getattr(b, "redis_client", None))
+    forms = await asyncio.gather(
+        generator.resolve_wdtt_link(customer, "ios"),
+        generator.resolve_wdtt_link(customer, "android"),
+        generator.resolve_wdtt_link(customer, "windows"),
+    )
+    return tuple(forms)  # type: ignore[return-value]
+
+
+def _drop_unready_wdtt(payload: dict) -> None:
+    try:
+        from app.services.sub_generator import wdtt_link_is_ready
+    except Exception:
+        return
+    for _key in ("wdtt_ios", "wdtt_android", "wdtt_windows"):
+        # Плейсхолдер панели (VK_HASH) — не ключ: клиент ответит «ссылка
+        # недействительна». Пусть страница лучше покажет «ключ готовится».
+        if payload[_key] and not wdtt_link_is_ready(payload[_key]):
+            payload[_key] = ""
 
 
 async def build_connect_payload(token: str, base: str, include_happ: bool = True) -> dict:
@@ -2629,36 +2663,31 @@ async def build_connect_payload(token: str, base: str, include_happ: bool = True
     if not customer:
         return payload
     if customer.get("wdtt_password"):
-        await _ensure_connect_vk_hash(customer)
+        # resolve_wdtt_link сам подставляет VK-хеши из vk_issued и кеширует,
+        # поэтому пользователь копирует готовый ключ, а не заглушку VK_HASH.
+        # Три формы параллельно: iOS — JSON, Android — qwdtt, Windows — colon.
         try:
-            import bot as b
-            from app.services import sub_generator as sg_mod
-
-            generator = sg_mod.SubGenerator(getattr(b, "redis_client", None))
-            # resolve_wdtt_link сам подставляет VK-хеши из vk_issued и кеширует,
-            # поэтому пользователь копирует готовый ключ, а не заглушку VK_HASH.
-            # Три формы параллельно: iOS — JSON, Android — qwdtt, Windows — colon.
             (
                 payload["wdtt_ios"],
                 payload["wdtt_android"],
                 payload["wdtt_windows"],
-            ) = await asyncio.gather(
-                generator.resolve_wdtt_link(customer, "ios"),
-                generator.resolve_wdtt_link(customer, "android"),
-                generator.resolve_wdtt_link(customer, "windows"),
-            )
+            ) = await _resolve_connect_forms(customer)
         except Exception as exc:
             log.debug("connect links: panel unavailable for %s: %s", token[:8], exc)
-    for _key in ("wdtt_ios", "wdtt_android", "wdtt_windows"):
-        # Плейсхолдер панели (VK_HASH) — не ключ: клиент ответит «ссылка
-        # недействительна». Пусть страница лучше покажет «ключ готовится».
-        try:
-            from app.services.sub_generator import wdtt_link_is_ready
-
-            if payload[_key] and not wdtt_link_is_ready(payload[_key]):
-                payload[_key] = ""
-        except Exception:
-            pass
+        _drop_unready_wdtt(payload)
+        if not any(payload[k] for k in ("wdtt_ios", "wdtt_android", "wdtt_windows")):
+            # Хеша нет вообще (панель отдала VK_HASH): выпускаем один и
+            # пересобираем формы. Если хеш уже есть — лишнего вызова нет.
+            if await _ensure_connect_vk_hash(customer):
+                try:
+                    (
+                        payload["wdtt_ios"],
+                        payload["wdtt_android"],
+                        payload["wdtt_windows"],
+                    ) = await _resolve_connect_forms(customer)
+                except Exception as exc:
+                    log.debug("connect links retry failed for %s: %s", token[:8], exc)
+                _drop_unready_wdtt(payload)
     if payload["wdtt_ios"]:
         # Кнопка «Подключить на iPhone (WDTT)»: wdtt:// с именем сервера во
         # фрагменте. vk-turn-proxy-ios добавляет его как новый сервер и делает
