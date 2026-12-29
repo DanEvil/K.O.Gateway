@@ -399,10 +399,14 @@ def _subscription_announce(
 
 
 async def _subscription_device_counts(request: Request, customer: dict) -> tuple[int, int]:
-    """(used, allowed) for the info block; the limiter also stamps this fetch."""
-    from app.services.geo_balancer import client_ip_from_request
+    """(used, allowed) для инфоблока подписки.
 
-    uid = int(customer.get("telegram_id") or 0)
+    Занятые слоты — реальные привязки в панели WDTT. Скачивание подписки
+    само по себе устройство не занимает, поэтому Redis-лимитер здесь не
+    трогаем: иначе каждый UA/подсеть добавлял бы «устройство».
+    """
+    from app.services.panel_devices import bound_device_count, panel_user_info
+
     plan_id = str(customer.get("plan_id") or "")
     max_devices = 3
     try:
@@ -414,16 +418,8 @@ async def _subscription_device_counts(request: Request, customer: dict) -> tuple
     except Exception:
         log.debug("plan lookup failed for %s", plan_id, exc_info=True)
 
-    used = 0
-    limiter = getattr(request.app.state, "device_limiter", None)
-    if limiter is not None and uid:
-        try:
-            device_id = await limiter.get_device_id(
-                uid, request.headers, client_ip_from_request(request)
-            )
-            used = await limiter.touch_device(uid, device_id)
-        except Exception:
-            log.debug("device limiter unavailable for %s", uid, exc_info=True)
+    info = await panel_user_info(customer)
+    used = bound_device_count(info)
     return used, max_devices
 
 

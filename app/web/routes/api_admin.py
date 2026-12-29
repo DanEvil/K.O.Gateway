@@ -552,6 +552,9 @@ async def extend_user(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if payload.reset_devices:
         await _limiter(request).reset_devices(user_id)
+        from app.services.panel_devices import clear_panel_devices
+
+        await clear_panel_devices(await db_repo.get_customer(user_id))
         result["devices_reset"] = True
     return result
 
@@ -599,6 +602,9 @@ async def reset_user_devices(
     admin_id: int = Depends(require_admin),
 ) -> dict:
     await _limiter(request).reset_devices(user_id)
+    from app.services.panel_devices import clear_panel_devices
+
+    await clear_panel_devices(await db_repo.get_customer(user_id))
     return {"user_id": user_id, "devices_reset": True}
 
 

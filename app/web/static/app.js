@@ -536,12 +536,21 @@
       connectBtn = `<a class="btn" href="${esc(href)}">Подключить на Android (K.O. Gateway)</a>`;
       connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если приложение ещё не установлено — сначала скачайте APK ниже.';
     } else if (plat === 'ios') {
-      const href = deep.ios || deep.sub_url || connectUrl;
+      const iosHref = deep.ios || '';
       const happHref = deep.happ || '';
-      connectBtn = `
-        ${happHref ? `<a class="btn secondary" href="${esc(happHref)}">⚡ Добавить подписку в Happ</a>` : ''}
-        <a class="btn${happHref ? ' secondary' : ''}" href="${esc(href)}">Подключить на iPhone (WDTT)</a>`;
-      connectNote = 'WDTT — основной клиент для iPhone. Если он не открылся — нажмите кнопку ещё раз после установки. Happ добавляет подписку по отдельной ссылке.';
+      const subHref = deep.sub_url || '';
+      if (iosHref) {
+        connectBtn = `
+          ${happHref ? `<a class="btn secondary" href="${esc(happHref)}">⚡ Добавить подписку в Happ</a>` : ''}
+          <a class="btn${happHref ? ' secondary' : ''}" href="${esc(iosHref)}">Подключить на iPhone (WDTT)</a>`;
+        connectNote = 'WDTT — основной клиент для iPhone. Если он не открылся — нажмите кнопку ещё раз после установки. Happ добавляет подписку по отдельной ссылке.';
+      } else {
+        connectBtn = `
+          ${happHref ? `<a class="btn" href="${esc(happHref)}">⚡ Добавить подписку в Happ</a>` : ''}
+          <button class="btn${happHref ? ' secondary' : ''}" id="ios-retry" type="button">Обновить ключ для WDTT</button>
+          ${subHref ? `<div class="link-box"><span class="link-text">${esc(subHref)}</span><span class="copy" data-copy="${esc(subHref)}">копировать</span></div>` : ''}`;
+        connectNote = 'Ключ для WDTT ещё готовится. Нажмите «Обновить ключ» через несколько секунд. Можно скопировать ссылку подписки и вставить её в приложение вручную.';
+      }
     } else if (plat === 'windows') {
       const href = deep.windows || '';
       connectBtn = `
@@ -712,6 +721,15 @@
   });
 
   document.addEventListener('click', async (e) => {
+    const el = e.target.closest('#ios-retry');
+    if (!el) return;
+    el.disabled = true;
+    el.textContent = 'Готовим ключ...';
+    await loadMe();
+    render();
+  });
+
+  document.addEventListener('click', async (e) => {
     const el = e.target.closest('#devices-reset');
     if (!el) return;
     if (!confirm('Отключить все устройства и выпустить новую ссылку подписки?')) return;
@@ -719,7 +737,8 @@
     try {
       await api('/api/v1/devices/reset', { method: 'POST' });
       toast('Устройства отключены — подключите их заново по свежей ссылке');
-      await openCabinet();
+      await loadMe();
+      render();
     } catch (_) {
       toast('Не удалось отключить устройства, попробуйте ещё раз');
       el.disabled = false;

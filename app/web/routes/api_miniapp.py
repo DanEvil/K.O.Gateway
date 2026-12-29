@@ -519,14 +519,11 @@ async def api_me(request: web.Request) -> web.Response:
             "sub_id": customer.get("sub_id"),
 
         })
-        # Device info (limiter живёт в app.state; без Redis считаем 0)
-        device_count = 0
-        limiter = _device_limiter()
-        if limiter is not None:
-            try:
-                device_count = await limiter.get_device_count(uid)
-            except Exception:
-                device_count = 0
+        # Занятые слоты — реальные привязки устройств в панели WDTT.
+        from app.services.panel_devices import bound_device_count, panel_user_info
+
+        panel_info = await panel_user_info(customer)
+        device_count = bound_device_count(panel_info)
         plan_max_devices = plan.get("max_devices", 3)
         result.update({
             "device_count": device_count,

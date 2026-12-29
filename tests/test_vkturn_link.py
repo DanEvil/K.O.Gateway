@@ -93,3 +93,83 @@ async def test_connect_links_names_server_without_token_suffix(monkeypatch):
     payload = json.loads(resp.text)
     settings = _payload(payload["wdtt_ios_deep"])["settings"]
     assert settings["serverName"] == "K.O. Gateway"
+
+
+async def test_connect_payload_ensures_vk_hash_and_drops_stale_cache(monkeypatch):
+    import bot as botmod
+    from app.web.routes import subscriptions as subscr
+
+    class FakeRedis:
+        def __init__(self):
+            self.deleted = []
+
+        async def delete(self, *keys):
+            self.deleted.extend(keys)
+            return len(keys)
+
+    class FakeClient:
+        async def close(self):
+            pass
+
+    calls = []
+
+    async def fake_get_client(server_id):
+        calls.append(("client", server_id))
+        return FakeClient()
+
+    async def fake_ensure(client, pwd, server_id=None, target=None):
+        calls.append(("ensure", pwd, server_id))
+
+    redis = FakeRedis()
+    monkeypatch.setattr(botmod, "get_client", fake_get_client)
+    monkeypatch.setattr(botmod, "_ensure_vk_hash", fake_ensure)
+    monkeypatch.setattr(botmod, "redis_client", redis, raising=False)
+    monkeypatch.setattr(subscr.config, "WDTT_VK_HASH", "")
+
+    customer = {
+        "telegram_id": 42,
+        "wdtt_password": "pw",
+        "server_id": 7,
+        "sub_token": "tok",
+    }
+    ok = await subscr._ensure_connect_vk_hash(customer)
+    assert ok is True
+    assert calls == [("client", 7), ("ensure", "pw", 7)]
+    assert set(redis.deleted) == {
+        "wdtt:link:ios:pw",
+        "wdtt:link:android:pw",
+        "wdtt:link:windows:pw",
+    }
+
+
+async def test_build_connect_payload_ensures_hash_before_ios_deep(monkeypatch):
+    from app.web.routes import subscriptions as subscr
+
+    ensured = []
+
+    async def fake_customer(_token):
+        return {"telegram_id": 42, "wdtt_password": "pw", "server_id": 7, "sub_token": "tok"}
+
+    async def fake_ensure(customer):
+        ensured.append(customer["telegram_id"])
+        return True
+
+    class FakeGen:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def resolve_wdtt_link(self, _customer, platform):
+            return {"ios": RAW, "android": "", "windows": ""}[platform]
+
+    monkeypatch.setattr(subscr, "get_customer_by_subscription_token", fake_customer)
+    monkeypatch.setattr(subscr, "_ensure_connect_vk_hash", fake_ensure)
+    monkeypatch.setattr(subscr, "_happ_crypt_link", lambda *a, **k: _async_value(""))
+    monkeypatch.setattr(sg, "SubGenerator", FakeGen)
+
+    payload = await subscr.build_connect_payload("tok", "https://sub.example.test", include_happ=False)
+    assert ensured == [42]
+    assert payload["wdtt_ios_deep"].startswith("vkturnproxy://import?data=")
+
+
+async def _async_value(value):
+    return value

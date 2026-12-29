@@ -166,11 +166,14 @@ class WdttClient:
 
     async def update_user(self, *, old_password: str, password: str | None = None,
                           expires_at: int = 0, total_gb: int = 0,
-                          max_devices: int = 3, vk_hash: str = "", limit_ip: int = None) -> None:
+                          max_devices: int = 3, vk_hash: str = "", limit_ip: int = None,
+                          device_ids: str | list[str] | None = None) -> None:
         """Обновляет пользователя. password=None -> пароль не меняется.
 
         Панель пересобирает запись из запроса, поэтому все поля передаём явно
-        (в т.ч. vk_hash: пропущенное поле панель обнулит).
+        (в т.ч. vk_hash: пропущенное поле панель обнулит). ``device_ids``
+        передаём только когда нужно изменить привязки: пустая строка или
+        ``[""]`` очищает их, отсутствие ключа сохраняет текущие.
         """
         payload = {
             "old_password": old_password,
@@ -182,6 +185,8 @@ class WdttClient:
             "vk_hash": vk_hash,
             "limitIp": max_devices + 1 if limit_ip is None else limit_ip,
         }
+        if device_ids is not None:
+            payload["device_ids"] = device_ids
         await self._call("POST", "/panel/api/users/update", json=payload)
 
     async def create_vk_call(self, password: str) -> str:

@@ -385,7 +385,11 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
                 "unlimited": limit_gb == 0,
             }
             result["max_devices"] = int(info.get("max_devices") or plan.get("max_devices") or 3)
-            result["devices_online"] = int(info.get("devices_online") or 0)
+            from app.services.panel_devices import bound_device_count
+
+            devices_bound = bound_device_count(info)
+            result["devices_online"] = devices_bound
+            result["devices_bound"] = devices_bound
             links = await b.links_json(
                 client,
                 customer["wdtt_password"],

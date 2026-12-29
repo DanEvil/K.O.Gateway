@@ -1124,9 +1124,10 @@ async def handle_profile(request: web.Request) -> web.Response:
         # ссылки подключения и трафик из панели (как в мини-приложении)
         links: dict = {}
         used_bytes = 0
-        devices_online = 0
+        devices_bound = 0
         panel_max_devices = 0
         total_gb = int(plan.get("traffic_gb") or 0) if plan else 0
+        client = None
         try:
             sid = customer["server_id"] or await pick_least_loaded_server_id()
             if sid:
@@ -1141,11 +1142,18 @@ async def handle_profile(request: web.Request) -> web.Response:
                 )
                 info = await client.get_user_info(customer["wdtt_password"]) or {}
                 used_bytes = int(info.get("up_bytes") or 0) + int(info.get("down_bytes") or 0)
-                devices_online = int(info.get("devices_online") or 0)
+                from app.services.panel_devices import bound_device_count
+
+                devices_bound = bound_device_count(info)
                 panel_max_devices = int(info.get("max_devices") or 0)
-                await client.close()
         except Exception as e:
             log.warning("не удалось получить ссылки подключения: %s", e)
+        finally:
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception:
+                    pass
         links_html = _links_html(links)
         win_url = await get_app_windows_url()
 
@@ -1161,7 +1169,7 @@ async def handle_profile(request: web.Request) -> web.Response:
                 traffic_html = f"""
           <p>📶 Трафик: <b>{fmt_bytes(used_bytes)}</b> (безлимит)</p>"""
             traffic_html += f"""
-          <p>Устройства: {f'{devices_online} онлайн из {panel_max_devices or plan.get("max_devices", 1)}' if active else f'до {panel_max_devices or plan.get("max_devices", 1)}'}</p>"""
+          <p>Устройства: {f'{devices_bound} из {panel_max_devices or plan.get("max_devices", 1)}' if active else f'до {panel_max_devices or plan.get("max_devices", 1)}'}</p>"""
 
         badge = "ok" if active else "err"
         status_text = "Активна" if active else "Истекла"
@@ -2534,6 +2542,54 @@ async def handle_connect_links(request: web.Request) -> web.Response:
     )
 
 
+async def _ensure_connect_vk_hash(customer: dict | None) -> bool:
+    """Довыпускает VK-хеши перед сборкой deep-link для iOS/Windows.
+
+    Без настоящего VK-хеша кнопка WDTT на сайте не может открыть приложение:
+    vkturnproxy://import не собирается, и кабинет молча открывал /s/ в
+    браузере. ``bot._ensure_vk_hash`` идемпотентен и добивает только
+    недостающие хеши через пул vk_tokens.
+    """
+    if not isinstance(customer, dict) or not customer.get("wdtt_password"):
+        return False
+    if getattr(config, "WDTT_VK_HASH", ""):
+        return False
+    sid = customer.get("server_id")
+    if not sid:
+        return False
+    pwd = str(customer.get("wdtt_password") or "").strip()
+    if not pwd:
+        return False
+    client = None
+    try:
+        import bot as b
+
+        client = await b.get_client(int(sid))
+        await asyncio.wait_for(
+            b._ensure_vk_hash(client, pwd, server_id=int(sid)),
+            timeout=12,
+        )
+        redis = getattr(b, "redis_client", None)
+        if redis is not None:
+            try:
+                await redis.delete(
+                    *(f"wdtt:link:{platform}:{pwd}" for platform in ("ios", "android", "windows"))
+                )
+            except Exception:
+                pass
+        return True
+    except Exception as exc:
+        log.warning("connect links: не удалось подготовить VK-хеш: %s", exc)
+        return False
+    finally:
+        close = getattr(client, "close", None)
+        if close:
+            try:
+                await close()
+            except Exception:
+                pass
+
+
 async def build_connect_payload(token: str, base: str, include_happ: bool = True) -> dict:
     """Ссылки автоимпорта подписки — общий источник для /connect и кабинета.
 
@@ -2573,6 +2629,7 @@ async def build_connect_payload(token: str, base: str, include_happ: bool = True
     if not customer:
         return payload
     if customer.get("wdtt_password"):
+        await _ensure_connect_vk_hash(customer)
         try:
             import bot as b
             from app.services import sub_generator as sg_mod

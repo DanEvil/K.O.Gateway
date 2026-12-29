@@ -145,13 +145,10 @@ async def status(request: Request, uid: int = Depends(current_user)) -> dict:
     active = expires_at > now and not paused
     plan = await _plan_for(customer)
     max_devices = int(plan.get("max_devices") or 1)
-    devices = 0
-    limiter = getattr(request.app.state, "device_limiter", None)
-    if limiter is not None:
-        try:
-            devices = await limiter.get_device_count(uid)
-        except Exception:
-            devices = 0
+    from app.services.panel_devices import bound_device_count, panel_user_info
+
+    info = await panel_user_info(customer)
+    devices = bound_device_count(info)
     base = _base_url(request)
     token = customer.get("sub_token") or customer.get("sub_id") or ""
     system_status: dict[str, Any] = {}
@@ -305,6 +302,9 @@ async def _rotate_devices(request: Request, uid: int) -> str:
             await limiter.reset_devices(uid)
         except Exception:
             pass
+    from app.services.panel_devices import clear_panel_devices
+
+    await clear_panel_devices(customer)
     redis_client = _redis(request)
     await _invalidate_sub(redis_client, old_token)
     await _invalidate_sub(redis_client, token)
