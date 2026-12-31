@@ -1126,6 +1126,7 @@ async def handle_profile(request: web.Request) -> web.Response:
         used_bytes = 0
         devices_bound = 0
         panel_max_devices = 0
+        unlimited_devices = bool(customer.get("unlimited_devices"))
         total_gb = int(plan.get("traffic_gb") or 0) if plan else 0
         client = None
         try:
@@ -1142,10 +1143,11 @@ async def handle_profile(request: web.Request) -> web.Response:
                 )
                 info = await client.get_user_info(customer["wdtt_password"]) or {}
                 used_bytes = int(info.get("up_bytes") or 0) + int(info.get("down_bytes") or 0)
-                from app.services.panel_devices import bound_device_count
+                if not unlimited_devices:
+                    from app.services.panel_devices import bound_device_count
 
-                devices_bound = bound_device_count(info)
-                panel_max_devices = int(info.get("max_devices") or 0)
+                    devices_bound = bound_device_count(info)
+                    panel_max_devices = int(info.get("max_devices") or 0)
         except Exception as e:
             log.warning("не удалось получить ссылки подключения: %s", e)
         finally:
@@ -1168,7 +1170,8 @@ async def handle_profile(request: web.Request) -> web.Response:
             else:
                 traffic_html = f"""
           <p>📶 Трафик: <b>{fmt_bytes(used_bytes)}</b> (безлимит)</p>"""
-            traffic_html += f"""
+            if not unlimited_devices:
+                traffic_html += f"""
           <p>Устройства: {f'{devices_bound} из {panel_max_devices or plan.get("max_devices", 1)}' if active else f'до {panel_max_devices or plan.get("max_devices", 1)}'}</p>"""
 
         badge = "ok" if active else "err"
@@ -2283,7 +2286,8 @@ async def handle_connect(request: web.Request) -> web.Response:
     Определяет устройство по User-Agent на клиенте и делает авторедирект
     в deep-link, который добавляет подписку одним тапом:
     Android -> rawline://addsub/<base64(url#name)> (K.O. Gateway),
-    iPhone/iPad -> Happ (happ://crypt5) и WDTT (K.O. Gateway / VK Turn Proxy).
+    iPhone/iPad -> WDTT (K.O. Gateway / VK Turn Proxy),
+    Happ (happ://crypt5) доступен для Android, Windows и iOS.
     Все значения экранируются (html.escape / urllib.parse.quote) — XSS-защита.
     """
     from urllib.parse import quote
@@ -2375,6 +2379,7 @@ details.key summary::-webkit-details-marker{{display:none}}
   var btns = [];
   if (isAndroid) {{
     btns.push(['Подключить на Android (K.O. Gateway)', appDeep, 'primary']);
+    if (hasHapp) btns.push(['⚡ Добавить подписку в Happ', happDeep, 'secondary']);
     btns.push(['📥 Скачать K.O. Gateway (.apk)', apkUrl, 'secondary']);
   }} else if (isIOS) {{
     if (hasHapp) btns.push(['⚡ Добавить подписку в Happ', happDeep, 'secondary']);
@@ -2383,6 +2388,7 @@ details.key summary::-webkit-details-marker{{display:none}}
     btns.push(['Подключение идёт через WDTT: кнопка ниже добавляет сервер в приложение одним тапом.', '', 'note']);
   }} else if (isWindows) {{
     btns.push(['🪟 Скачать K.O. Gateway для Windows (.exe)', winExe, 'primary']);
+    if (hasHapp) btns.push(['⚡ Добавить подписку в Happ', happDeep, 'secondary']);
     btns.push(['📋 Скопировать ссылку подписки', 'copy:' + subUrl, 'secondary']);
   }} else {{
     btns.push(['Подключить на Android (K.O. Gateway)', appDeep, 'primary']);
@@ -2534,11 +2540,8 @@ async def handle_connect_links(request: web.Request) -> web.Response:
         base = f"{request.url.scheme}://{request.url.host}"
         if request.url.port and request.url.port not in (80, 443):
             base = f"{base}:{request.url.port}"
-    include_happ = _is_ios_ua(request.headers.get("User-Agent", ""))
-    if (request.query.get("platform") or "").strip().lower() == "ios":
-        include_happ = True
     return web.json_response(
-        await build_connect_payload(token, base, include_happ=include_happ)
+        await build_connect_payload(token, base, include_happ=True)
     )
 
 
@@ -2627,10 +2630,10 @@ def _drop_unready_wdtt(payload: dict) -> None:
 async def build_connect_payload(token: str, base: str, include_happ: bool = True) -> dict:
     """Ссылки автоимпорта подписки — общий источник для /connect и кабинета.
 
-    Android — rawline://addsub/<base64(url#name)>, iOS — vkturnproxy://import
-    и Happ (happ://crypt5, когда API шифрования доступен). Для не-iOS
-    запросов include_happ=False, чтобы не ходить во внешний сервис впустую.
-    Windows пока без схемы: клиент импортирует подписку сам.
+    Android — rawline://addsub/<base64(url#name)>, iOS — vkturnproxy://import,
+    Windows — kogateway://addsub. Happ (happ://crypt5) включается при
+    include_happ=True (по умолчанию) и доступен на всех трёх платформах,
+    когда API шифрования отвечает.
     """
     customer = await get_customer_by_subscription_token(token)
     sub_url = f"{base}/s/{token}"

@@ -497,7 +497,7 @@
     const devUsed = Number(me.devices_online || 0);
     const devLimit = Number(me.max_devices || 0);
     let devicesHtml = '';
-    if (devLimit > 0 && isSubActive) {
+    if (devLimit > 0 && isSubActive && !me.unlimited_devices) {
       const over = devUsed > devLimit;
       const full = devUsed >= devLimit;
       const soon = !full && devUsed === devLimit - 1;
@@ -533,8 +533,11 @@
     let connectNote = '';
     if (plat === 'android') {
       const href = deep.android || deep.sub_url || connectUrl;
-      connectBtn = `<a class="btn" href="${esc(href)}">Подключить на Android (K.O. Gateway)</a>`;
-      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если приложение ещё не установлено — сначала скачайте APK ниже.';
+      const happHref = deep.happ || '';
+      connectBtn = `
+        <a class="btn" href="${esc(href)}">Подключить на Android (K.O. Gateway)</a>
+        ${happHref ? `<a class="btn secondary" href="${esc(happHref)}">⚡ Добавить подписку в Happ</a>` : ''}`;
+      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если приложение ещё не установлено — сначала скачайте APK ниже. Happ добавляет подписку по отдельной ссылке.';
     } else if (plat === 'ios') {
       const iosHref = deep.ios || '';
       const happHref = deep.happ || '';
@@ -553,11 +556,14 @@
       }
     } else if (plat === 'windows') {
       const href = deep.windows || '';
+      const happHref = deep.happ || '';
       connectBtn = `
             ${href ? `<a class="btn" href="${esc(href)}">Подключить на Windows (K.O. Gateway)</a>` : ''}
-            <a class="btn ${href ? 'secondary' : ''}" href="${esc(winUrl)}" download>🪟 Скачать установщик (.exe)</a>`;
-      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если клиент ещё не установлен — сначала скачайте установщик, поставьте приложение, потом нажмите «Подключить».';
+            ${happHref ? `<a class="btn ${href ? 'secondary' : ''}" href="${esc(happHref)}">⚡ Добавить подписку в Happ</a>` : ''}
+            <a class="btn ${(href || happHref) ? 'secondary' : ''}" href="${esc(winUrl)}" download>🪟 Скачать установщик (.exe)</a>`;
+      connectNote = 'Подписка добавится в K.O. Gateway автоматически. Если клиент ещё не установлен — сначала скачайте установщик, поставьте приложение, потом нажмите «Подключить». Happ добавляет подписку по отдельной ссылке.';
     } else if (plat === 'macos') {
+      // macOS: основная кнопка — страница подключения; Happ доступен ниже.
       connectBtn = `<a class="btn" href="${esc(connectUrl)}">Открыть страницу подключения</a>`;
       connectNote = 'Отдельного клиента для macOS нет — подключитесь с iPhone (WDTT) или с Windows-клиента.';
     } else {

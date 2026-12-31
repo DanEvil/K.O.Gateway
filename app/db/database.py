@@ -389,6 +389,7 @@ async def init_db() -> None:
             "ref_percent": "INTEGER NOT NULL DEFAULT 0",
             "yookassa_payment_method_id": "TEXT",
             "agreed_to_terms_at": "INTEGER NOT NULL DEFAULT 0",
+            "unlimited_devices": "INTEGER NOT NULL DEFAULT 0",
         }
         for column, ddl in customer_columns.items():
             if column not in cols:
@@ -2371,6 +2372,7 @@ _CUSTOMER_UPDATABLE = {
     "ref_percent",
     "yookassa_payment_method_id",
     "payment_method_id",
+    "unlimited_devices",
 }
 
 

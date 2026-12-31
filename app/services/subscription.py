@@ -139,11 +139,13 @@ async def ensure_customer_profiles(customer: dict, *, raise_on_error: bool = Fal
                         )
                     except Exception:
                         plan = {}
+                from app.services.panel_devices import device_limit_for
+
                 pwd = await client.add_user(
                     comment=f"tg{telegram_id}",
                     expires_at=int(customer.get("expires_at") or 0),
                     total_gb=int((plan or {}).get("traffic_gb") or 0),
-                    max_devices=int((plan or {}).get("max_devices") or 3),
+                    max_devices=device_limit_for(customer, (plan or {}).get("max_devices") or 3),
                 )
                 if not pwd:
                     raise RuntimeError("WDTT: панель не вернула пароль пользователя")

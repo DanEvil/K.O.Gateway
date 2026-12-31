@@ -223,7 +223,7 @@ async def test_connect_page_ios_offers_happ_when_crypt_available(monkeypatch):
     assert seen["url"].endswith("/happ/tok-iOS1")
 
 
-async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
+async def test_connect_links_addsub_happ_for_all_platforms(monkeypatch):
     from aiohttp.test_utils import make_mocked_request
     from app.web.routes import subscriptions as subscr
 
@@ -253,7 +253,7 @@ async def test_connect_links_addsub_happ_only_for_ios(monkeypatch):
         headers={"User-Agent": "KOGateway/1.0 (Android)"},
     )
     android_data = json.loads((await subscr.handle_connect_links(android_req)).text)
-    assert android_data["addsub_happ"] == ""
+    assert android_data["addsub_happ"] == "happ://crypt5/abc"
 
     # iOS-приложение может не содержать «iPhone» в UA — ловим маркер iOS.
     app_req = make_mocked_request(

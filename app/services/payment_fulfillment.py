@@ -36,6 +36,7 @@ async def _update_panel(customer: dict, expires_at: int, max_devices: int | None
     Если ключ потерян в панели — создаём новый и сохраняем в БД.
     """
     from app.db.database import update_customer_fields
+    from app.services.panel_devices import device_limit_for, has_unlimited_devices
     from bot import get_client
 
     telegram_id = int(customer.get("telegram_id") or 0)
@@ -43,12 +44,13 @@ async def _update_panel(customer: dict, expires_at: int, max_devices: int | None
     password = (customer.get("wdtt_password") or "").strip()
     if not server_id or not password:
         raise RuntimeError(f"WDTT: у tg {telegram_id} не настроены сервер или ключ")
+    unlimited_devices = has_unlimited_devices(customer)
     client = await get_client(int(server_id))
     try:
         info = await client.get_user_info(password)
         if info is None:
             # Ключ потерян в панели: выпускаем новый, чтобы клиент не остался без доступа.
-            limit = int(max_devices) if max_devices is not None else 3
+            limit = device_limit_for(customer, max_devices if max_devices is not None else 3)
             new_password = await client.add_user(
                 comment=f"tg{telegram_id}",
                 expires_at=int(expires_at),
@@ -65,7 +67,8 @@ async def _update_panel(customer: dict, expires_at: int, max_devices: int | None
             except Exception:
                 log.warning("fulfillment: VK-хеши не созданы для tg %s", telegram_id)
             return
-        limit = int(max_devices) if max_devices is not None else int(info.get("max_devices") or 3)
+        current_limit = int(max_devices) if max_devices is not None else int(info.get("max_devices") or 3)
+        limit = device_limit_for(customer, current_limit) if unlimited_devices else current_limit
         traffic = int(total_gb) if total_gb is not None else int(info.get("total_gb") or 0)
         await client.update_user(
             old_password=password,

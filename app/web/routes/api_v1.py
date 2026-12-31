@@ -323,6 +323,7 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
         "trial_used": await has_used_trial(uid),
         "brand": config.BRAND_NAME,
         "is_admin": is_admin_uid(uid),
+        "unlimited_devices": bool(customer and customer.get("unlimited_devices")),
         "windows_ps_command": "",
         "vapid_public_key": (getattr(config, "VAPID_PUBLIC_KEY", "") or "").strip(),
         "aivpn_uri": (
@@ -347,7 +348,7 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
             "paused_at": int(customer.get("paused_at") or 0),
             "low_data_mode": bool(customer.get("low_data_mode")),
             "custom_direct_domains": _json_list(customer.get("custom_direct_domains")),
-            "max_devices": int(plan.get("max_devices") or 3),
+            "max_devices": 0 if result["unlimited_devices"] else int(plan.get("max_devices") or 3),
         })
         # Шаг 4: данные для страницы /connect и автоимпорта в приложениях
         token = (customer.get("sub_token") or customer.get("sub_id") or "").strip()
@@ -384,12 +385,17 @@ async def status_payload(uid: int, platform: str | None = None) -> dict:
                 "limit_bytes": int(limit_gb * 1024**3) if limit_gb else 0,
                 "unlimited": limit_gb == 0,
             }
-            result["max_devices"] = int(info.get("max_devices") or plan.get("max_devices") or 3)
-            from app.services.panel_devices import bound_device_count
+            if result["unlimited_devices"]:
+                result["max_devices"] = 0
+                result["devices_online"] = 0
+                result["devices_bound"] = 0
+            else:
+                result["max_devices"] = int(info.get("max_devices") or plan.get("max_devices") or 3)
+                from app.services.panel_devices import bound_device_count
 
-            devices_bound = bound_device_count(info)
-            result["devices_online"] = devices_bound
-            result["devices_bound"] = devices_bound
+                devices_bound = bound_device_count(info)
+                result["devices_online"] = devices_bound
+                result["devices_bound"] = devices_bound
             links = await b.links_json(
                 client,
                 customer["wdtt_password"],

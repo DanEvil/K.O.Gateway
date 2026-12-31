@@ -112,6 +112,7 @@ class Customer(TypedDict):
     utm_source: NotRequired[str | None]
     ref_percent: NotRequired[int]
     yookassa_payment_method_id: NotRequired[str | None]
+    unlimited_devices: NotRequired[bool | int]
 
 
 class Payment(TypedDict):

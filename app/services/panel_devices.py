@@ -12,6 +12,25 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+# Панель WDTT требует явный числовой лимит и не даёт выставить его ниже
+# числа уже привязанных устройств. Для профилей с флагом unlimited_devices
+# передаём заведомо высокий предел, чтобы проверки панели не блокировали
+# подключение новых устройств.
+UNLIMITED_DEVICES = 9999
+
+
+def has_unlimited_devices(customer: dict | None) -> bool:
+    return bool(isinstance(customer, dict) and customer.get("unlimited_devices"))
+
+
+def device_limit_for(customer: dict | None, fallback: int | None = 3) -> int:
+    if has_unlimited_devices(customer):
+        return UNLIMITED_DEVICES
+    try:
+        return int(fallback if fallback is not None else 3)
+    except (TypeError, ValueError):
+        return 3
+
 
 def _non_empty_ids(value: Any) -> list[str]:
     if isinstance(value, str):

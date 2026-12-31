@@ -468,9 +468,11 @@ async def api_me(request: web.Request) -> web.Response:
 
     stored_aivpn = str((customer or {}).get("aivpn_uri") or "").strip()
     schedule_aivpn_provisioning(customer)
+    unlimited_devices = bool(customer and customer.get("unlimited_devices"))
     result = {
         "telegram_id": uid,
         "has_subscription": bool(customer and customer.get("wdtt_password")),
+        "unlimited_devices": unlimited_devices,
         "trial_used": await has_used_trial(uid),
         "is_admin": is_admin_uid(uid),
         "bot_username": (getattr(config, "TELEGRAM_BOT_USERNAME", "") or "").strip(),
@@ -522,9 +524,13 @@ async def api_me(request: web.Request) -> web.Response:
         # Занятые слоты — реальные привязки устройств в панели WDTT.
         from app.services.panel_devices import bound_device_count, panel_user_info
 
-        panel_info = await panel_user_info(customer)
-        device_count = bound_device_count(panel_info)
-        plan_max_devices = plan.get("max_devices", 3)
+        if unlimited_devices:
+            device_count = 0
+            plan_max_devices = 0
+        else:
+            panel_info = await panel_user_info(customer)
+            device_count = bound_device_count(panel_info)
+            plan_max_devices = plan.get("max_devices", 3)
         result.update({
             "device_count": device_count,
             "device_limit": plan_max_devices,

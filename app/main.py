@@ -405,7 +405,14 @@ async def _subscription_device_counts(request: Request, customer: dict) -> tuple
     само по себе устройство не занимает, поэтому Redis-лимитер здесь не
     трогаем: иначе каждый UA/подсеть добавлял бы «устройство».
     """
-    from app.services.panel_devices import bound_device_count, panel_user_info
+    from app.services.panel_devices import (
+        bound_device_count,
+        has_unlimited_devices,
+        panel_user_info,
+    )
+
+    if has_unlimited_devices(customer):
+        return 0, 0
 
     plan_id = str(customer.get("plan_id") or "")
     max_devices = 3
