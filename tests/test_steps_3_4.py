@@ -37,6 +37,34 @@ CFG = {
     "BRAND_NAME": "K.O. Gateway",
 }
 
+WHITELIST_CFG = {
+    "CDN_XHTTP_ENABLED": True,
+    "CDN_XHTTP_HOST": "cdn-xhttp.example.test",
+    "CDN_XHTTP_PATH": "/cdn-bjitd7uqe9.json",
+    "CDN_XHTTP_SESSION_KEY": "sk",
+    "CDN_XHTTP_SEQ_KEY": "sq",
+    "CDN_XHTTP_PAD_KEY": "pk",
+    "CDN_XHTTP_PAD_HEADER": "X-Client-Pad",
+    "CDN_XHTTP_COOKIE": "",
+    "CDN_XHTTP_MAX_CONCURRENCY": "8-16",
+    "HYSTERIA2_ENABLED": True,
+    "HYSTERIA2_SERVER": "78.17.16.23",
+    "HYSTERIA2_PORT": 444,
+    "HYSTERIA2_PASSWORD": "hy-auth-secret",
+    "HYSTERIA2_SNI": "hy.example.test",
+    "HYSTERIA2_OBFS": "salamander",
+    "HYSTERIA2_OBFS_PASSWORD": "hy-obfs-secret",
+    "HYSTERIA2_INSECURE": True,
+    "VLESS_XHTTP_SUB_PATHS": "",
+    "VLESS_REALITY_XHTTP_PORT": 20443,
+    "VLESS_REALITY_XHTTP_HOST": "vpn.example.test",
+    "VLESS_REALITY_XHTTP_PATH": "/xhttp",
+    "CDN_HOST": "",
+    "YC_SERVERLESS_HOST": "",
+    "BS_ENTRY_ENABLED": False,
+    "RU_EXIT_ENABLED": False,
+}
+
 
 class _Cfg:
     def __getattr__(self, name):
@@ -103,6 +131,8 @@ def sub_env(monkeypatch):
     monkeypatch.setattr(main.bot, "redis_client", redis)
     for k, v in CFG.items():
         monkeypatch.setattr(main.config, k, v)
+    for k, v in WHITELIST_CFG.items():
+        monkeypatch.setattr(main.config, k, v)
     return redis
 
 
@@ -118,10 +148,13 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     a_tags = [o["tag"] for o in a["outbounds"] if o["type"] == "vless"]
     i_tags = [o["tag"] for o in i["outbounds"] if o["type"] == "vless"]
     assert "3-vless-xhttp-front" in a_tags and "2-vless-xhttp-front" in i_tags
-    # Happ — Xray-клиент: получает base64-список vless://, не sing-box JSON
+    # Happ — Xray-клиент: получает base64-список рабочих ссылок (CDN XHTTP + Hysteria2)
     assert happ.headers["content-type"].startswith("text/plain")
     happ_links = base64.b64decode(happ.text).decode().splitlines()
-    assert happ_links and all(link.startswith("vless://") for link in happ_links)
+    assert len(happ_links) == 2
+    assert happ_links[0].startswith("vless://") and "cdn-xhttp.example.test" in happ_links[0]
+    assert happ_links[1].startswith("hy2://")
+    assert not any("vpn.example.test" in link for link in happ_links)
     # кэш раздельный по платформе, TTL 600
     cached = {k: t for k, t in sub_env.ttls.items() if k.startswith("sub:token-1:")}
     assert set(cached) == {"sub:token-1:android", "sub:token-1:ios"}

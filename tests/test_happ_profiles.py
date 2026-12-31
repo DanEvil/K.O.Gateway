@@ -145,6 +145,16 @@ class _Cfg:
             "RU_EXIT_FLOW": "xtls-rprx-vision",
             "RU_EXIT_REMARK": "Россия",
             "CLOUD_GATEWAY_HOST": "",
+            "HYSTERIA2_ENABLED": True,
+            "HYSTERIA2_SERVER": "78.17.16.23",
+            "HYSTERIA2_PORT": 444,
+            "HYSTERIA2_PASSWORD": "hy-auth-secret",
+            "HYSTERIA2_SNI": "hy.example.test",
+            "HYSTERIA2_OBFS": "salamander",
+            "HYSTERIA2_OBFS_PASSWORD": "hy-obfs-secret",
+            "HYSTERIA2_INSECURE": True,
+            "HYSTERIA2_UP_MBPS": 100,
+            "HYSTERIA2_DOWN_MBPS": 100,
         }
         self.values.update(values)
 
@@ -172,19 +182,23 @@ def test_happ_subscription_keeps_xdrive_first_and_adds_all_vless_profiles():
         "K.O. Gateway · CDN WS",
         "K.O. Gateway · YC Serverless",
         "Мобильный (БС)",
+        "Россия",
+        "K.O. Gateway · CDN XHTTP",
+        "K.O. Gateway · Hysteria2",
+    }
+    assert expected <= set(remarks), (expected - set(remarks), remarks)
+    for removed in (
         "K.O. Gateway",
         "K.O. Gateway (резерв)",
         "K.O. Gateway · Reality XHTTP",
         "K.O. Gateway · Reality",
-        "Россия",
         "K.O. Gateway · WS Front",
-        "K.O. Gateway · CDN XHTTP",
-    }
-    assert expected <= set(remarks), (expected - set(remarks), remarks)
+    ):
+        assert removed not in remarks
 
     by_remark = _by_remark(payload)
     for remark, config in by_remark.items():
-        if remark == sg.S3BOOST_HAPP_REMARK:
+        if remark in (sg.S3BOOST_HAPP_REMARK, "K.O. Gateway · Hysteria2"):
             continue
         outbound = _vless(config)
         settings = outbound["settings"]
@@ -218,50 +232,11 @@ def test_happ_subscription_keeps_xdrive_first_and_adds_all_vless_profiles():
     assert bs["streamSettings"]["realitySettings"]["publicKey"] == PUBLIC_KEY
     assert bs["streamSettings"]["realitySettings"]["shortId"] == "beefdead"
 
-    # XHTTP front paths, no flow on XHTTP.
-    for remark, path in (("K.O. Gateway", "/xhttp"), ("K.O. Gateway (резерв)", "/xhttp-of")):
-        xhttp = _vless(by_remark[remark])
-        assert xhttp["settings"]["address"] == "sub.example.test"
-        assert xhttp["settings"]["id"] == PERSONAL_UUID
-        assert "flow" not in xhttp["settings"]
-        assert xhttp["streamSettings"]["network"] == "xhttp"
-        assert xhttp["streamSettings"]["security"] == "tls"
-        assert xhttp["streamSettings"]["xhttpSettings"]["path"] == path
-        assert xhttp["streamSettings"]["xhttpSettings"]["mode"] == "auto"
-        assert xhttp["streamSettings"]["xhttpSettings"]["host"] == "sub.example.test"
-
-    # Reality + XHTTP on 20443.
-    rx = _vless(by_remark["K.O. Gateway · Reality XHTTP"])
-    assert rx["settings"]["port"] == 20443
-    assert rx["settings"]["id"] == PERSONAL_UUID
-    assert "flow" not in rx["settings"]
-    assert rx["streamSettings"]["network"] == "xhttp"
-    assert rx["streamSettings"]["security"] == "reality"
-    assert rx["streamSettings"]["realitySettings"]["serverName"] == "ya.ru"
-    assert rx["streamSettings"]["xhttpSettings"]["path"] == "/xhttp"
-    assert rx["streamSettings"]["xhttpSettings"]["host"] == "ya.ru"
-
-    # Reality TCP.
-    reality = _vless(by_remark["K.O. Gateway · Reality"])
-    assert reality["settings"]["address"] == "vpn.example.test"
-    assert reality["settings"]["port"] == 443
-    assert reality["settings"]["id"] == PERSONAL_UUID
-    assert reality["settings"]["flow"] == "xtls-rprx-vision"
-    assert reality["streamSettings"]["network"] == "tcp"
-    assert reality["streamSettings"]["realitySettings"]["shortId"] == "deadbeef"
-
     # RU exit.
     ru_exit = _vless(by_remark["Россия"])
     assert ru_exit["settings"]["address"] == "ru-exit.example.test"
     assert ru_exit["settings"]["id"] == PERSONAL_UUID
     assert ru_exit["streamSettings"]["realitySettings"]["shortId"] == "cafebabe"
-
-    # WS front on the subscription domain.
-    ws_front = _vless(by_remark["K.O. Gateway · WS Front"])
-    assert ws_front["settings"]["address"] == "sub.example.test"
-    assert ws_front["settings"]["id"] == PERSONAL_UUID
-    assert ws_front["streamSettings"]["network"] == "ws"
-    assert ws_front["streamSettings"]["wsSettings"]["path"] == "/ws"
 
     # CDN XHTTP keeps extra from the Android xrayoutbound wrapper and uses flat settings.
     cdn_xhttp = _vless(by_remark["K.O. Gateway · CDN XHTTP"])
@@ -306,33 +281,12 @@ def test_happ_subscription_respects_disabled_profiles():
             YC_SERVERLESS_HOST="",
             BS_ENTRY_ENABLED=False,
             RU_EXIT_ENABLED=False,
+            HYSTERIA2_ENABLED=False,
             VLESS_SERVER="",
         ),
         personal_uuid=PERSONAL_UUID,
     )
     assert [item["remarks"] for item in payload] == [sg.S3BOOST_HAPP_REMARK]
-
-
-def test_happ_subscription_vless_ws_profile_is_included_when_configured():
-    payload = hs.build_happ_subscription(
-        _Cfg(
-            VLESS_XHTTP_ENABLED=False,
-            VLESS_WS_FRONT_ENABLED=False,
-            CDN_HOST="",
-            CDN_XHTTP_ENABLED=False,
-            YC_SERVERLESS_HOST="",
-            BS_ENTRY_ENABLED=False,
-            RU_EXIT_ENABLED=False,
-            VLESS_HOST="ws-only.example.test",
-            WS_PATH="/custom-ws",
-        ),
-        personal_uuid=PERSONAL_UUID,
-    )
-    ws = _vless(_by_remark(payload)["K.O. Gateway · WS"])
-    assert ws["settings"]["address"] == "ws-only.example.test"
-    assert "flow" not in ws["settings"]
-    assert ws["streamSettings"]["network"] == "ws"
-    assert ws["streamSettings"]["wsSettings"]["path"] == "/custom-ws"
 
 
 def test_happ_subscription_includes_cloud_gateway_as_xhttp():
@@ -360,31 +314,12 @@ def test_happ_subscription_includes_cloud_gateway_as_xhttp():
     assert gateway["streamSettings"]["xhttpSettings"]["host"] == "gw.example.test"
 
 
-def test_happ_subscription_xhttp_falls_back_to_primary_path():
-    payload = hs.build_happ_subscription(
-        _Cfg(
-            VLESS_XHTTP_SUB_PATHS="",
-            VLESS_WS_FRONT_ENABLED=False,
-            CDN_HOST="",
-            CDN_XHTTP_ENABLED=False,
-            YC_SERVERLESS_HOST="",
-            BS_ENTRY_ENABLED=False,
-            RU_EXIT_ENABLED=False,
-            VLESS_SERVER="",
-        ),
-        personal_uuid=PERSONAL_UUID,
-    )
-    xhttp = _vless(_by_remark(payload)["K.O. Gateway"])
-    assert xhttp["settings"]["address"] == "sub.example.test"
-    assert xhttp["streamSettings"]["xhttpSettings"]["path"] == "/xhttp"
-
-
 def test_happ_subscription_uses_shared_uuid_when_no_personal_uuid():
     payload = hs.build_happ_subscription(_Cfg(), personal_uuid="")
-    reality = _vless(_by_remark(payload)["K.O. Gateway · Reality"])
-    assert reality["settings"]["id"] == NL_UUID
-    xhttp = _vless(_by_remark(payload)["K.O. Gateway"])
-    assert xhttp["settings"]["id"] == NL_UUID
+    cdn_xhttp = _vless(_by_remark(payload)["K.O. Gateway · CDN XHTTP"])
+    assert cdn_xhttp["settings"]["id"] == NL_UUID
+    cdn_ws = _vless(_by_remark(payload)["K.O. Gateway · CDN WS"])
+    assert cdn_ws["settings"]["id"] == NL_UUID
 
 
 class FakeRedis:
@@ -464,13 +399,31 @@ def _setup_app(monkeypatch, customer):
         "VLESS_HOST": "",
         "CDN_HOST": "cdn.example.test",
         "CDN_WS_PATH": "/cdn-stream-v1",
-        "CDN_XHTTP_ENABLED": False,
+        "CDN_XHTTP_ENABLED": True,
+        "CDN_XHTTP_HOST": "cdn-xhttp.example.test",
+        "CDN_XHTTP_PATH": "/cdn-bjitd7uqe9.json",
+        "CDN_XHTTP_SESSION_KEY": "sk",
+        "CDN_XHTTP_SEQ_KEY": "sq",
+        "CDN_XHTTP_PAD_KEY": "pk",
+        "CDN_XHTTP_PAD_HEADER": "X-Client-Pad",
+        "CDN_XHTTP_COOKIE": "session_id=deadbeef",
+        "CDN_XHTTP_MAX_CONCURRENCY": "8-16",
         "YC_SERVERLESS_HOST": "",
         "YC_SERVERLESS_PATH": "/api/v1/stream",
         "YC_SERVERLESS_UUID": "",
         "BS_ENTRY_ENABLED": False,
         "RU_EXIT_ENABLED": False,
         "CLOUD_GATEWAY_HOST": "",
+        "HYSTERIA2_ENABLED": True,
+        "HYSTERIA2_SERVER": "78.17.16.23",
+        "HYSTERIA2_PORT": 444,
+        "HYSTERIA2_PASSWORD": "hy-auth-secret",
+        "HYSTERIA2_SNI": "hy.example.test",
+        "HYSTERIA2_OBFS": "salamander",
+        "HYSTERIA2_OBFS_PASSWORD": "hy-obfs-secret",
+        "HYSTERIA2_INSECURE": True,
+        "HYSTERIA2_UP_MBPS": 100,
+        "HYSTERIA2_DOWN_MBPS": 100,
     }
     for key, value in values.items():
         monkeypatch.setattr(main.config, key, value, raising=False)
@@ -495,12 +448,17 @@ async def test_happ_endpoint_returns_multiple_profiles(monkeypatch):
     remarks = {item["remarks"] for item in payload}
     assert {
         "K.O. Gateway · CDN WS",
+        "K.O. Gateway · CDN XHTTP",
+        "K.O. Gateway · Hysteria2",
+    } <= remarks
+    for removed in (
+        "K.O. Gateway",
+        "K.O. Gateway (резерв)",
         "K.O. Gateway · Reality XHTTP",
         "K.O. Gateway · Reality",
         "K.O. Gateway · WS Front",
-        "K.O. Gateway",
-        "K.O. Gateway (резерв)",
-    } <= remarks
+    ):
+        assert removed not in remarks
     assert response.headers["profile-title"] == "K.O. Gateway"
     assert response.headers["cache-control"] == "no-store"
     assert response.headers.get("x-wdtt-link") is None
@@ -528,5 +486,5 @@ async def test_happ_endpoint_falls_back_to_ensure_user_uuid(monkeypatch):
     assert response.status_code == 200, response.text
     ensure_uuid.assert_awaited_once_with(11)
     payload = response.json()
-    reality = _vless(_by_remark(payload)["K.O. Gateway · Reality"])
-    assert reality["settings"]["id"] == PERSONAL_UUID
+    cdn_xhttp = _vless(_by_remark(payload)["K.O. Gateway · CDN XHTTP"])
+    assert cdn_xhttp["settings"]["id"] == PERSONAL_UUID

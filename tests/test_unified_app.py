@@ -230,6 +230,27 @@ def _configure_vless(monkeypatch):
     monkeypatch.setattr(main.config, "VLESS_XHTTP_PATH", "/xhttp")
     monkeypatch.setattr(main.config, "VLESS_XHTTP_SUB_PATHS", "/xhttp:K.O. Gateway")
     monkeypatch.setattr(main.config, "VLESS_XHTTP_OF_UUID", "")
+    monkeypatch.setattr(main.config, "CDN_HOST", "")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_ENABLED", True)
+    monkeypatch.setattr(main.config, "CDN_XHTTP_HOST", "cdn-xhttp.example.test")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_PATH", "/cdn-bjitd7uqe9.json")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_SESSION_KEY", "sk")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_SEQ_KEY", "sq")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_PAD_KEY", "pk")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_PAD_HEADER", "X-Client-Pad")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_COOKIE", "")
+    monkeypatch.setattr(main.config, "CDN_XHTTP_MAX_CONCURRENCY", "8-16")
+    monkeypatch.setattr(main.config, "YC_SERVERLESS_HOST", "")
+    monkeypatch.setattr(main.config, "BS_ENTRY_ENABLED", False)
+    monkeypatch.setattr(main.config, "RU_EXIT_ENABLED", False)
+    monkeypatch.setattr(main.config, "HYSTERIA2_ENABLED", True)
+    monkeypatch.setattr(main.config, "HYSTERIA2_SERVER", "78.17.16.23")
+    monkeypatch.setattr(main.config, "HYSTERIA2_PORT", 444)
+    monkeypatch.setattr(main.config, "HYSTERIA2_PASSWORD", "hy-auth-secret")
+    monkeypatch.setattr(main.config, "HYSTERIA2_SNI", "hy.example.test")
+    monkeypatch.setattr(main.config, "HYSTERIA2_OBFS", "salamander")
+    monkeypatch.setattr(main.config, "HYSTERIA2_OBFS_PASSWORD", "hy-obfs-secret")
+    monkeypatch.setattr(main.config, "HYSTERIA2_INSECURE", True)
     monkeypatch.setattr(main.config, "BRAND_NAME", "K.O. Gateway")
 
 
@@ -260,12 +281,15 @@ async def test_happ_subscription_returns_base64_vless_list(monkeypatch):
     assert response.headers["content-type"].startswith("text/plain")
     assert response.headers["profile-title"] == "K.O. Gateway"
     decoded = base64.b64decode(response.text).decode()
-    links = [line for line in decoded.splitlines() if line.startswith("vless://")]
-    assert len(links) == 3
-    assert any("type=xhttp" in link and "security=tls" in link for link in links)
-    assert any("type=xhttp" in link and "security=reality" in link for link in links)
-    assert any("type=tcp" in link and "security=reality" in link for link in links)
-    assert all("00000000-0000-4000-8000-000000000001" in link for link in links)
+    lines = decoded.splitlines()
+    assert len(lines) == 2
+    vless = [line for line in lines if line.startswith("vless://")]
+    hy2 = [line for line in lines if line.startswith("hy2://")]
+    assert len(vless) == 1 and len(hy2) == 1
+    assert "type=xhttp" in vless[0] and "security=tls" in vless[0]
+    assert "mode=packet-up" in vless[0]
+    assert "00000000-0000-4000-8000-000000000001" in vless[0]
+    assert not any("vpn.example.test" in line for line in lines)
     assert response.headers["subscription-userinfo"].startswith("upload=0; download=0")
 
 
@@ -282,7 +306,8 @@ async def test_legacy_vless_sub_endpoint_returns_base64(monkeypatch):
 
     assert response.status_code == 200, response.text
     decoded = base64.b64decode(response.text).decode()
-    assert decoded.count("vless://") == 3
+    assert decoded.count("vless://") == 1
+    assert decoded.count("hy2://") == 1
     assert "11111111-2222-4333-8444-555555555555" in decoded
     assert response.headers["content-disposition"].startswith("attachment")
 
@@ -315,10 +340,11 @@ def test_personal_uuid_is_used_on_every_transport(monkeypatch):
     body = vless_links.build_subscription("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
     links = base64.b64decode(body).decode().splitlines()
 
-    assert len(links) == 4
-    assert all(
-        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" in link for link in links
-    )
+    assert len(links) == 2
+    vless = [link for link in links if link.startswith("vless://")]
+    assert len(vless) == 1
+    assert "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" in vless[0]
+    assert any(link.startswith("hy2://") for link in links)
 
 
 def test_vless_server_payload_covers_all_inbounds(monkeypatch):

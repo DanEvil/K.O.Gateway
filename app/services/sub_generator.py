@@ -1349,9 +1349,9 @@ def _cdn_xhttp_extra(cfg: Any, host: str, path: str) -> dict:
         "downloadHTTPMethod": "GET",
         "noSSEHeader": True,
         "noGRPCHeader": True,
-        "scMaxBufferedPosts": 100,
+        "scMaxBufferedPosts": 200,
         "scMaxEachPostBytes": 3000000,
-        "scMinPostsIntervalMs": "5-10",
+        "scMinPostsIntervalMs": "0-2",
         "serverMaxHeaderBytes": 32768,
         "headers": headers,
     }

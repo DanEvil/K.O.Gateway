@@ -331,93 +331,7 @@ def build_happ_subscription(
             "K.O. Gateway · BS Entry",
         )
 
-    # 4. VLESS XHTTP front paths (sub.ko-gateway.ru or YC container).
-    xhttp_enabled = bool(_cfg_get(cfg, "VLESS_XHTTP_ENABLED", False))
-    xhttp_host = _host_only(
-        _cfg_get(cfg, "VLESS_XHTTP_HOST", "")
-        or _cfg_get(cfg, "VLESS_SERVER", "")
-    )
-    if xhttp_enabled and xhttp_host:
-        raw_paths = str(_cfg_get(cfg, "VLESS_XHTTP_SUB_PATHS", "") or "")
-        pairs: list[tuple[str, str]] = []
-        for chunk in raw_paths.split(","):
-            chunk = chunk.strip()
-            if not chunk:
-                continue
-            path_part, _, remark_part = chunk.partition(":")
-            path = path_part.strip()
-            if not path:
-                continue
-            pairs.append((path, remark_part.strip()))
-        if not pairs:
-            default_path = str(
-                _cfg_get(cfg, "VLESS_XHTTP_PATH", "/xhttp") or "/xhttp"
-            ).strip() or "/xhttp"
-            pairs.append(
-                (
-                    default_path,
-                    str(_cfg_get(cfg, "VLESS_XHTTP_REMARK", "") or ""),
-                )
-            )
-        for path, pair_remark in pairs:
-            link_uuid = base_uuid
-            if not link_uuid and path == "/xhttp-of":
-                link_uuid = str(
-                    _cfg_get(cfg, "VLESS_XHTTP_OF_UUID", "") or ""
-                ).strip()
-            if not link_uuid:
-                continue
-            remark = pair_remark or str(
-                _cfg_get(cfg, "VLESS_XHTTP_REMARK", "") or ""
-            )
-            add(
-                _vless_outbound(
-                    address=xhttp_host,
-                    port=int(_cfg_get(cfg, "VLESS_XHTTP_PORT", 443) or 443),
-                    uuid_value=link_uuid,
-                    stream=_tls_stream(
-                        "xhttp",
-                        server_name=xhttp_host,
-                        fingerprint=fingerprint,
-                        alpn=["h2", "http/1.1"],
-                        xhttp=_xhttp_settings(cfg, xhttp_host, path),
-                    ),
-                ),
-                remark,
-                f"K.O. Gateway · XHTTP {path}",
-            )
-
-    # 5. VLESS Reality + XHTTP (port 20443, whitelisted SNI).
-    vless_enabled = bool(_cfg_get(cfg, "VLESS_ENABLED", True))
-    vless_server = str(_cfg_get(cfg, "VLESS_SERVER", "") or "").strip()
-    public_key = str(_cfg_get(cfg, "VLESS_PUBLIC_KEY", "") or "").strip()
-    sni = str(_cfg_get(cfg, "VLESS_SNI", "ya.ru") or "ya.ru").strip() or "ya.ru"
-    if vless_enabled and vless_server and base_uuid and public_key:
-        rx_host = _host_only(
-            _cfg_get(cfg, "VLESS_REALITY_XHTTP_HOST", "") or vless_server
-        )
-        rx_path = str(
-            _cfg_get(cfg, "VLESS_REALITY_XHTTP_PATH", "/xhttp") or "/xhttp"
-        ).strip() or "/xhttp"
-        add(
-            _vless_outbound(
-                address=rx_host,
-                port=int(_cfg_get(cfg, "VLESS_REALITY_XHTTP_PORT", 20443) or 20443),
-                uuid_value=base_uuid,
-                stream=_reality_stream(
-                    "xhttp",
-                    server_name=sni,
-                    fingerprint=fingerprint,
-                    public_key=public_key,
-                    short_id=str(_cfg_get(cfg, "VLESS_SHORT_ID", "") or ""),
-                    xhttp=_xhttp_settings(cfg, sni, rx_path),
-                ),
-            ),
-            "K.O. Gateway · Reality XHTTP",
-            "Reality XHTTP",
-        )
-
-    # 6. Cloud gateway (legacy HTTP/2 transport mapped to current XHTTP).
+    # 4. Cloud gateway (legacy HTTP/2 transport mapped to current XHTTP).
     cloud_host = _host_only(_cfg_get(cfg, "CLOUD_GATEWAY_HOST", ""))
     cloud_uuid = (
         personal
@@ -445,42 +359,7 @@ def build_happ_subscription(
             "Cloud Gateway",
         )
 
-    # 7. VLESS Reality TCP.
-    if vless_enabled and vless_server and base_uuid:
-        security = str(
-            _cfg_get(cfg, "VLESS_SECURITY", "reality") or "reality"
-        ).strip().lower()
-        flow = str(_cfg_get(cfg, "VLESS_FLOW", "xtls-rprx-vision") or "").strip()
-        if security == "reality" and public_key:
-            stream = _reality_stream(
-                "tcp",
-                server_name=sni,
-                fingerprint=fingerprint,
-                public_key=public_key,
-                short_id=str(_cfg_get(cfg, "VLESS_SHORT_ID", "") or ""),
-            )
-        elif security != "reality":
-            stream = _tls_stream(
-                str(_cfg_get(cfg, "VLESS_PROTOCOL", "tcp") or "tcp"),
-                server_name=str(_cfg_get(cfg, "VLESS_HOST", "") or vless_server),
-                fingerprint=fingerprint,
-            )
-        else:
-            stream = {}
-        if stream:
-            add(
-                _vless_outbound(
-                    address=vless_server,
-                    port=int(_cfg_get(cfg, "VLESS_PORT", 443) or 443),
-                    uuid_value=base_uuid,
-                    flow=flow if stream.get("network") == "tcp" else "",
-                    stream=stream,
-                ),
-                "K.O. Gateway · Reality",
-                "Reality",
-            )
-
-    # 8. RU exit (VLESS Reality to the RU IP).
+    # 5. RU exit (VLESS Reality to the RU IP).
     ru_host = str(_cfg_get(cfg, "RU_EXIT_HOST", "") or "").strip()
     ru_uuid = personal or str(_cfg_get(cfg, "RU_EXIT_UUID", "") or "").strip()
     ru_pbk = str(_cfg_get(cfg, "RU_EXIT_PUBLIC_KEY", "") or "").strip()
@@ -508,54 +387,7 @@ def build_happ_subscription(
             "K.O. Gateway · RU Exit",
         )
 
-    # 9. VLESS WebSocket on the subscription front.
-    ws_front_enabled = bool(
-        _cfg_get(cfg, "VLESS_WS_FRONT_ENABLED", True)
-    )
-    if ws_front_enabled and xhttp_enabled and xhttp_host and base_uuid:
-        ws_path = str(
-            _cfg_get(cfg, "VLESS_WS_PATH", "/ws") or "/ws"
-        ).strip() or "/ws"
-        add(
-            _vless_outbound(
-                address=xhttp_host,
-                port=int(_cfg_get(cfg, "VLESS_XHTTP_PORT", 443) or 443),
-                uuid_value=base_uuid,
-                stream=_tls_stream(
-                    "ws",
-                    server_name=xhttp_host,
-                    fingerprint=fingerprint,
-                    ws=_ws_settings(xhttp_host, ws_path),
-                ),
-            ),
-            "K.O. Gateway · WS Front",
-            "WS Front",
-        )
-
-    # 10. Standalone VLESS WebSocket host.
-    ws_host = _host_only(_cfg_get(cfg, "VLESS_HOST", ""))
-    if ws_host and base_uuid:
-        ws_path = str(
-            _cfg_get(cfg, "WS_PATH", _cfg_get(cfg, "VLESS_WS_PATH", "/ws"))
-            or "/ws"
-        ).strip() or "/ws"
-        add(
-            _vless_outbound(
-                address=ws_host,
-                port=int(_cfg_get(cfg, "VLESS_XHTTP_PORT", 443) or 443),
-                uuid_value=base_uuid,
-                stream=_tls_stream(
-                    "ws",
-                    server_name=ws_host,
-                    fingerprint=fingerprint,
-                    ws=_ws_settings(ws_host, ws_path),
-                ),
-            ),
-            "K.O. Gateway · WS",
-            "WS",
-        )
-
-    # 11. CDN XHTTP packet-up (Android custom/xrayoutbound wrapper unpacked).
+    # 6. CDN XHTTP packet-up (Android custom/xrayoutbound wrapper unpacked).
     if _cfg_get(cfg, "CDN_XHTTP_ENABLED", False):
         wrapper = _cdn_xhttp_outbound(cfg)
         config_json = str((wrapper or {}).get("config") or "").strip()
@@ -570,5 +402,60 @@ def build_happ_subscription(
                 ).strip()
                 flat = _flatten_outbound(raw_outbound, cdn_uuid)
                 add(flat, "K.O. Gateway · CDN XHTTP", "CDN XHTTP")
+
+    # 7. Hysteria2 (UDP QUIC). Xray outbound dialect: protocol "hysteria"
+    # with hysteriaSettings.version 2 + finalmask for salamander/quicParams.
+    if _cfg_get(cfg, "HYSTERIA2_ENABLED", False):
+        hy_server = str(_cfg_get(cfg, "HYSTERIA2_SERVER", "") or "").strip()
+        hy_password = str(_cfg_get(cfg, "HYSTERIA2_PASSWORD", "") or "").strip()
+        if hy_server and hy_password:
+            hy_port = int(_cfg_get(cfg, "HYSTERIA2_PORT", 443) or 443)
+            hy_sni = (
+                str(_cfg_get(cfg, "HYSTERIA2_SNI", "") or "").strip() or hy_server
+            )
+            hy_obfs = (
+                str(_cfg_get(cfg, "HYSTERIA2_OBFS", "") or "").strip()
+            )
+            hy_obfs_password = str(
+                _cfg_get(cfg, "HYSTERIA2_OBFS_PASSWORD", "") or ""
+            ).strip()
+            hy_up = int(_cfg_get(cfg, "HYSTERIA2_UP_MBPS", 100) or 100)
+            hy_down = int(_cfg_get(cfg, "HYSTERIA2_DOWN_MBPS", 100) or 100)
+            tls: dict[str, Any] = {"serverName": hy_sni}
+            if _cfg_get(cfg, "HYSTERIA2_INSECURE", False):
+                tls["allowInsecure"] = True
+            quic_params: dict[str, Any] = {
+                "congestion": "brutal",
+                "brutalUp": f"{hy_up} mbps",
+                "brutalDown": f"{hy_down} mbps",
+            }
+            finalmask: dict[str, Any] = {"quicParams": quic_params}
+            if hy_obfs == "salamander" and hy_obfs_password:
+                finalmask["udp"] = [
+                    {
+                        "type": "salamander",
+                        "settings": {"password": hy_obfs_password},
+                    }
+                ]
+            add(
+                {
+                    "tag": "proxy",
+                    "protocol": "hysteria",
+                    "settings": {
+                        "version": 2,
+                        "address": hy_server,
+                        "port": hy_port,
+                    },
+                    "streamSettings": {
+                        "network": "hysteria",
+                        "security": "tls",
+                        "tlsSettings": tls,
+                        "hysteriaSettings": {"version": 2, "auth": hy_password},
+                        "finalmask": finalmask,
+                    },
+                },
+                "K.O. Gateway · Hysteria2",
+                "Hysteria2",
+            )
 
     return profiles

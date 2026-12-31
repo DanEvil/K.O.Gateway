@@ -8,6 +8,7 @@ is derived from ``config`` so links always match the live node inbounds.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import uuid as uuid_module
 from urllib.parse import quote, urlencode, urlsplit
@@ -218,6 +219,82 @@ def build_cdn_link(
     return _link(uuid_value, host, 443, params, remark or "RU_CDN_Fast")
 
 
+def build_cdn_xhttp_link(
+    remark: str | None = None, vless_uuid: str | None = None
+) -> str | None:
+    """VLESS + XHTTP (packet-up) through the whitelisted CDN front.
+
+    The endpoint is the CDN domain; TLS terminates at the CDN balancer and
+    the origin only sees plain XHTTP. ``extra`` is the same object handed to
+    the node inbound so client and server padding/session keys match.
+    """
+    if not config.CDN_XHTTP_ENABLED:
+        return None
+    host = (config.CDN_XHTTP_HOST or config.CDN_HOST or "").strip()
+    if host.startswith(("http://", "https://")):
+        host = urlsplit(host).hostname or ""
+    host = host.rstrip("/")
+    uuid_value = (vless_uuid or config.VLESS_UUID or "").strip()
+    if not host or not uuid_value:
+        return None
+    path = (
+        (config.CDN_XHTTP_PATH or "/cdn-xhttp-v1.json").strip()
+        or "/cdn-xhttp-v1.json"
+    )
+    from app.services.sub_generator import _cdn_xhttp_extra
+
+    extra = _cdn_xhttp_extra(config, host, path)
+    params: list[tuple[str, str]] = [
+        ("encryption", "none"),
+        ("type", "xhttp"),
+        ("security", "tls"),
+        ("sni", host),
+        ("host", host),
+        ("path", path),
+        ("mode", "packet-up"),
+        ("extra", json.dumps(extra, ensure_ascii=False, separators=(",", ":"))),
+    ]
+    if config.VLESS_FINGERPRINT:
+        params.append(("fp", config.VLESS_FINGERPRINT))
+    if config.VLESS_ALPN:
+        params.append(("alpn", config.VLESS_ALPN))
+    return _link(
+        uuid_value,
+        host,
+        443,
+        params,
+        remark or "K.O. Gateway · CDN XHTTP",
+    )
+
+
+def build_hysteria2_link(remark: str | None = None) -> str | None:
+    """Hysteria2 URI (hy2://) gated by HYSTERIA2_* configuration."""
+    if not config.HYSTERIA2_ENABLED:
+        return None
+    server = (config.HYSTERIA2_SERVER or "").strip()
+    password = (config.HYSTERIA2_PASSWORD or "").strip()
+    if not server or not password:
+        return None
+    port = int(config.HYSTERIA2_PORT or 443)
+    params: list[tuple[str, str]] = []
+    sni = (config.HYSTERIA2_SNI or "").strip()
+    if sni:
+        params.append(("sni", sni))
+    obfs = (config.HYSTERIA2_OBFS or "").strip()
+    obfs_password = (config.HYSTERIA2_OBFS_PASSWORD or "").strip()
+    if obfs:
+        params.append(("obfs", obfs))
+        if obfs_password:
+            params.append(("obfs-password", obfs_password))
+    if config.HYSTERIA2_INSECURE:
+        params.append(("insecure", "1"))
+    query = urlencode(params)
+    auth = quote(password, safe="")
+    suffix = f"?{query}" if query else ""
+    label = quote(remark or "K.O. Gateway · Hysteria2", safe="")
+    return f"hy2://{auth}@{server}:{port}/{suffix}#{label}"
+
+
 def build_reality_xhttp_link(
     vless_uuid: str | None = None, remark: str | None = None
 ) -> str | None:
@@ -351,46 +428,29 @@ def subscription_links(
     links: list[str] = []
     uuid_value = (vless_uuid or config.VLESS_UUID or "").strip()
 
-    # Российский CDN — первым для всех Xray-клиентов: его домен проходит
-    # белые списки операторов, WS-канал держит соединение постоянно.
+    # Direct FI/NL VLESS endpoints do not pass RU mobile whitelists and are
+    # intentionally never advertised here. Whitelisted channels come first.
+    cdn_xhttp = build_cdn_xhttp_link(vless_uuid=uuid_value or None)
+    if cdn_xhttp:
+        links.append(cdn_xhttp)
+
+    hysteria2 = build_hysteria2_link()
+    if hysteria2:
+        links.append(hysteria2)
+
+    # Legacy whitelisted channels stay gated by their own configuration.
     cdn = build_cdn_link(vless_uuid=uuid_value or None)
     if cdn:
         links.append(cdn)
 
-    # Yandex Serverless — первым для всех Xray-клиентов: домен
-    # *.containers.yandexcloud.net проходит белые списки операторов.
     yc_serverless = build_yc_serverless_link()
     if yc_serverless:
         links.append(yc_serverless)
 
-    # Мобильный вход из белых списков — первым: именно его выбирают на
-    # телефоне, когда прямой NL-узел заблокирован оператором.
     bs_entry = build_bs_entry_link(vless_uuid=uuid_value or None)
     if bs_entry:
         links.append(bs_entry)
 
-    for pair in (config.VLESS_XHTTP_SUB_PATHS or "").split(","):
-        pair = pair.strip()
-        if not pair:
-            continue
-        path, _, remark = pair.partition(":")
-        link_uuid = uuid_value
-        if not link_uuid and path.strip() == "/xhttp-of":
-            link_uuid = (config.VLESS_XHTTP_OF_UUID or "").strip()
-        url = build_xhttp_link(
-            vless_uuid=link_uuid or None,
-            remark=remark.strip() or None,
-            path=path.strip() or None,
-        )
-        if url:
-            links.append(url)
-
-    reality_xhttp = build_reality_xhttp_link(vless_uuid=uuid_value or None)
-    reality = build_reality_link(vless_uuid=uuid_value or None)
-    if reality_xhttp:
-        links.append(reality_xhttp)
-    if reality:
-        links.append(reality)
     ru_exit = build_ru_exit_link(vless_uuid=uuid_value or None)
     if ru_exit:
         links.append(ru_exit)
