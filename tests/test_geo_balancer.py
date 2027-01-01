@@ -54,8 +54,7 @@ def test_subscription_puts_geo_node_first():
         "android", "K.O.", cfg=type("C", (), {k: v for k, v in CFG.items()})(),
         ranked_servers=[server],
     ))
-    auto = next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
-    assert auto["outbounds"][0] == "0-geo-7"
+    assert profile["route"]["final"] == "0-geo-7"
     geo = next(item for item in profile["outbounds"] if item["tag"] == "0-geo-7")
     assert geo["server"] == "fi-node.example"
     assert geo["connect_timeout"] == "2s"

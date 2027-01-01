@@ -42,10 +42,9 @@ def test_disabled_protocol_excluded_from_subscription():
     ))
     tags = {item["tag"] for item in profile["outbounds"]}
     assert "1-vless-reality" not in tags
-    urltest = next(item for item in profile["outbounds"] if item["type"] == "urltest")
-    assert "1-vless-reality" not in urltest["outbounds"]
+    assert not any(item["type"] == "urltest" for item in profile["outbounds"])
     # XHTTP живёт только в ручном селекторе: stock sing-box его не умеет.
-    assert "3-vless-ws-front" in urltest["outbounds"]
+    assert "3-vless-ws-front" in tags
     reserve = next(item for item in profile["outbounds"] if item["tag"] == "reserve-manual")
     assert "3-vless-xhttp-front" in reserve["outbounds"]
 
@@ -57,8 +56,10 @@ def test_all_primary_down_falls_back_to_reality():
         cfg=_Cfg(),
         excluded={"vless_reality", "vless_xhttp", "vless_ws_front", "call_bridge", "yc_serverless"},
     ))
-    urltest = next(item for item in profile["outbounds"] if item["type"] == "urltest")
-    assert urltest["outbounds"] == ["0-vless-reality-fallback"]
+    assert profile["route"]["final"] == "0-vless-reality-fallback"
+    tags = [item["tag"] for item in profile["outbounds"]]
+    assert "0-vless-reality-fallback" in tags
+    assert not any(item["type"] == "urltest" for item in profile["outbounds"])
 
 
 def test_rule_sets_use_active_domain_and_dns(monkeypatch):
@@ -204,7 +205,7 @@ def test_protocol_target_ports():
     checker = hc.HealthChecker(_Redis(), _Notifier())
     assert checker._protocol_target("vless_reality")[1] == 443
     assert checker._protocol_target("dnstt")[1] == 53
-    assert checker._protocol_target("hysteria2")[2] == "udp"
+    assert checker._protocol_target("mrtt")[1] == 56000
 
 
 def test_srs_magic_validation():
@@ -293,10 +294,8 @@ def test_hysteria2_second_echelon_and_low_data_reject():
         user={"low_data_mode": True},
     ))
     outbounds = {item["tag"]: item for item in profile["outbounds"]}
-    assert outbounds["2-hysteria2"]["password"] == "secret"
-    assert outbounds["2-hysteria2"]["obfs"]["type"] == "salamander"
-    urltest = next(item for item in profile["outbounds"] if item["type"] == "urltest")
-    assert urltest["outbounds"][:2] == ["1-vless-reality", "2-hysteria2"]
+    assert "2-hysteria2" not in outbounds
+    assert not any(item["type"] == "urltest" for item in profile["outbounds"])
     reject = [rule for rule in profile["route"]["rules"]
               if rule.get("action") == "reject" and "windowsupdate.com" in rule.get("domain_suffix", [])]
     assert reject, "low_data_mode должен блокировать обновления ОС"
@@ -309,8 +308,9 @@ def test_ios_ws_in_primary():
     profile = json.loads(sg.build_smart_subscription(
         "ios", "K.O.", cfg=type("C", (), {k: v for k, v in cfg.items()})()
     ))
-    urltest = next(item for item in profile["outbounds"] if item["type"] == "urltest")
-    assert "r-vless-ws" in urltest["outbounds"]
+    tags = [item["tag"] for item in profile["outbounds"]]
+    assert "r-vless-ws" in tags
+    assert not any(item["type"] == "urltest" for item in profile["outbounds"])
 
 
 async def test_autorenew_worker_charges_saved_cards(monkeypatch):

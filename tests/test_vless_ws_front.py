@@ -58,11 +58,12 @@ def test_ws_front_outbound_shape(platform: str, tag: str) -> None:
     assert "multiplex" not in outbound
 
 
-def test_ws_front_is_in_auto_select() -> None:
+def test_ws_front_is_in_profile_without_urltest() -> None:
     profile = json.loads(sg.build_smart_subscription("android", "K.O. Gateway", cfg=_Cfg()))
-    urltest = next(o for o in profile["outbounds"] if o["type"] == "urltest")
+    tags = [o.get("tag") for o in profile["outbounds"]]
 
-    assert "3-vless-ws-front" in urltest["outbounds"]
+    assert "3-vless-ws-front" in tags
+    assert not any(o["type"] == "urltest" for o in profile["outbounds"])
 
 
 def test_ws_front_can_be_disabled_by_flag() -> None:

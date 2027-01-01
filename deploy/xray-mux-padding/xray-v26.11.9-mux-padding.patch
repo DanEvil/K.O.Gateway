@@ -1,0 +1,301 @@
+diff --git a/common/mux/padding.go b/common/mux/padding.go
+new file mode 100644
+index 0000000..f1cc504
+--- /dev/null
++++ b/common/mux/padding.go
+@@ -0,0 +1,139 @@
++package mux
++
++import (
++	"sync"
++	"time"
++
++	"github.com/xtls/xray-core/common"
++	"github.com/xtls/xray-core/common/bitmask"
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/serial"
++	"github.com/xtls/xray-core/common/signal/done"
++)
++
++// keepAlivePaddingDelay is how long the downlink must be quiet before a
++// padding frame is appended to flush buffered CDN edge tails.
++const keepAlivePaddingDelay = 25 * time.Millisecond
++
++// paddingWriter schedules a trailing padding frame after every successful
++// downlink write burst. Real writes still serialize through the same
++// MutexWriter as the padding frame.
++type paddingWriter struct {
++	*MutexWriter
++	padder *keepAlivePadder
++}
++
++func (w *paddingWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	err := w.MutexWriter.WriteMultiBuffer(mb)
++	if err == nil {
++		w.padder.touch()
++	}
++	return err
++}
++
++func (w *paddingWriter) Interrupt() {
++	w.padder.stop()
++	common.Interrupt(w.MutexWriter.Writer)
++}
++
++func (w *paddingWriter) Close() error {
++	w.padder.stop()
++	return common.Close(w.MutexWriter.Writer)
++}
++
++type keepAlivePadder struct {
++	writer  *MutexWriter
++	done    *done.Instance
++	delay   time.Duration
++	touchCh chan struct{}
++	stopCh  chan struct{}
++	once    sync.Once
++}
++
++func newKeepAlivePadder(writer *MutexWriter, doneInstance *done.Instance) *keepAlivePadder {
++	return &keepAlivePadder{
++		writer:  writer,
++		done:    doneInstance,
++		delay:   keepAlivePaddingDelay,
++		touchCh: make(chan struct{}, 1),
++		stopCh:  make(chan struct{}),
++	}
++}
++
++func (p *keepAlivePadder) touch() {
++	select {
++	case p.touchCh <- struct{}{}:
++	default:
++	}
++}
++
++func (p *keepAlivePadder) stop() {
++	p.once.Do(func() {
++		close(p.stopCh)
++	})
++}
++
++func (p *keepAlivePadder) run() {
++	timer := time.NewTimer(p.delay)
++	if !timer.Stop() {
++		<-timer.C
++	}
++	defer timer.Stop()
++
++	var timerC <-chan time.Time
++	for {
++		select {
++		case <-p.done.Wait():
++			return
++		case <-p.stopCh:
++			return
++		case <-p.touchCh:
++			if timerC != nil {
++				if !timer.Stop() {
++					select {
++					case <-timer.C:
++					default:
++					}
++				}
++			}
++			timer.Reset(p.delay)
++			timerC = timer.C
++		case <-timerC:
++			timerC = nil
++			p.writePadding()
++		}
++	}
++}
++
++func (p *keepAlivePadder) writePadding() {
++	frame := newKeepAlivePaddingFrame()
++	if frame == nil {
++		return
++	}
++	_ = p.writer.WriteMultiBuffer(buf.MultiBuffer{frame})
++}
++
++// newKeepAlivePaddingFrame builds a KeepAlive frame carrying OptionData.
++// The stock Xray mux client discards the payload. The frame fills one
++// standard buffer (8 header bytes + 8184 payload bytes).
++func newKeepAlivePaddingFrame() *buf.Buffer {
++	const headerSize = 8
++	payloadSize := buf.Size - headerSize
++
++	frame := buf.New()
++	meta := FrameMetadata{
++		SessionStatus: SessionStatusKeepAlive,
++		Option:        bitmask.Byte(OptionData),
++	}
++	if err := meta.WriteTo(frame); err != nil {
++		frame.Release()
++		return nil
++	}
++	if _, err := serial.WriteUint16(frame, uint16(payloadSize)); err != nil {
++		frame.Release()
++		return nil
++	}
++	frame.Extend(int32(payloadSize))
++	clear(frame.Bytes()[headerSize:])
++	return frame
++}
+diff --git a/common/mux/padding_test.go b/common/mux/padding_test.go
+new file mode 100644
+index 0000000..fcdd2bb
+--- /dev/null
++++ b/common/mux/padding_test.go
+@@ -0,0 +1,106 @@
++package mux
++
++import (
++	"bytes"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/signal/done"
++	"github.com/xtls/xray-core/transport/pipe"
++)
++
++func TestKeepAlivePaddingFrame(t *testing.T) {
++	frame := newKeepAlivePaddingFrame()
++	if frame == nil {
++		t.Fatal("nil frame")
++	}
++	defer frame.Release()
++	if got, want := frame.Len(), int32(buf.Size); got != want {
++		t.Fatalf("frame len = %d, want %d", got, want)
++	}
++
++	reader := &buf.BufferedReader{Reader: buf.NewReader(bytes.NewReader(frame.Bytes()))}
++	var meta FrameMetadata
++	if err := meta.Unmarshal(reader, false); err != nil {
++		t.Fatalf("unmarshal: %v", err)
++	}
++	if meta.SessionStatus != SessionStatusKeepAlive {
++		t.Fatalf("status = %d, want KeepAlive", meta.SessionStatus)
++	}
++	if !meta.Option.Has(OptionData) {
++		t.Fatal("option data missing")
++	}
++
++	var payload int64
++	stream := NewStreamReader(reader)
++	for {
++		mb, err := stream.ReadMultiBuffer()
++		if err != nil {
++			break
++		}
++		for _, b := range mb {
++			payload += int64(b.Len())
++			b.Release()
++		}
++	}
++	if want := int64(buf.Size - 8); payload != want {
++		t.Fatalf("payload = %d, want %d", payload, want)
++	}
++}
++
++func TestKeepAlivePadderSchedulesFrame(t *testing.T) {
++	pReader, pWriter := pipe.New(pipe.WithSizeLimit(64 * 1024))
++	mw := &MutexWriter{Writer: pWriter}
++	d := done.New()
++	padder := newKeepAlivePadder(mw, d)
++	padder.delay = 10 * time.Millisecond
++	go padder.run()
++	defer padder.stop()
++
++	padder.touch()
++
++	result := make(chan frameResult, 1)
++	go func() {
++		reader := &buf.BufferedReader{Reader: pReader}
++		var meta FrameMetadata
++		if err := meta.Unmarshal(reader, false); err != nil {
++			result <- frameResult{err: err}
++			return
++		}
++		stream := NewStreamReader(reader)
++		var n int64
++		for {
++			mb, err := stream.ReadMultiBuffer()
++			if err != nil {
++				break
++			}
++			for _, b := range mb {
++				n += int64(b.Len())
++				b.Release()
++			}
++		}
++		result <- frameResult{meta: meta, payload: n}
++	}()
++
++	select {
++	case r := <-result:
++		if r.err != nil {
++			t.Fatalf("read padding frame: %v", r.err)
++		}
++		if r.meta.SessionStatus != SessionStatusKeepAlive || !r.meta.Option.Has(OptionData) {
++			t.Fatalf("unexpected meta: %+v", r.meta)
++		}
++		if want := int64(buf.Size - 8); r.payload != want {
++			t.Fatalf("payload = %d, want %d", r.payload, want)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("timed out waiting for padding frame")
++	}
++}
++
++type frameResult struct {
++	meta    FrameMetadata
++	payload int64
++	err     error
++}
+diff --git a/common/mux/server.go b/common/mux/server.go
+index 8dd48a1..ab4a62d 100644
+--- a/common/mux/server.go
++++ b/common/mux/server.go
+@@ -90,19 +90,25 @@ type ServerWorker struct {
+ 	sessionManager *SessionManager
+ 	done           *done.Instance
+ 	timer          *time.Ticker
++	padder         *keepAlivePadder
+ }
+ 
+ func NewServerWorker(ctx context.Context, d routing.Dispatcher, link *transport.Link) (*ServerWorker, error) {
++	doneInstance := done.New()
++	mutexWriter := &MutexWriter{Writer: link.Writer}
++	padder := newKeepAlivePadder(mutexWriter, doneInstance)
+ 	worker := &ServerWorker{
+ 		dispatcher:     d,
+-		link:           &transport.Link{Reader: link.Reader, Writer: &MutexWriter{Writer: link.Writer}},
++		link:           &transport.Link{Reader: link.Reader, Writer: &paddingWriter{MutexWriter: mutexWriter, padder: padder}},
+ 		sessionManager: NewSessionManager(),
+-		done:           done.New(),
++		done:           doneInstance,
+ 		timer:          time.NewTicker(60 * time.Second),
++		padder:         padder,
+ 	}
+ 	if inbound := session.InboundFromContext(ctx); inbound != nil {
+ 		inbound.CanSpliceCopy = 3
+ 	}
++	go padder.run()
+ 	go worker.run(ctx)
+ 	go worker.monitor()
+ 	return worker, nil
+@@ -187,7 +193,10 @@ func (w *ServerWorker) handleStatusNew(ctx context.Context, meta *FrameMetadata,
+ 	}
+ 
+ 	if network := session.AllowedNetworkFromContext(ctx); network != net.Network_Unknown {
+-		if meta.Target.Network != network {
++		// XHTTP/MASQUE inbounds force UDP to keep XUDP-only behavior, but TCP
++		// mux streams are valid on full-duplex HTTP transports and are needed
++		// to carry padding frames for buffered CDN edges.
++		if meta.Target.Network != network && meta.Target.Network != net.Network_TCP {
+ 			return errors.New("unexpected network ", meta.Target.Network) // it will break the whole Mux connection
+ 		}
+ 	}

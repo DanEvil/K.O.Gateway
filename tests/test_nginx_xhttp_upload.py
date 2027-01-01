@@ -76,3 +76,20 @@ def test_xhttp_nginx_allows_upload_chunks():
     text = (DEPLOY / "nginx-xhttp.conf").read_text(encoding="utf-8")
     limit = _body_limit(_locations(text)["/xhttp"], text)
     assert limit == 0 or limit >= XHTTP_CHUNK_BYTES
+
+
+def test_cdn_nginx_forwards_disable_buffering_header_to_cdn_edge():
+    """The CDN edge buffers the tail of chunked GET downloads until the
+    response ends. Xray already sends ``X-Accel-Buffering: no``, but nginx
+    consumes that upstream header and does not forward it, so the edge keeps
+    buffering and large downloads stall near 100%. The CDN location must
+    re-emit the header on its own response for the edge to disable buffering.
+    """
+    text = (DEPLOY / "nginx-sub-domain.conf").read_text(encoding="utf-8")
+    cdn_block = _locations(text)["/cdn-bjitd7uqe9.json"]
+    directives = re.sub(r"\s+", " ", cdn_block)
+    assert re.search(
+        r'add_header\s+X-Accel-Buffering\s+"?no"?\s+always\s*;',
+        directives,
+        re.IGNORECASE,
+    )

@@ -54,8 +54,9 @@ def test_yc_outbound_is_ios_priority():
     # XHTTP-вход даёт живой маршрут без Xray.
     profile = _profile("ios")
     outbounds = profile["outbounds"]
-    auto = next(item for item in outbounds if item["tag"] == "auto-select")
-    assert "0-yc-serverless" in auto["outbounds"]
+    tags = [item.get("tag") for item in outbounds]
+    assert "0-yc-serverless" in tags
+    assert tags.index("0-yc-serverless") < tags.index("1-vless-reality")
     yc = next(item for item in outbounds if item["tag"] == "0-yc-serverless")
     assert yc["server"] == YC_HOST
     assert yc["server_port"] == 443
@@ -86,8 +87,8 @@ def test_yc_host_with_scheme_is_normalized():
 
 def test_yc_absent_keeps_old_priority():
     profile = _profile(YC_SERVERLESS_HOST="", YC_SERVERLESS_UUID="")
-    auto = next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
-    assert "0-yc-serverless" not in auto["outbounds"]
+    assert profile["route"]["final"] != "0-yc-serverless"
+    assert not any(item.get("tag") == "0-yc-serverless" for item in profile["outbounds"])
 
 
 def test_yc_vless_link_is_first_in_happ_list(monkeypatch):
@@ -179,9 +180,8 @@ def test_stock_check_drops_only_xhttp_outbound():
     cleaned = json.loads(sg._stock_outbound_text(json.dumps(profile)))
     tags = [item.get("tag") for item in cleaned["outbounds"]]
     assert "0-yc-serverless" not in tags
-    auto = next(item for item in cleaned["outbounds"] if item["tag"] == "auto-select")
-    assert "0-yc-serverless" not in auto["outbounds"]
-    assert "1-vless-reality" in auto["outbounds"]
+    assert "1-vless-reality" in tags
+    assert cleaned["route"]["final"] in tags
 
 
 def test_yc_deploy_artifacts_contract():

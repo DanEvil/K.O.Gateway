@@ -388,9 +388,7 @@ def test_ios_subscription_has_call_bridge_socks_outbound():
     assert socks["server"] == "127.0.0.1"
     assert socks["server_port"] == 1080
     assert socks["version"] == "5"
-    # auto-select должен содержать этот outbound
-    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
-    assert "CallBridge_iOS_SOCKS" in auto["outbounds"]
+    assert profile["route"]["final"] == "CallBridge_iOS_SOCKS"
 
 
 def test_call_bridge_socks_uri():

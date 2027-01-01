@@ -71,27 +71,22 @@ class _Cfg:
         return CFG.get(name, "")
 
 
-def test_urltest_profile_android_has_echelons_and_ru_direct():
+def test_profile_android_has_echelons_and_ru_direct():
     prof = json.loads(sg.build_smart_subscription("android", "K.O. Gateway", cfg=_Cfg()))
-    urltest = next(o for o in prof["outbounds"] if o["type"] == "urltest")
-    assert urltest["url"] == "https://gstatic.com"
-    assert urltest["interval"] == "45s" and urltest["tolerance"] == 50
+    assert not any(o["type"] == "urltest" for o in prof["outbounds"])
+    assert not any(o.get("tag") == "auto-select" for o in prof["outbounds"])
     tags = [o["tag"] for o in prof["outbounds"] if o["type"] == "vless"]
     assert "1-vless-reality" in tags and "3-vless-xhttp-front" in tags
-    # XHTTP не входит в urltest: его понимает только Xray.
-    assert "3-vless-xhttp-front" not in urltest["outbounds"]
-    assert [t for t in tags if t != "3-vless-xhttp-front"] == urltest["outbounds"]
+    assert prof["route"]["final"] != "auto-select"
     rules = prof["route"]["rules"]
     assert any(r.get("rule_set") == "geoip-ru" and r["outbound"] == "direct" for r in rules)
     assert any(".ru" in r.get("domain_suffix", []) and ".xn--p1ai" in r.get("domain_suffix", []) for r in rules)
-    assert prof["route"]["final"] == "auto-select"
 
 
-def test_urltest_profile_ios_and_custom_url():
+def test_profile_ios_keeps_vless_without_urltest():
     cfg = dict(CFG, SUB_URLTEST_URL="https://sub.example.com/check")
     prof = json.loads(sg.build_smart_subscription("ios", "K.O. Gateway", cfg=type("C", (), {k: v for k, v in cfg.items()})()))
-    urltest = next(o for o in prof["outbounds"] if o["type"] == "urltest")
-    assert urltest["url"] == "https://sub.example.com/check"
+    assert not any(o["type"] == "urltest" for o in prof["outbounds"])
     tags = [o["tag"] for o in prof["outbounds"] if o["type"] == "vless"]
     assert "1-vless-reality" in tags and "2-vless-xhttp-front" in tags
     assert "2-openflux" not in tags  # OpenFlux удалён из проекта
@@ -144,16 +139,16 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     assert android.status_code == happ.status_code == platform_ios.status_code == 200
     a = json.loads(android.text)
     i = json.loads(platform_ios.text)
-    assert next(o for o in a["outbounds"] if o["type"] == "urltest")["url"] == "https://gstatic.com"
+    assert not any(o["type"] == "urltest" for o in a["outbounds"])
     a_tags = [o["tag"] for o in a["outbounds"] if o["type"] == "vless"]
     i_tags = [o["tag"] for o in i["outbounds"] if o["type"] == "vless"]
     assert "3-vless-xhttp-front" in a_tags and "2-vless-xhttp-front" in i_tags
-    # Happ — Xray-клиент: получает base64-список рабочих ссылок (CDN XHTTP + Hysteria2)
+    # Happ — Xray-клиент: получает base64-список рабочих ссылок (CDN XHTTP)
     assert happ.headers["content-type"].startswith("text/plain")
     happ_links = base64.b64decode(happ.text).decode().splitlines()
-    assert len(happ_links) == 2
+    assert len(happ_links) == 1
     assert happ_links[0].startswith("vless://") and "cdn-xhttp.example.test" in happ_links[0]
-    assert happ_links[1].startswith("hy2://")
+    assert not any(link.startswith("hy2://") for link in happ_links)
     assert not any("vpn.example.test" in link for link in happ_links)
     # кэш раздельный по платформе, TTL 600
     cached = {k: t for k, t in sub_env.ttls.items() if k.startswith("sub:token-1:")}

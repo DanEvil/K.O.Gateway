@@ -1,8 +1,8 @@
 """Генератор умной подписки sing-box для /s/{token}.
 
-Две группы:
-* auto-select (urltest) — быстрый автовыбор из главных эшелонов;
-* reserve-manual (selector) — ручной резерв дополнительных транспортов.
+Основной канал задаётся route.final (первый доступный outbound
+приоритетного списка); reserve-manual (selector) — ручной резерв
+дополнительных транспортов.
 
 Конфиг валидируется `sing-box check` перед записью в кэш Redis (если бинарник
 доступен в окружении).
@@ -521,9 +521,6 @@ OS_CONNECTIVITY_DOMAINS = [
     "detectportal.firefox.com",
 ]
 
-# Простой auto-select: пока экран заблокирован, urltest не дёргает ноды.
-URLTEST_IDLE_TIMEOUT = "15m"
-
 # Types a stock sing-box understands. Anything else (native app transports such
 # as wdttplus, trusttunnel, s3bypass, aivpn) is pruned only for the
 # `sing-box check` pass; the shipped profile keeps every outbound.
@@ -939,98 +936,6 @@ def _vless_ws(tag: str, cfg: Any) -> dict | None:
     }
 
 
-def _aivpn_mask_list(cfg: Any) -> list[str]:
-    """Маски для outbound `aivpn`, отфильтрованные по списку клиента.
-
-    `Aivpn.MASKS` в RawlineCore.aar — единственный источник истины:
-    неизвестная маска делает профиль невалидным (`Aivpn.valid()`), поэтому
-    мусор из env не попадает в подписку.
-    """
-    from app.services.aivpn import AIVPN_CLIENT_MASKS, AIVPN_DEFAULT_MASKS
-
-    raw = _cfg_get(cfg, "AIVPN_MASKS", "")
-    if isinstance(raw, (list, tuple)):
-        values = [str(item).strip() for item in raw]
-    else:
-        values = [item.strip() for item in str(raw or "").split(",")]
-    values = [item for item in values if item]
-    if not values:
-        values = list(AIVPN_DEFAULT_MASKS)
-    allowed = set(AIVPN_CLIENT_MASKS)
-    masks: list[str] = []
-    for item in values:
-        if item in allowed and item not in masks:
-            masks.append(item)
-    return masks or ["auto"]
-
-
-def _aivpn_outbounds(cfg: Any, link: str) -> list[dict]:
-    """AIVPN-ключ в том виде, в котором его ждёт `Aivpn.parseFromJson`.
-
-    Один ключ, несколько профилей: `auto` отдаёт выбор серверу, а
-    фиксированные маски (`webrtc_yandex_telemost_v1`, `telegram_calls_v1`)
-    дают запасной путь, когда DPI прижал конкретный шаблон.
-    """
-    link = (link or "").strip()
-    if not link:
-        return []
-    from app.services.aivpn import is_valid_aivpn_uri
-
-    if not is_valid_aivpn_uri(link):
-        return []
-    outbounds: list[dict] = []
-    for index, mask in enumerate(_aivpn_mask_list(cfg)):
-        outbounds.append(
-            {
-                "type": "aivpn",
-                "tag": "r-aivpn" if index == 0 else f"r-aivpn-{index + 1}",
-                "key": link,
-                "mask": mask,
-                "name": "AIVPN" if mask == "auto" else f"AIVPN {mask}",
-            }
-        )
-    return outbounds
-
-
-def _port_or(value: str, fallback: int) -> int:
-    try:
-        port = int(str(value).strip())
-    except (TypeError, ValueError):
-        return fallback
-    return port if 1 <= port <= 65535 else fallback
-
-
-def _hysteria2_outbound(cfg: Any) -> dict | None:
-    if not _cfg_get(cfg, "HYSTERIA2_ENABLED", False):
-        return None
-    server = _cfg_get(cfg, "HYSTERIA2_SERVER", "")
-    password = _cfg_get(cfg, "HYSTERIA2_PASSWORD", "")
-    if not server or not password:
-        return None
-    port = int(_cfg_get(cfg, "HYSTERIA2_PORT", 443) or 443)
-    sni = _cfg_get(cfg, "HYSTERIA2_SNI", "") or server
-    outbound = {
-        "type": "hysteria2",
-        "tag": "2-hysteria2",
-        "server": server,
-        "server_port": port,
-        "password": password,
-        "connect_timeout": "2s",
-        # В sing-box 1.14 нет поля heartbeat: QUIC keep-alive (10s) встроен в ядро.
-        "up_mbps": int(_cfg_get(cfg, "HYSTERIA2_UP_MBPS", 100) or 100),
-        "down_mbps": int(_cfg_get(cfg, "HYSTERIA2_DOWN_MBPS", 100) or 100),
-        "tls": {
-            "enabled": True,
-            "server_name": sni,
-            "insecure": bool(_cfg_get(cfg, "HYSTERIA2_INSECURE", False)),
-        },
-    }
-    obfs = _cfg_get(cfg, "HYSTERIA2_OBFS", "")
-    if obfs:
-        outbound["obfs"] = {"type": obfs, "password": _cfg_get(cfg, "HYSTERIA2_OBFS_PASSWORD", "")}
-    return outbound
-
-
 MRTT_MAX_WORKERS = 100
 
 
@@ -1120,117 +1025,6 @@ def _mrtt_outbound(cfg: Any) -> dict | None:
         outbound["server_access"] = json.dumps(
             server_access_json, ensure_ascii=False, separators=(",", ":")
         )
-    return outbound
-
-
-MIERU_TRANSPORTS = ("TCP", "UDP")
-MIERU_MULTIPLEXING_VALUES = {
-    "",
-    "MULTIPLEXING_OFF",
-    "MULTIPLEXING_LOW",
-    "MULTIPLEXING_MIDDLE",
-    "MULTIPLEXING_HIGH",
-    "MULTIPLEXING_DEFAULT",
-}
-
-
-def _mieru_port_ranges(raw: str) -> list[str]:
-    """Нормализовать порты Mieru в диапазоны ``N-M`` для ``server_ports`` Rawline.
-
-    Клиент Rawline разбирает ``server_ports`` через Sscanf("%d-%d"): одиночный
-    порт обязан быть записан как ``N-N``. Некорректные элементы пропускаются
-    с предупреждением, чтобы не сломать импорт всего профиля.
-    """
-    ranges: list[str] = []
-    for part in str(raw or "").replace(";", ",").split(","):
-        item = part.strip()
-        if not item:
-            continue
-        bits = item.split("-", 1)
-        try:
-            begin = int(bits[0].strip())
-            end = int(bits[-1].strip()) if len(bits) > 1 else begin
-        except ValueError:
-            log.warning("mieru: некорректный порт/диапазон %r — пропущен", item)
-            continue
-        if begin < 1 or end > 65535 or begin > end:
-            log.warning("mieru: порт/диапазон %r вне 1..65535 — пропущен", item)
-            continue
-        normalized = f"{begin}-{end}"
-        if normalized not in ranges:
-            ranges.append(normalized)
-    return ranges
-
-
-def _mieru_traffic_pattern(raw: str) -> str:
-    """Привести ``traffic_pattern`` к padded standard base64 (как ждёт Rawline)."""
-    value = str(raw or "").strip()
-    if not value:
-        return ""
-    padded = value + "=" * (-len(value) % 4)
-    try:
-        base64.b64decode(padded, validate=True)
-    except (ValueError, binascii.Error):
-        log.warning("mieru: MIERU_TRAFFIC_PATTERN не является base64 — поле пропущено")
-        return ""
-    return padded
-
-
-def _mieru_outbound(cfg: Any) -> dict | None:
-    """Mieru — прокси через сервер mita (github.com/enfein/mieru).
-
-    Нативный outbound ``mieru`` для RawlineCore (Android). Stock sing-box не
-    знает этого типа, поэтому outbound вырезается только на этапе
-    ``sing-box check``; клиент читает его как профиль Mieru.
-
-    Поля соответствуют Mieru.kt: ``transport`` (TCP/UDP), ``username`` и
-    ``password`` обязательны, ``server_ports`` — массив диапазонов ``N-M``,
-    ``multiplexing`` и ``traffic_pattern`` (padded base64) необязательны.
-    """
-    if not _cfg_get(cfg, "MIERU_ENABLED", False):
-        return None
-    host = str(_cfg_get(cfg, "MIERU_PUBLIC_HOST", "") or "").strip()
-    if not host or any(ch.isspace() for ch in host) or host in ("0.0.0.0", "::", "[::]"):
-        log.info("mieru: MIERU_PUBLIC_HOST не задан или невалиден — профиль не отдаётся")
-        return None
-    try:
-        port = int(_cfg_get(cfg, "MIERU_PORT", 29100))
-    except (TypeError, ValueError):
-        port = 0
-    if port < 1 or port > 65535:
-        log.warning("mieru: MIERU_PORT вне 1..65535 — профиль не отдаётся")
-        return None
-    username = str(_cfg_get(cfg, "MIERU_USERNAME", "") or "").strip()
-    password = str(_cfg_get(cfg, "MIERU_PASSWORD", "") or "").strip()
-    if not username or not password:
-        log.info("mieru: MIERU_USERNAME/MIERU_PASSWORD не заданы — профиль не отдаётся")
-        return None
-    transport = str(_cfg_get(cfg, "MIERU_TRANSPORT", "TCP") or "TCP").strip().upper()
-    if transport not in MIERU_TRANSPORTS:
-        log.warning("mieru: MIERU_TRANSPORT=%r не TCP/UDP — профиль не отдаётся", transport)
-        return None
-    outbound: dict[str, Any] = {
-        "type": "mieru",
-        "tag": "0-mieru",
-        "name": "Mieru",
-        "server": host,
-        "server_port": port,
-        "transport": transport,
-        "username": username,
-        "password": password,
-    }
-    server_ports = _mieru_port_ranges(str(_cfg_get(cfg, "MIERU_PORTS", "") or ""))
-    if server_ports:
-        outbound["server_ports"] = server_ports
-    multiplexing = str(_cfg_get(cfg, "MIERU_MULTIPLEXING", "") or "").strip().upper()
-    if multiplexing not in MIERU_MULTIPLEXING_VALUES:
-        log.warning("mieru: неизвестный MIERU_MULTIPLEXING=%r — поле пропущено", multiplexing)
-        multiplexing = ""
-    if multiplexing:
-        outbound["multiplexing"] = multiplexing
-    pattern = _mieru_traffic_pattern(str(_cfg_get(cfg, "MIERU_TRAFFIC_PATTERN", "") or ""))
-    if pattern:
-        outbound["traffic_pattern"] = pattern
     return outbound
 
 
@@ -1362,8 +1156,10 @@ def _cdn_xhttp_outbound(cfg: Any) -> dict | None:
 
     1-й приоритет при белых списках: CDN-домен в белом списке оператора,
     TLS терминируется балансировщиком, до NL-ноды доходит чистый XHTTP.
-    Multiplex и tls.fragment отключены — балансировщик рвёт фрагментированный
-    ClientHello и multiplex с HTTP/2 конфликтует.
+    sing-box multiplex и tls.fragment отключены — балансировщик рвёт
+    фрагментированный ClientHello. Xray mux включён: серверный патч
+    Xray шлёт KeepAlive-паддинг в mux-даунлинк, чтобы буферизующий
+    CDN-край отдавал хвост чанка, не дожидаясь idle-таймаута.
     """
     if not _cfg_get(cfg, "CDN_XHTTP_ENABLED", False):
         return None
@@ -1413,6 +1209,7 @@ def _cdn_xhttp_outbound(cfg: Any) -> dict | None:
                 "extra": _cdn_xhttp_extra(cfg, host, path),
             },
         },
+        "mux": {"enabled": True, "concurrency": 8},
     }
     # Android-клиент хранит Xray-исходящие как custom/xrayoutbound: stock
     # sing-box не умеет XHTTP и extra, а Xray-ядро клиента поднимает outbound
@@ -1899,16 +1696,19 @@ def build_smart_subscription(
     server: dict | None = None,
     wdtt_link: str = "",
 ) -> str:
-    """Собрать JSON sing-box с auto-select и reserve-manual.
+    """Собрать JSON sing-box с фиксированным выбором основного outbound.
 
+    Первый доступный outbound из приоритетного списка становится route.final
+    и detour для dns-remote; группы urltest/auto-select не создаются.
     excluded — протоколы, помеченные health-checker'ом как down
     (3 сбоя подряд), они не попадают в выдачу.
 
     Приоритеты для Android (KOGateway / RawlineMobile):
-      1) RU_CDN_Fast — VLESS + XHTTP (mode: packet-up) на CDN_HOST:443,
+      1) WDTT — первый слот, если есть VK-хеши.
+      2) RU_CDN_Fast — VLESS + XHTTP (mode: packet-up) на CDN_HOST:443,
          без multiplex и tls.fragment.
-      2) MRTT + AIVPN + Mieru — нативные ключи RawlineCore.aar.
-      3) S3 Bypass — fedarisha native outbound (если ключ задан).
+      3) MRTT — нативный ключ RawlineCore.aar.
+      4) S3 Bypass — fedarisha native outbound (если ключ задан).
 
     Приоритеты для iOS (K.O. Gateway на движке WDTT):
       1) WDTT через loopback-сокет движка (tag 1-wdtt) — единственный
@@ -1931,8 +1731,8 @@ def build_smart_subscription(
 
     if android:
         # ---------- Android: WDTT держит первый слот ----------
-        # Маска видеозвонка — самый устойчивый канал под БС, поэтому он
-        # первым попадает в auto-select. Без VK-хешей outbound не создаётся.
+        # Маска видеозвонка — самый устойчивый канал под БС.
+        # Без VK-хешей outbound не создаётся.
         if wdtt_link and "wdtt" not in excluded:
             wdtt_out = _wdtt_outbound_from_link(wdtt_link)
             if wdtt_out:
@@ -1945,19 +1745,11 @@ def build_smart_subscription(
             outbounds.append(cdn_xhttp)
             primary_tags.append("0-ru-cdn-fast")
 
-        # ---------- Android: 2-й приоритет — MRTT + Mieru + AIVPN ----------
+        # ---------- Android: 2-й приоритет — MRTT ----------
         mrtt = _mrtt_outbound(cfg)
         if mrtt and "mrtt" not in excluded:
             outbounds.append(mrtt)
             primary_tags.append("0-mrtt")
-        mieru = _mieru_outbound(cfg)
-        if mieru and "mieru" not in excluded:
-            outbounds.append(mieru)
-            primary_tags.append("0-mieru")
-        if "aivpn" not in excluded:
-            for aivpn in _aivpn_outbounds(cfg, str((user or {}).get("aivpn_uri") or "")):
-                outbounds.append(aivpn)
-                primary_tags.append(str(aivpn["tag"]))
 
         # ---------- Android: 3-й приоритет — XDRIVE ----------
         if "xdrive" not in excluded:
@@ -2017,15 +1809,8 @@ def build_smart_subscription(
         outbounds.append(reality)
         primary_tags.append("1-vless-reality")
 
-    # Hysteria2
-    hysteria2 = _hysteria2_outbound(cfg)
-    if not wdtt_only and hysteria2 and "hysteria2" not in excluded:
-        outbounds.append(hysteria2)
-        primary_tags.append("2-hysteria2")
-
     # VLESS XHTTP (линейный). XHTTP понимает только Xray, а не stock sing-box,
-    # поэтому в auto-select он попадает лишь по явному флагу: иначе urltest
-    # тратит попытки на канал, который клиент не поднимет.
+    # поэтому он попадает в приоритетный список лишь по явному флагу.
     xhttp_manual_tag: str | None = None
     if (
         not wdtt_only
@@ -2071,9 +1856,6 @@ def build_smart_subscription(
     if not wdtt_only:
         if ru_exit:
             reserve_tags.append("4-ru-exit")
-        if android and "aivpn" not in excluded:
-            # AIVPN уже добавлен выше в primary_tags, не дублируем в reserve
-            pass
         ws = None if "vless_ws" in excluded else _vless_ws("r-vless-ws", cfg)
         if ws:
             outbounds.append(ws)
@@ -2105,19 +1887,7 @@ def build_smart_subscription(
         outbounds.append(_vless_reality("0-vless-reality-fallback", cfg))
         primary_tags.append("0-vless-reality-fallback")
 
-    outbounds.insert(
-        0,
-        {
-            "type": "urltest",
-            "tag": "auto-select",
-            "outbounds": primary_tags,
-            "url": _test_url(cfg),
-            "interval": "45s",
-            "tolerance": 50,
-            "idle_timeout": URLTEST_IDLE_TIMEOUT,
-            "interrupt_exist_connections": True,
-        },
-    )
+    final_tag = primary_tags[0]
 
     outbounds.append({"type": "direct", "tag": "direct"})
 
@@ -2212,7 +1982,7 @@ def build_smart_subscription(
     dns_servers = [
         {"type": "hosts", "tag": "dns-hosts", "predefined": static_hosts},
         {"type": "local", "tag": "dns-direct"},
-        {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "auto-select"},
+        {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": final_tag},
     ]
     dns_rules = [
         {"rule_set": ["geosite-ads"], "action": "predefined", "rcode": "NXDOMAIN"},
@@ -2265,162 +2035,7 @@ def build_smart_subscription(
         "route": {
             "rules": route_rules,
             "rule_set": rule_sets,
-            "final": "auto-select",
-            "auto_detect_interface": True,
-            "default_domain_resolver": "dns-direct",
-        },
-        "experimental": {
-            "cache_file": {"enabled": True, "path": "cache.db", "store_fakeip": True}
-        },
-    }
-    return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
-
-    # Зеркало .srs: свой домен, а до его выбора — jsDelivr (не GitHub raw).
-    rule_sets: list[dict] = []
-    active_domain = config.get_active_sub_domain() if hasattr(config, "get_active_sub_domain") else ""
-    active_domain = (active_domain or "").rstrip("/")
-    # Правила .srs должны грузиться с домена, который доступен клиенту.
-    # Под БС это whitelisted-вход (RU-нода или Yandex Container), а не
-    # основной NL-домен подписки.
-    ruleset_base = str(_cfg_get(cfg, "SUB_RULESET_BASE", "") or "").strip().rstrip("/")
-    if not ruleset_base and _cfg_get(cfg, "BS_ENTRY_ENABLED", False):
-        ruleset_base = str(_cfg_get(cfg, "BS_ENTRY_SUB_URL", "") or "").strip().rstrip("/")
-    if ruleset_base and not ruleset_base.startswith(("http://", "https://")):
-        ruleset_base = "https://" + ruleset_base
-    if ruleset_base:
-        base = ruleset_base
-    elif active_domain.startswith("http"):
-        base = active_domain
-    elif active_domain:
-        base = f"https://{active_domain}"
-    else:
-        base = ""
-    sources = (
-        ("geoip-ru", "geoip-ru.srs", "SagerNet/sing-geoip"),
-        ("geosite-ru", "geosite-category-ru.srs", "SagerNet/sing-geosite"),
-        ("geosite-ads", "geosite-category-ads-all.srs", "SagerNet/sing-geosite"),
-        ("geosite-openai", "geosite-openai.srs", "SagerNet/sing-geosite"),
-    )
-    for tag, filename, repo in sources:
-        if base:
-            url = f"{base}/static/rulesets/{filename}"
-        else:
-            url = f"https://cdn.jsdelivr.net/gh/{repo}@rule-set/{filename}"
-        rule_sets.append({"tag": tag, "type": "remote", "format": "binary", "url": url})
-
-    route_rules.extend([
-        {"domain_suffix": OS_CONNECTIVITY_DOMAINS, "outbound": "direct"},
-        {"rule_set": "geosite-ads", "action": "reject"},
-        {"rule_set": "geosite-ru", "outbound": ru_route},
-        {"rule_set": "geoip-ru", "outbound": ru_route},
-        {
-            "domain_suffix": RU_DOMAIN_SUFFIXES,
-            "outbound": ru_route,
-        },
-    ])
-    if custom:
-        route_rules.append({"domain_suffix": custom, "outbound": "direct"})
-    if android:
-        # Банки/маркетплейсы/MAX не терпят VPN: их трафик вне туннеля.
-        route_rules.append({"package_name": android_vpn_bypass_packages(cfg), "outbound": "direct"})
-        route_rules.append({"package_name": ANDROID_RU_PACKAGES, "outbound": ru_route})
-
-    # Нейросети через warp-clean, если нода его предоставила.
-    warp_tag = next(
-        (str(item["tag"]) for item in outbounds if "warp" in str(item.get("tag", "")).lower()),
-        "",
-    )
-    if warp_tag:
-        if rule_sets:
-            route_rules.insert(0, {"rule_set": "geosite-openai", "outbound": warp_tag})
-        else:
-            route_rules.insert(0, {"geosite": "geosite-openai", "outbound": warp_tag})
-        route_rules.insert(1, {
-            "domain_suffix": ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai"],
-            "outbound": warp_tag,
-        })
-
-    # Экономный режим: не тратим трафик на обновления ОС.
-    if user and bool(user.get("low_data_mode")):
-        route_rules.insert(0, {
-            "domain_suffix": [
-                "windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com",
-                "swscan.apple.com", "swdist.apple.com", "mesu.apple.com", "gdmf.apple.com",
-                "android.clients.google.com",
-            ],
-            "action": "reject",
-        })
-
-    # Телеметрия — в мусор, не тратим батарею и канал.
-    route_rules.insert(0, {
-        "domain_suffix": ["app-measurement.com", "googleapis.com", "icloud.com"],
-        "action": "reject",
-    })
-
-    static_hosts = _static_hosts(cfg)
-    dns_servers = [
-        # Статические IP: Telegram/подписка/cloud gateway отвечают даже при подмене DNS.
-        {"type": "hosts", "tag": "dns-hosts", "predefined": static_hosts},
-        # local = системный DNS оператора: работает даже в жёстких белых списках.
-        {"type": "local", "tag": "dns-direct"},
-        {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "auto-select"},
-    ]
-    dns_rules = [
-        # 0-RTT блокировка рекламы: NXDOMAIN на устройстве, без запроса в туннель.
-        {"rule_set": ["geosite-ads"], "action": "predefined", "rcode": "NXDOMAIN"},
-        {"domain": list(static_hosts), "server": "dns-hosts"},
-        # HTTPS/SVCB-запросы только тормозят старт; A/AAAA резолвим напрямую.
-        {"query_type": ["HTTPS"], "action": "reject"},
-    ]
-    if rule_sets:
-        dns_rules.append({"rule_set": "geosite-ru", "server": "dns-direct"})
-    else:
-        dns_rules.append({"geosite": "geosite-category-ru", "server": "dns-direct"})
-    dns_rules.append({"domain_suffix": [".ru", ".рф", ".su"], "server": "dns-direct"})
-    dns_rules.append({"domain_suffix": OS_CONNECTIVITY_DOMAINS, "server": "dns-direct"})
-    if custom:
-        dns_rules.append({"domain_suffix": custom, "server": "dns-direct"})
-    dns_rules.append({"server": "dns-remote"})
-
-    inbounds: list[dict] = [
-        {
-            "type": "tun",
-            "tag": "tun-in",
-            "address": ["172.19.0.1/30"],
-            "mtu": 1320,
-            "auto_route": True,
-            "strict_route": True,
-            "stack": "mixed",
-        }
-    ]
-    if windows:
-        # TUN требует прав администратора; mixed-in даёт системный прокси
-        # без них и перехватывает DNS Windows — утечек нет в обоих режимах.
-        inbounds.append(
-            {
-                "type": "mixed",
-                "tag": "mixed-in",
-                "listen": "127.0.0.1",
-                "listen_port": 2080,
-                "set_system_proxy": True,
-            }
-        )
-
-    profile = {
-        "log": {"level": "warn"},
-        "dns": {
-            "servers": dns_servers,
-            "rules": dns_rules,
-            "strategy": "ipv4_only",
-            "independent_cache": True,
-            "final": "dns-remote",
-        },
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "route": {
-            "rules": route_rules,
-            "rule_set": rule_sets,
-            "final": "auto-select",
+            "final": final_tag,
             "auto_detect_interface": True,
             "default_domain_resolver": "dns-direct",
         },
@@ -2435,9 +2050,9 @@ def _stock_outbound_text(text: str) -> str:
     """Drop app-only transports before `sing-box check`.
 
     The bot image ships stock sing-box, which rejects native transport types
-    (`wdttplus`, `trusttunnel`, `s3bypass`, `aivpn`, ...). The rest of the
-    profile is still checked for real; only unknown nodes are pruned and any
-    group or route reference to them is redirected to a stock node.
+    (`wdttplus`, `trusttunnel`, `s3bypass`, ...). The rest of the profile is
+    still checked for real; only unknown nodes are pruned and any group or
+    route reference to them is redirected to a stock node.
     """
     try:
         profile = json.loads(text)
@@ -2481,16 +2096,28 @@ def _stock_outbound_text(text: str) -> str:
         ):
             members = [item for item in outbound["outbounds"] if item not in dropped]
             outbound["outbounds"] = members or ["direct"]
-    has_auto = any(
-        isinstance(item, dict) and item.get("tag") == "auto-select" for item in kept
-    )
+    replacement = "direct"
+    for item in kept:
+        if not isinstance(item, dict):
+            continue
+        item_tag = str(item.get("tag") or "")
+        item_type = str(item.get("type") or "")
+        if item_tag and item_tag not in ("direct", "block", "reserve-manual"):
+            if item_type not in ("selector", "urltest"):
+                replacement = item_tag
+                break
     route = profile.get("route")
     if isinstance(route, dict):
         for rule in route.get("rules") or []:
             if isinstance(rule, dict) and rule.get("outbound") in dropped:
-                rule["outbound"] = "auto-select" if has_auto else "direct"
+                rule["outbound"] = replacement
         if route.get("final") in dropped:
-            route["final"] = "auto-select" if has_auto else "direct"
+            route["final"] = replacement
+    dns = profile.get("dns")
+    if isinstance(dns, dict):
+        for server in dns.get("servers") or []:
+            if isinstance(server, dict) and server.get("detour") in dropped:
+                server["detour"] = replacement
     profile["outbounds"] = kept
     return json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
 
@@ -2774,13 +2401,7 @@ class SubGenerator:
                 country = str(found.get("country_code") or "")
             except Exception:
                 balancer = None
-        # Lazy AIVPN provisioning changes the profile without touching
-        # the token. Fold those fields into the key so a freshly issued key is
-        # served on the next refresh instead of waiting out the 10-minute TTL.
-        profile_parts = [
-            str((user or {}).get(name) or "")
-            for name in ("aivpn_uri",)
-        ]
+        profile_parts: list[str] = []
         s3boost_component = s3boost_cache_component()
         if s3boost_component:
             profile_parts.append(s3boost_component)

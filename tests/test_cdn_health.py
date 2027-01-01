@@ -169,8 +169,7 @@ def test_down_cdn_is_excluded_from_subscription(monkeypatch):
         "android", "K.O.", cfg=_cfg(), excluded=excluded
     ))
     assert _cdn_tags(profile) == []
-    auto = next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
-    assert "0-ru-cdn-fast" not in auto["outbounds"]
+    assert profile["route"]["final"] != "0-ru-cdn-fast"
 
 
 def test_healthy_cdn_is_back_in_subscription(monkeypatch):
@@ -184,8 +183,7 @@ def test_healthy_cdn_is_back_in_subscription(monkeypatch):
         "android", "K.O.", cfg=_cfg(), excluded=excluded
     ))
     assert _cdn_tags(profile) == ["0-ru-cdn-fast"]
-    auto = next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
-    assert auto["outbounds"][0] == "0-ru-cdn-fast"
+    assert profile["route"]["final"] == "0-ru-cdn-fast"
 
 
 def asyncio_run(coro):

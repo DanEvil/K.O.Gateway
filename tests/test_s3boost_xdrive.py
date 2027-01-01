@@ -126,8 +126,8 @@ def _outbound(profile: dict, tag: str) -> dict | None:
     return next((item for item in profile["outbounds"] if item.get("tag") == tag), None)
 
 
-def _auto(profile: dict) -> dict:
-    return next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
+def _tags(profile: dict) -> list[str]:
+    return [item.get("tag", "") for item in profile["outbounds"]]
 
 
 def test_android_gets_xrayvless_xdrive_outbound():
@@ -148,7 +148,7 @@ def test_android_gets_xrayvless_xdrive_outbound():
     assert xdrive["s3"]["bucket"] == "daneville"
     assert xdrive["s3"]["pathStyle"] is True
     assert outbound["mux"] == {"enabled": True, "concurrency": 128}
-    assert "0-xdrive" in _auto(profile)["outbounds"]
+    assert "0-xdrive" in _tags(profile)
 
 
 def test_android_xdrive_without_s3_bypass():
@@ -158,16 +158,16 @@ def test_android_xdrive_without_s3_bypass():
     )
     assert _outbound(profile, "0-xdrive") is not None
     assert _outbound(profile, "0-s3-bypass") is None
-    auto = _auto(profile)["outbounds"]
-    assert "0-xdrive" in auto
-    assert "0-s3-bypass" not in auto
+    tags = _tags(profile)
+    assert "0-xdrive" in tags
+    assert "0-s3-bypass" not in tags
 
 
 def test_xdrive_is_android_only():
     for platform in ("ios", "windows"):
         profile = _profile(platform)
         assert _outbound(profile, "0-xdrive") is None
-        assert "0-xdrive" not in _auto(profile)["outbounds"]
+        assert "0-xdrive" not in _tags(profile)
 
 
 def test_xdrive_excluded_and_source_config_not_mutated():
@@ -177,7 +177,7 @@ def test_xdrive_excluded_and_source_config_not_mutated():
         )
     )
     assert _outbound(excluded, "0-xdrive") is None
-    assert "0-xdrive" not in _auto(excluded)["outbounds"]
+    assert "0-xdrive" not in _tags(excluded)
 
     source = copy.deepcopy(S3BOOST_OUTBOUND)
     outbound = sg._s3boost_android_outbound(_Cfg())
@@ -194,7 +194,7 @@ def test_xdrive_accepts_base64_and_rejects_broken_input():
     for bad in ("", "not-json", "e30=", "[]"):
         profile = _profile("android", S3BOOST_XRAY_JSON=bad)
         assert _outbound(profile, "0-xdrive") is None
-        assert "0-xdrive" not in _auto(profile)["outbounds"]
+        assert "0-xdrive" not in _tags(profile)
 
     no_xdrive = copy.deepcopy(S3BOOST_CONFIG)
     no_xdrive["outbounds"][0]["streamSettings"]["network"] = "ws"
@@ -211,8 +211,7 @@ def test_stock_check_drops_xdrive_outbound_but_keeps_rest():
     tags = [item.get("tag") for item in cleaned["outbounds"]]
     assert "0-xdrive" not in tags
     assert "1-vless-reality" in tags
-    assert "0-xdrive" not in _auto(cleaned)["outbounds"]
-    assert "1-vless-reality" in _auto(cleaned)["outbounds"]
+    assert cleaned["route"]["final"] in tags
 
 
 def test_happ_config_is_full_xray_with_remark():

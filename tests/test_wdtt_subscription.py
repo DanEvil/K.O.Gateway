@@ -151,9 +151,8 @@ def test_android_subscription_carries_wdtt_profile():
     )
     profile = json.loads(body)
     wdtt = next(o for o in profile["outbounds"] if o["type"] == "wdttplus")
-    urltest = next(o for o in profile["outbounds"] if o["type"] == "urltest")
     assert wdtt["peer"] == "9.9.9.9:56000"
-    assert wdtt["tag"] in urltest["outbounds"]
+    assert profile["route"]["final"] == wdtt["tag"]
 
 
 def test_ios_subscription_routes_wdtt_through_loopback_socks():
@@ -168,8 +167,7 @@ def test_ios_subscription_routes_wdtt_through_loopback_socks():
     socks = next(o for o in profile["outbounds"] if o["type"] == "socks")
     assert socks["tag"] == "1-wdtt"
     assert socks["server"] == "127.0.0.1" and socks["server_port"] == 19001
-    urltest = next(o for o in profile["outbounds"] if o["type"] == "urltest")
-    assert "1-wdtt" in urltest["outbounds"]
+    assert profile["route"]["final"] == "1-wdtt"
 
 
 def test_ios_subscription_with_wdtt_is_wdtt_only():
@@ -179,13 +177,11 @@ def test_ios_subscription_with_wdtt_is_wdtt_only():
         wdtt_link="wdtt://9.9.9.9:56000:56001:9000:pw:h1",
     )
     profile = json.loads(body)
-    urltest = next(o for o in profile["outbounds"] if o["type"] == "urltest")
-    assert urltest["outbounds"] == ["1-wdtt"]
     tags = [o.get("tag") for o in profile["outbounds"]]
     assert "reserve-manual" not in tags
     types = {o["type"] for o in profile["outbounds"]}
-    assert types <= {"urltest", "socks", "direct"}, types
-    assert profile["route"]["final"] == "auto-select"
+    assert types <= {"socks", "direct"}, types
+    assert profile["route"]["final"] == "1-wdtt"
 
 
 def test_ios_subscription_without_link_has_no_socks_slot():
@@ -217,8 +213,8 @@ def test_stock_validation_prunes_native_transports():
     assert auto["outbounds"] == ["0-vless"]
     selector = next(o for o in cleaned["outbounds"] if o["tag"] == "reserve-manual")
     assert selector["outbounds"] == ["direct"]
-    assert cleaned["route"]["final"] == "auto-select"
-    assert cleaned["route"]["rules"][0]["outbound"] == "auto-select"
+    assert cleaned["route"]["final"] == "0-vless"
+    assert cleaned["route"]["rules"][0]["outbound"] == "0-vless"
 
 
 def test_stock_validation_keeps_profile_without_native_types():
@@ -339,8 +335,7 @@ async def test_hundred_clients_burst(monkeypatch):
         # X-WDTT-Link (base64url без padding) — паритет с iOS-расширением.
         wdtt_out = [o for o in profile["outbounds"] if o.get("type") == "wdttplus"]
         assert len(wdtt_out) == 1, f"wdttplus missing for request {index}"
-        auto = next(o for o in profile["outbounds"] if o.get("tag") == "auto-select")
-        assert "0-wdtt" in auto["outbounds"]
+        assert profile["route"]["final"] == wdtt_out[0]["tag"]
         header = response.headers.get("x-wdtt-link", "")
         assert header, f"no X-WDTT-Link for request {index}"
         padded = header + "=" * (-len(header) % 4)
@@ -383,17 +378,14 @@ def test_extract_aivpn_uri_from_cli_output():
     assert extract_aivpn_uri(output) == key
 
 
-def test_android_subscription_carries_aivpn_reserve():
+def test_android_subscription_has_no_aivpn_outbound():
     key = _aivpn_key()
     profile = json.loads(sg.build_smart_subscription(
         "android", "K.O. Gateway", cfg=_Cfg(), user={"telegram_id": 7, "aivpn_uri": key},
     ))
-    out = next(o for o in profile["outbounds"] if o.get("type") == "aivpn")
-    assert out["key"] == key and out["tag"] == "r-aivpn" and out["mask"] == "auto"
-    auto = next(o for o in profile["outbounds"] if o.get("tag") == "auto-select")
-    assert "r-aivpn" in auto["outbounds"], "AIVPN должен быть в автовыборе, а не только в ручном резерве"
+    assert "aivpn" not in [o.get("type") for o in profile["outbounds"]]
     reserve = next(o for o in profile["outbounds"] if o.get("tag") == "reserve-manual")
-    assert "r-aivpn" not in reserve["outbounds"], "дублировать AIVPN в резерве не нужно"
+    assert not any(str(tag).startswith("r-aivpn") for tag in reserve["outbounds"])
     ios = json.loads(sg.build_smart_subscription(
         "ios", "K.O. Gateway", cfg=_Cfg(), user={"telegram_id": 7, "aivpn_uri": key},
     ))

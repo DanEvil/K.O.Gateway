@@ -59,13 +59,11 @@ def _profile(platform: str, user: dict | None = None) -> dict:
 def test_android_profile_engineering_guards():
     profile = _profile("android", {"low_data_mode": True})
     outbounds = profile["outbounds"]
-    auto = next(item for item in outbounds if item["tag"] == "auto-select")
-    assert auto["type"] == "urltest"
-    assert auto["url"] == "https://gstatic.com"
-    assert auto["interval"] == "45s" and auto["tolerance"] == 50
-    assert auto["interrupt_exist_connections"] is True
+    assert not any(item["type"] == "urltest" for item in outbounds)
+    assert not any(item["tag"] == "auto-select" for item in outbounds)
+    assert profile["route"]["final"] == "1-vless-reality"
     assert any(item["tag"] == "reserve-manual" and item["type"] == "selector" for item in outbounds)
-    assert any(item["tag"] == "2-hysteria2" for item in outbounds)
+    assert not any(item["tag"] == "2-hysteria2" for item in outbounds)
 
     reality = next(item for item in outbounds if item.get("tag") == "1-vless-reality")
     assert reality["tcp_keep_alive"] == "15s"
@@ -152,8 +150,7 @@ def test_ru_exit_enabled_is_manual_location_and_routes_ru():
     assert ru["flow"] == "xtls-rprx-vision"
     assert ru["tls"]["reality"]["public_key"] == TEST_PUBLIC_KEY
     assert ru["tls"]["reality"]["short_id"] == "cafebabe"
-    auto = next(item for item in outbounds if item["tag"] == "auto-select")
-    assert "4-ru-exit" not in auto["outbounds"], "RU-нода не должна попадать в авто-выбор"
+    assert profile["route"]["final"] != "4-ru-exit"
     reserve = next(item for item in outbounds if item["tag"] == "reserve-manual")
     assert "4-ru-exit" in reserve["outbounds"]
     for rule in profile["route"]["rules"]:
@@ -215,8 +212,7 @@ def test_bs_entry_enabled_is_first_and_routes_ru():
     assert entry["flow"] == "xtls-rprx-vision"
     assert entry["tls"]["reality"]["public_key"] == TEST_PUBLIC_KEY
     assert entry["tls"]["reality"]["short_id"] == "cafebabe"
-    auto = next(item for item in outbounds if item["tag"] == "auto-select")
-    assert "0-bs-entry" in auto["outbounds"]
+    assert profile["route"]["final"] == "0-bs-entry"
     for rule in profile["route"]["rules"]:
         if rule.get("rule_set") in ("geosite-ru", "geoip-ru"):
             assert rule["outbound"] == "0-bs-entry"
@@ -276,10 +272,9 @@ def test_cloud_gateway_goes_before_reality():
     c = type("C", (), {k: v for k, v in cfg.items()})()
     for platform in ("android", "ios"):
         profile = json.loads(sg.build_smart_subscription(platform, "K.O.", cfg=c))
-        tags = next(
-            item for item in profile["outbounds"] if item["tag"] == "auto-select"
-        )["outbounds"]
-        assert "0-cloud-gateway" in tags
+        tags = [item.get("tag") for item in profile["outbounds"]]
+        if platform == "android":
+            assert profile["route"]["final"] == "0-cloud-gateway"
         assert tags.index("0-cloud-gateway") < tags.index("1-vless-reality")
         gateway = next(item for item in profile["outbounds"] if item["tag"] == "0-cloud-gateway")
         assert gateway["server"] == "gw.example.test"

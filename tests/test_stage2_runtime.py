@@ -119,7 +119,7 @@ def test_aivpn_key_without_client_ip_is_dead():
     payload = _decode(key)
     assert "i" not in payload
     assert is_valid_aivpn_uri(key) is False
-    assert sg._aivpn_outbounds(_Cfg(), key) == []
+    assert not hasattr(sg, "_aivpn_outbounds")
 
 
 def test_aivpn_network_client_ip_fills_missing_i():
@@ -157,11 +157,9 @@ def test_aivpn_mapping_keeps_network_and_signing_keys():
 def test_aivpn_default_masks_become_separate_profiles():
     profile = _profile(user={"telegram_id": 7, "aivpn_uri": _key()})
     profiles = [o for o in profile["outbounds"] if o.get("type") == "aivpn"]
-    assert [item["mask"] for item in profiles] == list(AIVPN_DEFAULT_MASKS)
-    assert [item["tag"] for item in profiles] == ["r-aivpn", "r-aivpn-2", "r-aivpn-3"]
-    assert all(item["key"] == _key() for item in profiles)
-    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
-    assert all(item["tag"] in auto["outbounds"] for item in profiles)
+    assert profiles == []
+    assert not any(o.get("tag", "").startswith("r-aivpn") for o in profile["outbounds"])
+    assert not any(o.get("type") == "urltest" for o in profile["outbounds"])
 
 
 def test_aivpn_unknown_mask_is_dropped():
@@ -170,7 +168,7 @@ def test_aivpn_unknown_mask_is_dropped():
         AIVPN_MASKS="auto,not_a_real_mask,telegram_calls_v1",
     )
     profiles = [o for o in profile["outbounds"] if o.get("type") == "aivpn"]
-    assert [item["mask"] for item in profiles] == ["auto", "telegram_calls_v1"]
+    assert profiles == []
     assert "not_a_real_mask" not in json.dumps(profile)
 
 

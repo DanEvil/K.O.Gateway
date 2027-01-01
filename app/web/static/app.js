@@ -185,7 +185,7 @@
   }
 
   function loginHtml() {
-    return headHtml('K.O. Gateway', 'Быстрый VPN на WDTT и AIVPN') +
+    return headHtml('K.O. Gateway', 'Быстрый VPN на WDTT и CDN XHTTP') +
       `<div class="card guest-hero" style="max-width:460px;margin:0 auto">
         <div class="hero-title">Личный кабинет</div>
         <p class="hero-sub">Войдите в аккаунт или создайте новый — подписка, ключи и оплата в одном месте.</p>

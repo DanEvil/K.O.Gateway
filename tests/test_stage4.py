@@ -275,4 +275,5 @@ async def test_admin_protocol_matrix_lists_all_ten(client):
         response = await c.get("/api/v1/admin/protocols-health", headers=_headers(admin_id))
     assert response.status_code == 200
     protocols = {item["protocol"] for item in response.json()["protocols"]}
-    assert len(protocols) >= 10
+    assert len(protocols) >= 9
+    assert "hysteria2" not in protocols and "aivpn" not in protocols

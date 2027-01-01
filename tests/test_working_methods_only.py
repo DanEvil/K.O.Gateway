@@ -88,16 +88,13 @@ def test_no_wdtt_in_subscription():
     assert "wdtt://" not in outbounds_text, "wdtt:// ссылка не должна быть в подписке"
 
 
-def test_android_autoselect_has_cdn_xhttp_first():
-    """Для Android первый приоритет в auto-select — CDN XHTTP (packet-up)."""
+def test_android_final_selects_cdn_xhttp_first():
+    """Для Android основной канал — CDN XHTTP (packet-up)."""
     from app.services import sub_generator as sg
 
     cfg = _Cfg(CDN_XHTTP_ENABLED=True, CDN_HOST="cdn.example.test")
     profile = json.loads(sg.build_smart_subscription("android", "K.O.", cfg=cfg))
-    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
-    assert auto["outbounds"][0] == "0-ru-cdn-fast", (
-        f"Ожидался 0-ru-cdn-fast первым, получено: {auto['outbounds']}"
-    )
+    assert profile["route"]["final"] == "0-ru-cdn-fast"
     cdn = next(o for o in profile["outbounds"] if o.get("tag") == "0-ru-cdn-fast")
     assert cdn["type"] == "custom"
     assert cdn["name"] == "0-ru-cdn-fast"
@@ -108,12 +105,12 @@ def test_android_autoselect_has_cdn_xhttp_first():
     assert with_xhttp["network"] == "xhttp"
     assert with_xhttp["xhttpSettings"]["mode"] == "packet-up"
     assert "extra" in with_xhttp["xhttpSettings"]
-    assert "multiplex" not in out, "CDN XHTTP не должен иметь multiplex"
+    assert "multiplex" not in out, "CDN XHTTP не должен иметь sing-box multiplex"
     assert "fragment" not in with_xhttp.get("tlsSettings", {}), "CDN XHTTP не должен иметь tls.fragment"
 
 
-def test_android_has_mrtt_and_aivpn():
-    """Для Android в auto-select есть MRTT и AIVPN как второй приоритет."""
+def test_android_has_mrtt():
+    """Для Android MRTT доступен как приоритетный канал."""
     from app.services import sub_generator as sg
 
     cfg = _Cfg(
@@ -127,7 +124,6 @@ def test_android_has_mrtt_and_aivpn():
     profile = json.loads(sg.build_smart_subscription("android", "K.O.", cfg=cfg))
     tags = [o.get("tag", "") for o in profile["outbounds"] if isinstance(o, dict)]
     assert "0-mrtt" in tags, f"MRTT должен быть в подписке: {tags}"
-    # AIVPN добавляется только если есть aivpn_uri у пользователя
 
 
 def test_android_has_no_s3_bypass_in_subscription():

@@ -95,8 +95,11 @@ def _tags(body: str) -> set[str]:
 
 def _auto_tags(body: str) -> list[str]:
     profile = json.loads(body)
-    auto = next(item for item in profile["outbounds"] if item.get("tag") == "auto-select")
-    return auto["outbounds"]
+    return [
+        item["tag"]
+        for item in profile["outbounds"]
+        if item.get("type") != "selector"
+    ]
 
 
 async def test_missing_mrtt_supervisor_excludes_outbound(monkeypatch):

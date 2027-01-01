@@ -75,8 +75,8 @@ def _outbound(profile: dict, tag: str = "0-s3-bypass") -> dict | None:
     )
 
 
-def _auto(profile: dict) -> dict:
-    return next(item for item in profile["outbounds"] if item["tag"] == "auto-select")
+def _tags(profile: dict) -> list[str]:
+    return [item.get("tag", "") for item in profile["outbounds"]]
 
 
 def test_android_has_no_s3bypass_outbound():
@@ -84,7 +84,7 @@ def test_android_has_no_s3bypass_outbound():
     android = _profile("android")
     assert _outbound(android) is None
     assert all(item.get("type") != "s3bypass" for item in android["outbounds"])
-    assert "0-s3-bypass" not in _auto(android)["outbounds"]
+    assert "0-s3-bypass" not in _tags(android)
 
 
 def test_ios_has_no_native_s3bypass_outbound():
@@ -92,11 +92,11 @@ def test_ios_has_no_native_s3bypass_outbound():
     ios = _profile("ios")
     assert _outbound(ios) is None
     assert all(item.get("type") != "s3bypass" for item in ios["outbounds"])
-    assert "0-s3-bypass" not in _auto(ios)["outbounds"]
+    assert "0-s3-bypass" not in _tags(ios)
 
     windows = _profile("windows")
     assert _outbound(windows) is None
-    assert "0-s3-bypass" not in _auto(windows)["outbounds"]
+    assert "0-s3-bypass" not in _tags(windows)
 
 
 def test_ios_socks_port_is_configurable():
@@ -155,8 +155,6 @@ def test_stock_check_drops_s3_outbound_but_keeps_rest():
     tags = [item.get("tag") for item in cleaned["outbounds"]]
     assert "0-s3-bypass" not in tags
     assert "1-vless-reality" in tags
-    assert "0-s3-bypass" not in _auto(cleaned)["outbounds"]
-    assert "1-vless-reality" in _auto(cleaned)["outbounds"]
 
 
 class _Result:

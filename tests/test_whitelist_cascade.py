@@ -145,20 +145,32 @@ def test_cdn_outbound_no_multiplex_no_fragment():
     assert stream["network"] == "xhttp"
     assert stream["xhttpSettings"]["mode"] == "packet-up"
     assert "extra" in stream["xhttpSettings"]
-    assert "multiplex" not in out, "CDN не должен иметь multiplex"
+    assert "multiplex" not in out, "CDN не должен иметь sing-box multiplex"
     assert "fragment" not in stream.get("tlsSettings", {}), "CDN не должен иметь tls.fragment"
     assert out["settings"]["vnext"][0]["address"] == "cdn.example.test"
 
 
-def test_cdn_outbound_first_in_auto_select():
+def test_cdn_outbound_enables_mux_for_padding():
+    """Xray VLESS mux даёт downlink KeepAlive-паддинг для буферизующего CDN."""
     cfg = _Cfg(
         CDN_XHTTP_ENABLED=True,
         CDN_HOST="cdn.example.test",
         VLESS_UUID=VALID_UUID,
     )
     profile = _profile("android", cfg)
-    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
-    assert auto["outbounds"][0] == "0-ru-cdn-fast", "CDN должен быть первым в auto-select"
+    cdn = next(o for o in profile["outbounds"] if o.get("tag") == "0-ru-cdn-fast")
+    out = json.loads(cdn["config"])
+    assert out["mux"] == {"enabled": True, "concurrency": 8}
+
+
+def test_cdn_outbound_is_final():
+    cfg = _Cfg(
+        CDN_XHTTP_ENABLED=True,
+        CDN_HOST="cdn.example.test",
+        VLESS_UUID=VALID_UUID,
+    )
+    profile = _profile("android", cfg)
+    assert profile["route"]["final"] == "0-ru-cdn-fast"
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +244,7 @@ def test_mrtt_outbound_disabled_when_no_public_host():
     assert not any(o.get("tag") == "0-mrtt" for o in profile["outbounds"])
 
 
-def test_mrtt_in_auto_select_first():
+def test_mrtt_is_selected_final():
     cfg = _Cfg(
         MRTT_ENABLED=True,
         MRTT_LISTEN="0.0.0.0:56000",
@@ -240,24 +252,23 @@ def test_mrtt_in_auto_select_first():
         MRTT_SERVER_ACCESS=MRTT_ACCESS,
     )
     profile = _profile("android", cfg)
-    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
-    assert "0-mrtt" in auto["outbounds"], "MRTT должен быть в auto-select"
+    assert profile["route"]["final"] == "0-mrtt"
 
 
-def test_xhttp_stays_out_of_auto_select():
-    """XHTTP понимает только Xray: в urltest ему нельзя, только в ручной выбор."""
+def test_xhttp_stays_in_manual_reserve():
+    """XHTTP понимает только Xray: в основной канал не попадает."""
     cfg = _Cfg(
         VLESS_XHTTP_ENABLED=True,
         VLESS_XHTTP_HOST="sub.example.test",
         VLESS_UUID=VALID_UUID,
     )
     profile = _profile("android", cfg)
-    auto = next(o for o in profile["outbounds"] if o["tag"] == "auto-select")
+    tags = [o.get("tag") for o in profile["outbounds"]]
     reserve = next(o for o in profile["outbounds"] if o["tag"] == "reserve-manual")
-    assert "3-vless-xhttp-front" not in auto["outbounds"]
+    assert profile["route"]["final"] != "3-vless-xhttp-front"
     assert "3-vless-xhttp-front" in reserve["outbounds"]
-    # WS-фронт на том же узле stock sing-box понимает — он в auto-select остаётся.
-    assert "3-vless-ws-front" in auto["outbounds"]
+    # WS-фронт на том же узле stock sing-box понимает — он в основном профиле.
+    assert "3-vless-ws-front" in tags
 
 
 # ---------------------------------------------------------------------------
@@ -305,12 +316,9 @@ def test_stock_outbound_prunes_mrtt_and_s3bypass():
     assert "mrtt" not in outbound_types, "MRTT должен быть вырезан для sing-box check"
     assert "s3bypass" not in outbound_types, "s3bypass должен быть вырезан для sing-box check"
     assert "openflux" not in outbound_types, "openflux должен быть вырезан для sing-box check"
-    # auto-select содержит только stock-типы
-    auto = next(o for o in stock_profile["outbounds"] if o.get("tag") == "auto-select")
-    assert all(
-        tag in ("direct", "1-vless-reality", "2-hysteria2", "3-vless-xhttp-front")
-        for tag in auto["outbounds"]
-    )
+    stock_tags = {o.get("tag") for o in stock_profile["outbounds"] if isinstance(o, dict)}
+    assert stock_profile["route"]["final"] in stock_tags
+    assert "2-hysteria2" not in stock_tags
 
 
 # ---------------------------------------------------------------------------

@@ -184,7 +184,6 @@ def test_happ_subscription_keeps_xdrive_first_and_adds_all_vless_profiles():
         "Мобильный (БС)",
         "Россия",
         "K.O. Gateway · CDN XHTTP",
-        "K.O. Gateway · Hysteria2",
     }
     assert expected <= set(remarks), (expected - set(remarks), remarks)
     for removed in (
@@ -198,7 +197,7 @@ def test_happ_subscription_keeps_xdrive_first_and_adds_all_vless_profiles():
 
     by_remark = _by_remark(payload)
     for remark, config in by_remark.items():
-        if remark in (sg.S3BOOST_HAPP_REMARK, "K.O. Gateway · Hysteria2"):
+        if remark == sg.S3BOOST_HAPP_REMARK:
             continue
         outbound = _vless(config)
         settings = outbound["settings"]
@@ -253,6 +252,7 @@ def test_happ_subscription_keeps_xdrive_first_and_adds_all_vless_profiles():
     assert extra["xPaddingKey"] == "pk"
     assert extra["xPaddingHeader"] == "X-Client-Pad"
     assert extra["headers"]["Cookie"] == "session_id=deadbeef"
+    assert cdn_xhttp["mux"] == {"enabled": True, "concurrency": 8}
 
 
 def test_happ_subscription_does_not_leak_s3_secrets_into_extra_profiles():
@@ -320,6 +320,78 @@ def test_happ_subscription_uses_shared_uuid_when_no_personal_uuid():
     assert cdn_xhttp["settings"]["id"] == NL_UUID
     cdn_ws = _vless(_by_remark(payload)["K.O. Gateway · CDN WS"])
     assert cdn_ws["settings"]["id"] == NL_UUID
+
+
+def _routing_rules(config: dict) -> list[dict]:
+    routing = config.get("routing")
+    assert isinstance(routing, dict), config.get("remarks")
+    rules = routing.get("rules")
+    assert isinstance(rules, list) and rules, config.get("remarks")
+    return rules
+
+
+def _direct_rule_matching(rules: list[dict], key: str, value: str) -> bool:
+    for rule in rules:
+        if rule.get("outboundTag") != "direct":
+            continue
+        if rule.get("type") not in ("field", None):
+            continue
+        values = rule.get(key)
+        if isinstance(values, str):
+            values = [values]
+        if isinstance(values, list) and value in values:
+            return True
+    return False
+
+
+def test_happ_profiles_bypass_vpn_for_ru_domains_and_private_ips():
+    payload = hs.build_happ_subscription(_Cfg(), personal_uuid=PERSONAL_UUID)
+    by_remark = _by_remark(payload)
+
+    # XDRIVE stays byte-for-byte the configured template.
+    assert payload[0]["routing"] == S3BOOST_CONFIG["routing"]
+
+    profiles = [
+        remark
+        for remark in by_remark
+        if remark != sg.S3BOOST_HAPP_REMARK
+    ]
+    assert profiles
+    for remark in profiles:
+        config = by_remark[remark]
+        rules = _routing_rules(config)
+        direct_rules = [rule for rule in rules if rule.get("outboundTag") == "direct"]
+        assert direct_rules, f"{remark} must keep RU/private traffic direct"
+
+        all_domains: list[str] = []
+        all_ips: list[str] = []
+        for rule in direct_rules:
+            domains = rule.get("domain")
+            if isinstance(domains, str):
+                domains = [domains]
+            if isinstance(domains, list):
+                all_domains.extend(str(item) for item in domains)
+            ips = rule.get("ip")
+            if isinstance(ips, str):
+                ips = [ips]
+            if isinstance(ips, list):
+                all_ips.extend(str(item) for item in ips)
+
+        for suffix in ("domain:ru", "domain:рф", "domain:su", "domain:ozon.ru", "domain:wildberries.ru"):
+            assert suffix in all_domains, (remark, suffix, all_domains)
+        for private in ("geoip:private", "10.0.0.0/8", "192.168.0.0/16"):
+            assert private in all_ips, (remark, private, all_ips)
+        assert "geoip:ru" in all_ips, (remark, all_ips)
+        assert "geosite:category-ru" in all_domains, (remark, all_domains)
+
+        # The catch-all proxy rule must stay last so RU bypass rules win.
+        last = rules[-1]
+        assert last.get("network") == "tcp,udp"
+        assert last.get("outboundTag") == "proxy"
+        assert _direct_rule_matching(rules, "domain", "domain:ru")
+        # geoip:ru only matches domain destinations with IP resolution on.
+        assert config["routing"].get("domainStrategy") == "IPIfNonMatch"
+
 
 
 class FakeRedis:
@@ -449,7 +521,6 @@ async def test_happ_endpoint_returns_multiple_profiles(monkeypatch):
     assert {
         "K.O. Gateway · CDN WS",
         "K.O. Gateway · CDN XHTTP",
-        "K.O. Gateway · Hysteria2",
     } <= remarks
     for removed in (
         "K.O. Gateway",
@@ -462,6 +533,10 @@ async def test_happ_endpoint_returns_multiple_profiles(monkeypatch):
     assert response.headers["profile-title"] == "K.O. Gateway"
     assert response.headers["cache-control"] == "no-store"
     assert response.headers.get("x-wdtt-link") is None
+    assert response.headers["per-app-proxy-mode"] == "bypass"
+    assert response.headers["per-app-proxy-list"] == ",".join(
+        sg.android_vpn_bypass_packages(main.config)
+    )
     # The personal UUID already came from ensure_customer_profiles.
     ensure_uuid.assert_not_called()
 

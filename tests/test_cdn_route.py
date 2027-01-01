@@ -52,12 +52,6 @@ def _profile(platform: str = "android", **values) -> dict:
     )
 
 
-def _auto(profile: dict) -> list:
-    return next(item for item in profile["outbounds"] if item["tag"] == "auto-select")[
-        "outbounds"
-    ]
-
-
 def _cdn(profile: dict) -> dict:
     return next(
         item for item in profile["outbounds"] if item.get("tag") == "0-ru-cdn-fast"
@@ -71,7 +65,7 @@ def _xray_outbound(profile: dict) -> dict:
 
 def test_android_gets_cdn_first_priority():
     profile = _profile("android")
-    assert _auto(profile)[0] == "0-ru-cdn-fast"
+    assert profile["route"]["final"] == "0-ru-cdn-fast"
 
     cdn = _cdn(profile)
     assert cdn["type"] == "custom"
@@ -120,7 +114,7 @@ def test_cdn_is_android_only():
     """XHTTP понимает только Xray: iOS и Windows идут обычным VLESS."""
     for platform in ("ios", "windows"):
         profile = _profile(platform)
-        assert "0-ru-cdn-fast" not in _auto(profile)
+        assert profile["route"]["final"] != "0-ru-cdn-fast"
         assert not any(
             item.get("tag") == "0-ru-cdn-fast" for item in profile["outbounds"]
         )
@@ -151,9 +145,7 @@ def test_cdn_xhttp_host_overrides_legacy_cdn_host():
 
 def test_cdn_absent_keeps_previous_order():
     profile = _profile("android", CDN_XHTTP_ENABLED=False)
-    auto = _auto(profile)
-    assert "0-ru-cdn-fast" not in auto
-    assert auto[0] == "1-vless-reality"
+    assert profile["route"]["final"] == "1-vless-reality"
     assert not any(
         item.get("tag") == "0-ru-cdn-fast" for item in profile["outbounds"]
     )

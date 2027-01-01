@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from app.core import config
 from app.services.sub_generator import (
+    RU_DOMAIN_SUFFIXES,
     S3BOOST_HAPP_REMARK,
     _cdn_xhttp_outbound,
     _cfg_get,
@@ -39,12 +40,45 @@ _XRAY_INBOUNDS = [
         "port": 10809,
     },
 ]
-_XRAY_ROUTING = {
-    "domainStrategy": "AsIs",
-    "rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"}],
-}
+# RU domains and local networks bypass the tunnel: Ozon/WB/MAX/banks detect an
+# active foreign exit and refuse to work. Mirrors the Android sing-box split.
+_XRAY_RU_DOMAINS = [
+    *(f"domain:{suffix.lstrip('.')}" for suffix in RU_DOMAIN_SUFFIXES),
+    "geosite:category-ru",
+]
+_XRAY_PRIVATE_IPS = [
+    "geoip:private",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "100.64.0.0/10",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+]
+_XRAY_RU_IPS = ["geoip:ru"]
 _DIRECT = {"tag": "direct", "protocol": "freedom"}
 _BLOCK = {"tag": "block", "protocol": "blackhole"}
+
+
+def _xray_routing() -> dict:
+    return {
+        # Resolve unmatched domains to let geoip:ru catch RU hosts that are
+        # missing from geosite. Domain rules above still win without lookup.
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+            {"type": "field", "ip": list(_XRAY_PRIVATE_IPS), "outboundTag": "direct"},
+            {
+                "type": "field",
+                "domain": list(_XRAY_RU_DOMAINS),
+                "outboundTag": "direct",
+            },
+            {"type": "field", "ip": list(_XRAY_RU_IPS), "outboundTag": "direct"},
+            {"type": "field", "network": "tcp,udp", "outboundTag": "proxy"},
+        ],
+    }
 
 
 def _base_config(template: dict, outbound: dict, remark: str) -> dict:
@@ -61,7 +95,7 @@ def _base_config(template: dict, outbound: dict, remark: str) -> dict:
             copy.deepcopy(_DIRECT),
             copy.deepcopy(_BLOCK),
         ],
-        "routing": copy.deepcopy(_XRAY_ROUTING),
+        "routing": _xray_routing(),
         "remarks": remark,
     }
 
@@ -402,60 +436,5 @@ def build_happ_subscription(
                 ).strip()
                 flat = _flatten_outbound(raw_outbound, cdn_uuid)
                 add(flat, "K.O. Gateway · CDN XHTTP", "CDN XHTTP")
-
-    # 7. Hysteria2 (UDP QUIC). Xray outbound dialect: protocol "hysteria"
-    # with hysteriaSettings.version 2 + finalmask for salamander/quicParams.
-    if _cfg_get(cfg, "HYSTERIA2_ENABLED", False):
-        hy_server = str(_cfg_get(cfg, "HYSTERIA2_SERVER", "") or "").strip()
-        hy_password = str(_cfg_get(cfg, "HYSTERIA2_PASSWORD", "") or "").strip()
-        if hy_server and hy_password:
-            hy_port = int(_cfg_get(cfg, "HYSTERIA2_PORT", 443) or 443)
-            hy_sni = (
-                str(_cfg_get(cfg, "HYSTERIA2_SNI", "") or "").strip() or hy_server
-            )
-            hy_obfs = (
-                str(_cfg_get(cfg, "HYSTERIA2_OBFS", "") or "").strip()
-            )
-            hy_obfs_password = str(
-                _cfg_get(cfg, "HYSTERIA2_OBFS_PASSWORD", "") or ""
-            ).strip()
-            hy_up = int(_cfg_get(cfg, "HYSTERIA2_UP_MBPS", 100) or 100)
-            hy_down = int(_cfg_get(cfg, "HYSTERIA2_DOWN_MBPS", 100) or 100)
-            tls: dict[str, Any] = {"serverName": hy_sni}
-            if _cfg_get(cfg, "HYSTERIA2_INSECURE", False):
-                tls["allowInsecure"] = True
-            quic_params: dict[str, Any] = {
-                "congestion": "brutal",
-                "brutalUp": f"{hy_up} mbps",
-                "brutalDown": f"{hy_down} mbps",
-            }
-            finalmask: dict[str, Any] = {"quicParams": quic_params}
-            if hy_obfs == "salamander" and hy_obfs_password:
-                finalmask["udp"] = [
-                    {
-                        "type": "salamander",
-                        "settings": {"password": hy_obfs_password},
-                    }
-                ]
-            add(
-                {
-                    "tag": "proxy",
-                    "protocol": "hysteria",
-                    "settings": {
-                        "version": 2,
-                        "address": hy_server,
-                        "port": hy_port,
-                    },
-                    "streamSettings": {
-                        "network": "hysteria",
-                        "security": "tls",
-                        "tlsSettings": tls,
-                        "hysteriaSettings": {"version": 2, "auth": hy_password},
-                        "finalmask": finalmask,
-                    },
-                },
-                "K.O. Gateway · Hysteria2",
-                "Hysteria2",
-            )
 
     return profiles

@@ -297,7 +297,7 @@ a.secondary{{background:#232833;border:1px solid #323947}}
 <div class="card"><h3>Что нового в {html.escape(version)}</h3>
 <ul>
 <li><b>Прорыв белых списков:</b> связка WDTT Plus и XHTTP сама переключается на резервный канал без обрыва связи.</li>
-<li><b>AIVPN:</b> высокоскоростной режим с маскировкой под голосовые и видеозвонки и защитой от потери пакетов.</li>
+<li><b>Стабильность:</b> подписка сразу использует основной сервер без локального автовыбора.</li>
 <li><b>Split Tunneling:</b> банки (Сбер, Т-Банк, Альфа, ВТБ), Госуслуги, Ozon, Wildberries и Яндекс работают напрямую.</li>
 <li><b>Подключение в 1 клик:</b> импорт подписки из Telegram Mini App и браузера.</li>
 <li><b>Экономия заряда и трафика:</b> оптимизирована фоновая работа RawlineCore, добавлена блокировка рекламы.</li>
@@ -552,6 +552,14 @@ async def happ_subscription(token: str, request: Request):
         customer.get("expires_at", 0),
         announce=announce_text,
         site_url=config.SITE_URL,
+    )
+    from app.services import sub_generator as _sub_generator
+
+    # Android Happ also honors per-app-proxy headers: keep Ozon/WB/MAX/banks
+    # out of the VPN interface instead of relying on the routing table alone.
+    headers["per-app-proxy-mode"] = "bypass"
+    headers["per-app-proxy-list"] = ",".join(
+        _sub_generator.android_vpn_bypass_packages(config)
     )
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return Response(body, media_type="application/json", headers=headers)

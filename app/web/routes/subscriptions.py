@@ -490,7 +490,7 @@ def _apps_card_html(win_url: str) -> str:
       <h3>📱 Приложения для подключения</h3>
       <div class="apps">
         <a class="app-link" href="{APP_ANDROID_URL}" target="_blank" rel="noopener">
-          <span class="app-ico">🤖</span><span>Android<br><small>K.O. Gateway (APK) + AIVPN</small></span>
+          <span class="app-ico">🤖</span><span>Android<br><small>K.O. Gateway (APK)</small></span>
         </a>
         {ios_kogateway_html}
         <a class="app-link" href="{win_url}" target="_blank" rel="noopener">

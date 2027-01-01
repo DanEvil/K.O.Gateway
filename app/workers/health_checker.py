@@ -30,13 +30,11 @@ PROTOCOLS = [
     "vless_reality",
     "vless_xhttp",
     "vless_ws",
-    "hysteria2",
     "trusttunnel",
     "s3_bypass",
     "amneziawg",
     "anytls",
     "dnstt",
-    "aivpn",
     "mrtt",
 ]
 HEALTH_CHECK_URL = "https://gstatic.com"
@@ -253,14 +251,10 @@ class HealthChecker:
             elif parsed is not None and parsed.scheme == "http":
                 port = 80
             return host, port, "tcp"
-        if protocol == "hysteria2":
-            return "", int(getattr(config, "HYSTERIA2_PORT", 443) or 443), "udp"
         if protocol == "amneziawg":
             return "", int(getattr(config, "AMNEZIAWG_PORT", 51820) or 51820), "udp"
         if protocol == "dnstt":
             return "", int(getattr(config, "DNSTT_PORT", 53) or 53), "udp"
-        if protocol == "aivpn":
-            return "", int(getattr(config, "AIVPN_PORT", 8443) or 8443), "udp"
         if protocol == "mrtt":
             host, _, port = str(getattr(config, "MRTT_LISTEN", "0.0.0.0:56000")).rpartition(":")
             return host, int(port or 56000), "udp"
@@ -302,15 +296,8 @@ class HealthChecker:
         if protocol == "vless_xhttp":
             return bool(getattr(config, "VLESS_XHTTP_ENABLED", False)
                         and getattr(config, "VLESS_XHTTP_HOST", ""))
-        if protocol == "hysteria2":
-            if getattr(config, "HYSTERIA2_ENABLED", False) and getattr(config, "HYSTERIA2_PASSWORD", ""):
-                return True
-            raw = str(getattr(config, "EXTRA_SINGBOX_OUTBOUNDS", "") or "").lower()
-            return "hysteria2" in raw or "hy2" in raw
         if protocol == "vless_ws":
             return bool(getattr(config, "CDN_HOST", "") or getattr(config, "VLESS_HOST", ""))
-        if protocol == "aivpn":
-            return bool(getattr(config, "AIVPN_ENABLED", False))
         if protocol == "mrtt":
             return bool(getattr(config, "MRTT_ENABLED", False))
         if protocol == "s3_bypass":
@@ -321,7 +308,6 @@ class HealthChecker:
             )
         raw = str(getattr(config, "EXTRA_SINGBOX_OUTBOUNDS", "") or "").lower()
         aliases = {
-            "hysteria2": ("hysteria2", "hy2"),
             "dnstt": ("dnstt",),
             "amneziawg": ("amneziawg", "awg"),
             "anytls": ("anytls",),

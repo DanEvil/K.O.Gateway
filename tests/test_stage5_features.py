@@ -54,12 +54,12 @@ def _profile(platform: str = "android", user: dict | None = None) -> dict:
 # Энергосбережение и системная связность
 # ---------------------------------------------------------------------------
 
-def test_urltest_idle_timeout_present():
-    """urltest перестаёт дёргать ноды, когда экран заблокирован."""
-    auto = next(o for o in _profile()["outbounds"] if o["tag"] == "auto-select")
-    assert auto["type"] == "urltest"
-    assert auto["idle_timeout"] == "15m"
-    assert auto["interval"] == "45s"
+def test_no_urltest_in_profile():
+    """Подписка использует фиксированный основной канал без urltest."""
+    profile = _profile()
+    assert not any(o.get("tag") == "auto-select" for o in profile["outbounds"])
+    assert not any(o.get("type") == "urltest" for o in profile["outbounds"])
+    assert profile["route"]["final"] != "auto-select"
 
 
 def test_os_connectivity_domains_direct_and_dns():
@@ -81,7 +81,7 @@ def test_os_connectivity_domains_direct_and_dns():
         for suffix in rule.get("domain_suffix", [])
     ]
     assert "apple.com" in dns_direct and "gstatic.com" in dns_direct
-    assert sg.URLTEST_IDLE_TIMEOUT == "15m"
+    assert not hasattr(sg, "URLTEST_IDLE_TIMEOUT")
     assert "apple.com" in sg.OS_CONNECTIVITY_DOMAINS
 
 
