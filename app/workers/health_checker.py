@@ -30,6 +30,7 @@ PROTOCOLS = [
     "vless_reality",
     "vless_xhttp",
     "vless_ws",
+    "hysteria2",
     "trusttunnel",
     "s3_bypass",
     "amneziawg",
@@ -251,6 +252,8 @@ class HealthChecker:
             elif parsed is not None and parsed.scheme == "http":
                 port = 80
             return host, port, "tcp"
+        if protocol == "hysteria2":
+            return "", int(getattr(config, "HYSTERIA2_PORT", 443) or 443), "udp"
         if protocol == "amneziawg":
             return "", int(getattr(config, "AMNEZIAWG_PORT", 51820) or 51820), "udp"
         if protocol == "dnstt":
@@ -298,6 +301,11 @@ class HealthChecker:
                         and getattr(config, "VLESS_XHTTP_HOST", ""))
         if protocol == "vless_ws":
             return bool(getattr(config, "CDN_HOST", "") or getattr(config, "VLESS_HOST", ""))
+        if protocol == "hysteria2":
+            if getattr(config, "HYSTERIA2_ENABLED", False) and getattr(config, "HYSTERIA2_PASSWORD", ""):
+                return True
+            raw = str(getattr(config, "EXTRA_SINGBOX_OUTBOUNDS", "") or "").lower()
+            return "hysteria2" in raw or "hy2" in raw
         if protocol == "mrtt":
             return bool(getattr(config, "MRTT_ENABLED", False))
         if protocol == "s3_bypass":
@@ -308,6 +316,7 @@ class HealthChecker:
             )
         raw = str(getattr(config, "EXTRA_SINGBOX_OUTBOUNDS", "") or "").lower()
         aliases = {
+            "hysteria2": ("hysteria2", "hy2"),
             "dnstt": ("dnstt",),
             "amneziawg": ("amneziawg", "awg"),
             "anytls": ("anytls",),

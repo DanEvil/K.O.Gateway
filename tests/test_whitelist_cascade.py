@@ -308,7 +308,16 @@ def test_s3_bypass_disabled_no_outbound():
 
 
 def test_stock_outbound_prunes_mrtt_and_s3bypass():
-    profile = _profile("android", _Cfg(MRTT_ENABLED=True, MRTT_PUBLIC_HOST="mrtt.example.test"))
+    profile = _profile(
+        "android",
+        _Cfg(
+            MRTT_ENABLED=True,
+            MRTT_PUBLIC_HOST="mrtt.example.test",
+            HYSTERIA2_ENABLED=True,
+            HYSTERIA2_SERVER="hy.example.test",
+            HYSTERIA2_PASSWORD="hy-secret",
+        ),
+    )
     text = json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
     stock = sg._stock_outbound_text(text)
     stock_profile = json.loads(stock)
@@ -318,7 +327,7 @@ def test_stock_outbound_prunes_mrtt_and_s3bypass():
     assert "openflux" not in outbound_types, "openflux должен быть вырезан для sing-box check"
     stock_tags = {o.get("tag") for o in stock_profile["outbounds"] if isinstance(o, dict)}
     assert stock_profile["route"]["final"] in stock_tags
-    assert "2-hysteria2" not in stock_tags
+    assert "2-hysteria2" in stock_tags
 
 
 # ---------------------------------------------------------------------------

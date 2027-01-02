@@ -936,6 +936,37 @@ def _vless_ws(tag: str, cfg: Any) -> dict | None:
     }
 
 
+def _hysteria2_outbound(cfg: Any) -> dict | None:
+    if not _cfg_get(cfg, "HYSTERIA2_ENABLED", False):
+        return None
+    server = _cfg_get(cfg, "HYSTERIA2_SERVER", "")
+    password = _cfg_get(cfg, "HYSTERIA2_PASSWORD", "")
+    if not server or not password:
+        return None
+    port = int(_cfg_get(cfg, "HYSTERIA2_PORT", 443) or 443)
+    sni = _cfg_get(cfg, "HYSTERIA2_SNI", "") or server
+    outbound = {
+        "type": "hysteria2",
+        "tag": "2-hysteria2",
+        "server": server,
+        "server_port": port,
+        "password": password,
+        "connect_timeout": "2s",
+        # В sing-box 1.14 нет поля heartbeat: QUIC keep-alive (10s) встроен в ядро.
+        "up_mbps": int(_cfg_get(cfg, "HYSTERIA2_UP_MBPS", 100) or 100),
+        "down_mbps": int(_cfg_get(cfg, "HYSTERIA2_DOWN_MBPS", 100) or 100),
+        "tls": {
+            "enabled": True,
+            "server_name": sni,
+            "insecure": bool(_cfg_get(cfg, "HYSTERIA2_INSECURE", False)),
+        },
+    }
+    obfs = _cfg_get(cfg, "HYSTERIA2_OBFS", "")
+    if obfs:
+        outbound["obfs"] = {"type": obfs, "password": _cfg_get(cfg, "HYSTERIA2_OBFS_PASSWORD", "")}
+    return outbound
+
+
 MRTT_MAX_WORKERS = 100
 
 
@@ -1808,6 +1839,12 @@ def build_smart_subscription(
         reality = _vless_reality("1-vless-reality", cfg)
         outbounds.append(reality)
         primary_tags.append("1-vless-reality")
+
+    # Hysteria2
+    hysteria2 = _hysteria2_outbound(cfg)
+    if not wdtt_only and hysteria2 and "hysteria2" not in excluded:
+        outbounds.append(hysteria2)
+        primary_tags.append("2-hysteria2")
 
     # VLESS XHTTP (линейный). XHTTP понимает только Xray, а не stock sing-box,
     # поэтому он попадает в приоритетный список лишь по явному флагу.

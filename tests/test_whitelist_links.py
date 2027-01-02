@@ -146,9 +146,9 @@ def _patch(monkeypatch, **values):
 def test_subscription_links_exclude_direct_servers_and_include_whitelisted(monkeypatch):
     _patch(monkeypatch)
     links = vless_links.subscription_links(PERSONAL_UUID)
-    assert len(links) == 1, links
+    assert len(links) == 2, links
     assert links[0].startswith(f"vless://{PERSONAL_UUID}@cdn-xhttp.example.test:443?")
-    assert not any(link.startswith("hy2://") for link in links)
+    assert links[1].startswith("hy2://hy-auth-secret@78.17.16.23:444/")
     assert not any("vpn.example.test" in link for link in links)
     assert not any("sub.example.test" in link for link in links)
 
@@ -179,9 +179,36 @@ def test_cdn_xhttp_link_carries_extra_contract(monkeypatch):
     assert unquote(parsed.fragment) == "K.O. Gateway · CDN XHTTP"
 
 
-def test_hysteria2_link_removed(monkeypatch):
+def test_hysteria2_uri_contract(monkeypatch):
     _patch(monkeypatch)
-    assert getattr(vless_links, "build_hysteria2_link", None) is None
+    link = vless_links.build_hysteria2_link()
+    assert link is not None
+    parsed = urlsplit(link)
+    assert parsed.scheme == "hy2"
+    assert parsed.username == "hy-auth-secret"
+    assert parsed.hostname == "78.17.16.23"
+    assert parsed.port == 444
+    params = parse_qs(parsed.query)
+    assert params["sni"] == ["hy.example.test"]
+    assert params["obfs"] == ["salamander"]
+    assert params["obfs-password"] == ["hy-obfs-secret"]
+    assert params["insecure"] == ["1"]
+    assert unquote(parsed.fragment) == "K.O. Gateway · Hysteria2"
+
+
+def test_hysteria2_hidden_without_password(monkeypatch):
+    _patch(monkeypatch, HYSTERIA2_PASSWORD="")
+    assert vless_links.build_hysteria2_link() is None
+    assert vless_links.subscription_links(PERSONAL_UUID) == [
+        link
+        for link in vless_links.subscription_links(PERSONAL_UUID)
+        if not link.startswith("hy2://")
+    ]
+
+
+def test_hysteria2_hidden_when_disabled(monkeypatch):
+    _patch(monkeypatch, HYSTERIA2_ENABLED=False)
+    assert vless_links.build_hysteria2_link() is None
 
 
 def test_build_subscription_base64_has_no_direct_links(monkeypatch):
@@ -189,9 +216,9 @@ def test_build_subscription_base64_has_no_direct_links(monkeypatch):
     body = vless_links.build_subscription(PERSONAL_UUID)
     decoded = base64.b64decode(body).decode()
     lines = decoded.splitlines()
-    assert len(lines) == 1
+    assert len(lines) == 2
     assert lines[0].startswith("vless://")
-    assert not any(line.startswith("hy2://") for line in lines)
+    assert lines[1].startswith("hy2://")
 
 
 def test_happ_profiles_only_whitelisted_plus_hysteria2():
@@ -200,7 +227,7 @@ def test_happ_profiles_only_whitelisted_plus_hysteria2():
     remarks = [item["remarks"] for item in payload]
     assert remarks[0] == sg.S3BOOST_HAPP_REMARK
     assert "K.O. Gateway · CDN XHTTP" in remarks
-    assert "K.O. Gateway · Hysteria2" not in remarks
+    assert "K.O. Gateway · Hysteria2" in remarks
     for removed in (
         "K.O. Gateway",
         "K.O. Gateway (резерв)",
@@ -219,3 +246,54 @@ def test_happ_profiles_only_whitelisted_plus_hysteria2():
     assert cdn["settings"]["address"] == "cdn-xhttp.example.test"
     assert cdn["settings"]["id"] == PERSONAL_UUID
     assert cdn["streamSettings"]["xhttpSettings"]["mode"] == "packet-up"
+
+    hy = next(
+        out
+        for out in by_remark["K.O. Gateway · Hysteria2"]["outbounds"]
+        if out.get("protocol") == "hysteria"
+    )
+    assert hy["settings"] == {
+        "version": 2,
+        "address": "78.17.16.23",
+        "port": 444,
+    }
+    stream = hy["streamSettings"]
+    assert stream["network"] == "hysteria"
+    assert stream["security"] == "tls"
+    assert stream["tlsSettings"]["serverName"] == "hy.example.test"
+    assert stream["tlsSettings"]["allowInsecure"] is True
+    assert stream["hysteriaSettings"] == {"version": 2, "auth": "hy-auth-secret"}
+    assert stream["finalmask"]["udp"] == [
+        {"type": "salamander", "settings": {"password": "hy-obfs-secret"}}
+    ]
+    assert stream["finalmask"]["quicParams"]["brutalUp"] == "100 mbps"
+    assert stream["finalmask"]["quicParams"]["brutalDown"] == "100 mbps"
+
+
+def test_happ_hysteria2_absent_when_disabled_or_no_password():
+    payload = hs.build_happ_subscription(
+        _Cfg(HYSTERIA2_ENABLED=False), personal_uuid=PERSONAL_UUID
+    )
+    assert "K.O. Gateway · Hysteria2" not in [
+        item["remarks"] for item in payload
+    ]
+    payload = hs.build_happ_subscription(
+        _Cfg(HYSTERIA2_PASSWORD=""), personal_uuid=PERSONAL_UUID
+    )
+    assert "K.O. Gateway · Hysteria2" not in [
+        item["remarks"] for item in payload
+    ]
+
+
+def test_happ_hysteria2_omits_salamander_when_obfs_empty():
+    payload = hs.build_happ_subscription(
+        _Cfg(HYSTERIA2_OBFS="", HYSTERIA2_OBFS_PASSWORD=""), personal_uuid=PERSONAL_UUID
+    )
+    hy = next(
+        out
+        for out in next(
+            item for item in payload if item["remarks"] == "K.O. Gateway · Hysteria2"
+        )["outbounds"]
+        if out.get("protocol") == "hysteria"
+    )
+    assert "udp" not in hy["streamSettings"]["finalmask"]

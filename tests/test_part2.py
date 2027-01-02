@@ -206,6 +206,7 @@ def test_protocol_target_ports():
     assert checker._protocol_target("vless_reality")[1] == 443
     assert checker._protocol_target("dnstt")[1] == 53
     assert checker._protocol_target("mrtt")[1] == 56000
+    assert checker._protocol_target("hysteria2")[2] == "udp"
 
 
 def test_srs_magic_validation():
@@ -294,7 +295,8 @@ def test_hysteria2_second_echelon_and_low_data_reject():
         user={"low_data_mode": True},
     ))
     outbounds = {item["tag"]: item for item in profile["outbounds"]}
-    assert "2-hysteria2" not in outbounds
+    assert outbounds["2-hysteria2"]["password"] == "secret"
+    assert outbounds["2-hysteria2"]["obfs"]["type"] == "salamander"
     assert not any(item["type"] == "urltest" for item in profile["outbounds"])
     reject = [rule for rule in profile["route"]["rules"]
               if rule.get("action") == "reject" and "windowsupdate.com" in rule.get("domain_suffix", [])]

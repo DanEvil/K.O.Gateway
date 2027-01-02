@@ -143,12 +143,12 @@ async def test_s_endpoint_android_vs_ios(sub_env):
     a_tags = [o["tag"] for o in a["outbounds"] if o["type"] == "vless"]
     i_tags = [o["tag"] for o in i["outbounds"] if o["type"] == "vless"]
     assert "3-vless-xhttp-front" in a_tags and "2-vless-xhttp-front" in i_tags
-    # Happ — Xray-клиент: получает base64-список рабочих ссылок (CDN XHTTP)
+    # Happ — Xray-клиент: получает base64-список рабочих ссылок (CDN XHTTP + Hysteria2)
     assert happ.headers["content-type"].startswith("text/plain")
     happ_links = base64.b64decode(happ.text).decode().splitlines()
-    assert len(happ_links) == 1
+    assert len(happ_links) == 2
     assert happ_links[0].startswith("vless://") and "cdn-xhttp.example.test" in happ_links[0]
-    assert not any(link.startswith("hy2://") for link in happ_links)
+    assert happ_links[1].startswith("hy2://")
     assert not any("vpn.example.test" in link for link in happ_links)
     # кэш раздельный по платформе, TTL 600
     cached = {k: t for k, t in sub_env.ttls.items() if k.startswith("sub:token-1:")}

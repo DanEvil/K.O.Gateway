@@ -267,6 +267,34 @@ def build_cdn_xhttp_link(
     )
 
 
+def build_hysteria2_link(remark: str | None = None) -> str | None:
+    """Hysteria2 URI (hy2://) gated by HYSTERIA2_* configuration."""
+    if not config.HYSTERIA2_ENABLED:
+        return None
+    server = (config.HYSTERIA2_SERVER or "").strip()
+    password = (config.HYSTERIA2_PASSWORD or "").strip()
+    if not server or not password:
+        return None
+    port = int(config.HYSTERIA2_PORT or 443)
+    params: list[tuple[str, str]] = []
+    sni = (config.HYSTERIA2_SNI or "").strip()
+    if sni:
+        params.append(("sni", sni))
+    obfs = (config.HYSTERIA2_OBFS or "").strip()
+    obfs_password = (config.HYSTERIA2_OBFS_PASSWORD or "").strip()
+    if obfs:
+        params.append(("obfs", obfs))
+        if obfs_password:
+            params.append(("obfs-password", obfs_password))
+    if config.HYSTERIA2_INSECURE:
+        params.append(("insecure", "1"))
+    query = urlencode(params)
+    auth = quote(password, safe="")
+    suffix = f"?{query}" if query else ""
+    label = quote(remark or "K.O. Gateway · Hysteria2", safe="")
+    return f"hy2://{auth}@{server}:{port}/{suffix}#{label}"
+
+
 def build_reality_xhttp_link(
     vless_uuid: str | None = None, remark: str | None = None
 ) -> str | None:
@@ -405,6 +433,10 @@ def subscription_links(
     cdn_xhttp = build_cdn_xhttp_link(vless_uuid=uuid_value or None)
     if cdn_xhttp:
         links.append(cdn_xhttp)
+
+    hysteria2 = build_hysteria2_link()
+    if hysteria2:
+        links.append(hysteria2)
 
     # Legacy whitelisted channels stay gated by their own configuration.
     cdn = build_cdn_link(vless_uuid=uuid_value or None)

@@ -184,6 +184,7 @@ def test_happ_subscription_keeps_xdrive_first_and_adds_all_vless_profiles():
         "Мобильный (БС)",
         "Россия",
         "K.O. Gateway · CDN XHTTP",
+        "K.O. Gateway · Hysteria2",
     }
     assert expected <= set(remarks), (expected - set(remarks), remarks)
     for removed in (
@@ -197,7 +198,7 @@ def test_happ_subscription_keeps_xdrive_first_and_adds_all_vless_profiles():
 
     by_remark = _by_remark(payload)
     for remark, config in by_remark.items():
-        if remark == sg.S3BOOST_HAPP_REMARK:
+        if remark in (sg.S3BOOST_HAPP_REMARK, "K.O. Gateway · Hysteria2"):
             continue
         outbound = _vless(config)
         settings = outbound["settings"]
@@ -521,6 +522,7 @@ async def test_happ_endpoint_returns_multiple_profiles(monkeypatch):
     assert {
         "K.O. Gateway · CDN WS",
         "K.O. Gateway · CDN XHTTP",
+        "K.O. Gateway · Hysteria2",
     } <= remarks
     for removed in (
         "K.O. Gateway",

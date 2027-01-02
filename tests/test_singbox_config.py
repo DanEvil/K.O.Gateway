@@ -63,7 +63,7 @@ def test_android_profile_engineering_guards():
     assert not any(item["tag"] == "auto-select" for item in outbounds)
     assert profile["route"]["final"] == "1-vless-reality"
     assert any(item["tag"] == "reserve-manual" and item["type"] == "selector" for item in outbounds)
-    assert not any(item["tag"] == "2-hysteria2" for item in outbounds)
+    assert any(item["tag"] == "2-hysteria2" for item in outbounds)
 
     reality = next(item for item in outbounds if item.get("tag") == "1-vless-reality")
     assert reality["tcp_keep_alive"] == "15s"

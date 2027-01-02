@@ -437,4 +437,59 @@ def build_happ_subscription(
                 flat = _flatten_outbound(raw_outbound, cdn_uuid)
                 add(flat, "K.O. Gateway · CDN XHTTP", "CDN XHTTP")
 
+    # 7. Hysteria2 (UDP QUIC). Xray outbound dialect: protocol "hysteria"
+    # with hysteriaSettings.version 2 + finalmask for salamander/quicParams.
+    if _cfg_get(cfg, "HYSTERIA2_ENABLED", False):
+        hy_server = str(_cfg_get(cfg, "HYSTERIA2_SERVER", "") or "").strip()
+        hy_password = str(_cfg_get(cfg, "HYSTERIA2_PASSWORD", "") or "").strip()
+        if hy_server and hy_password:
+            hy_port = int(_cfg_get(cfg, "HYSTERIA2_PORT", 443) or 443)
+            hy_sni = (
+                str(_cfg_get(cfg, "HYSTERIA2_SNI", "") or "").strip() or hy_server
+            )
+            hy_obfs = (
+                str(_cfg_get(cfg, "HYSTERIA2_OBFS", "") or "").strip()
+            )
+            hy_obfs_password = str(
+                _cfg_get(cfg, "HYSTERIA2_OBFS_PASSWORD", "") or ""
+            ).strip()
+            hy_up = int(_cfg_get(cfg, "HYSTERIA2_UP_MBPS", 100) or 100)
+            hy_down = int(_cfg_get(cfg, "HYSTERIA2_DOWN_MBPS", 100) or 100)
+            tls: dict[str, Any] = {"serverName": hy_sni}
+            if _cfg_get(cfg, "HYSTERIA2_INSECURE", False):
+                tls["allowInsecure"] = True
+            quic_params: dict[str, Any] = {
+                "congestion": "brutal",
+                "brutalUp": f"{hy_up} mbps",
+                "brutalDown": f"{hy_down} mbps",
+            }
+            finalmask: dict[str, Any] = {"quicParams": quic_params}
+            if hy_obfs == "salamander" and hy_obfs_password:
+                finalmask["udp"] = [
+                    {
+                        "type": "salamander",
+                        "settings": {"password": hy_obfs_password},
+                    }
+                ]
+            add(
+                {
+                    "tag": "proxy",
+                    "protocol": "hysteria",
+                    "settings": {
+                        "version": 2,
+                        "address": hy_server,
+                        "port": hy_port,
+                    },
+                    "streamSettings": {
+                        "network": "hysteria",
+                        "security": "tls",
+                        "tlsSettings": tls,
+                        "hysteriaSettings": {"version": 2, "auth": hy_password},
+                        "finalmask": finalmask,
+                    },
+                },
+                "K.O. Gateway · Hysteria2",
+                "Hysteria2",
+            )
+
     return profiles
